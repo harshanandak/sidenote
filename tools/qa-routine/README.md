@@ -74,7 +74,7 @@ same isolated data directory and labeled `headless`.
 
 Options:
 
-- Full mode requires a build under this checkout’s `target/` directory. On Linux and Windows, `17_mcp_stdio` starts `--mcp` in a fresh, empty workspace, initializes the session, lists tools, calls `list_meetings`, and requires a clean exit on stdin EOF. A Stable build with MCP disabled fails this check.
+- In full mode, on Linux and Windows, `17_mcp_stdio` starts `--mcp` in a fresh, empty workspace, initializes the session, lists tools, calls `list_meetings`, and requires a clean exit on stdin EOF. A Stable build turns external MCP off, so the check reports `unavailable` there.
 - `--exe PATH`: Path to the `sidenote` binary (defaults to `$SIDENOTE_EXE`, then `target/debug/sidenote`, then `PATH`).
 - `--mode short|full`: CI core pass or the deep pass (default `short`).
 - `--deadline SECS`: Total suite wall-clock deadline (default `120`; use up to `10800` for full).

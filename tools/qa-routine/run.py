@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import http.client
 from collections.abc import Callable
+import contextlib
 import json
 import math
 import os
@@ -1086,13 +1087,6 @@ def task_tick_is_done(tick: dict[str, Any]) -> bool:
     return False
 
 
-def qa_build(exe: str) -> Path:
-    binary = Path(exe).resolve()
-    if not binary.is_relative_to(ROOT / "target") or not binary.is_file():
-        raise QaFailure("17_mcp_stdio", "full QA requires a local build under target/; refusing installed or PATH binaries")
-    return binary
-
-
 def check_mcp_stdio(exe: str, tmp_root: Path, deadline_at: float) -> dict[str, Any]:
     step = "17_mcp_stdio"
     phase = "isolation"
@@ -1104,19 +1098,20 @@ def check_mcp_stdio(exe: str, tmp_root: Path, deadline_at: float) -> dict[str, A
         return seconds
 
     try:
-        binary = qa_build(exe)
         root = tmp_root.resolve(strict=True) / "mcp-stdio"
         root.mkdir()
         env = build_env(root)
-        command = [str(binary), "--mcp", "--data-dir", env["SIDENOTE_DATA_DIR"],
+        command = [exe, "--mcp", "--data-dir", env["SIDENOTE_DATA_DIR"],
                    "--meetings-dir", env["SIDENOTE_HEX_DIR"], "--peers-dir", env["SIDENOTE_PEERS_DIR"]]
         client = runpy.run_path(str(SUITE_DIR.parent / "mcp-smoke.py"))["stdio_client"]
         remaining()
-        proc = subprocess.Popen(
-            command, cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        errors = root / "stderr.log"
+        with errors.open("wb") as stderr:
+            proc = subprocess.Popen(
+                command, cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=stderr, text=True, encoding="utf-8",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
         reader = None
         try:
             send, replies, reader = client(proc, [], remaining)
@@ -1150,13 +1145,21 @@ def check_mcp_stdio(exe: str, tmp_root: Path, deadline_at: float) -> dict[str, A
             if proc.wait(timeout=remaining()) != 0 or replies.get(timeout=remaining()) is not None:
                 raise ValueError("unclean MCP exit or unexpected stdout")
             return {"status": "passed", "tools": len(tools), "read": "list_meetings"}
+        except (OSError, ValueError):
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=1)
+            if (phase == "initialize" and proc.poll() == 2
+                    and "External MCP is unavailable in Sidenote Stable." in errors.read_text("utf-8", "replace")):
+                return {"status": "unavailable", "reason": "Stable builds turn external MCP off"}
+            raise
         finally:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=3)
             if reader is not None:
                 reader.join(timeout=1)
-            proc.stdin.close()
+            with contextlib.suppress(OSError):
+                proc.stdin.close()
             if reader is None or not reader.is_alive():
                 proc.stdout.close()
     except (TimeoutError, subprocess.TimeoutExpired, queue.Empty) as error:
@@ -2058,8 +2061,6 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
             return None
 
     try:
-        if args.mode == "full":
-            args.exe = str(qa_build(args.exe))
         verify_scene_tooling(args.exe, env)
         done("00_tooling_preflight")
         dynamic_step(

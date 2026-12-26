@@ -1,21 +1,20 @@
 """One disposable MCP session for routine QA tests."""
 import json
 import os
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 import sys
 import time
 
-case, platform, mode, *args = sys.argv[1:]
+case, mode, *args = sys.argv[1:]
 assert mode == "--mcp"
-path = PureWindowsPath if platform == "win32" else PurePosixPath
-root = path(Path.cwd())
+root = Path.cwd()
 assert root.name == "mcp-stdio"
 assert args == ["--data-dir", os.environ["SIDENOTE_DATA_DIR"],
                 "--meetings-dir", os.environ["SIDENOTE_HEX_DIR"],
                 "--peers-dir", os.environ["SIDENOTE_PEERS_DIR"]]
 for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME",
             "SIDENOTE_DATA_DIR", "SIDENOTE_STATE_DIR", "SIDENOTE_HEX_DIR", "SIDENOTE_PEERS_DIR"):
-    assert path(os.environ[key]).parent == root and Path(os.environ[key]).is_dir()
+    assert Path(os.environ[key]).parent == root and Path(os.environ[key]).is_dir()
 assert "SIDENOTE_EXE" not in os.environ
 
 
@@ -29,6 +28,9 @@ def respond(request, result):
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 
 
+if case in ("stable", "crash"):
+    print("External MCP is unavailable in Sidenote Stable." if case == "stable" else "panicked", file=sys.stderr)
+    sys.exit(2)
 init = receive("initialize")
 if case == "silent":
     time.sleep(60)
