@@ -934,6 +934,9 @@ impl<'a> SuggestionView<'a> {
     pub fn bound(&self) -> Vec<(String, String)> {
         bound(&self.labels)
     }
+    pub fn raw_speaker(&self, index: usize) -> Option<&str> {
+        self.lines.get(index).map(|(_, who)| who.as_str())
+    }
     pub fn person(&self, second: u64, raw: &str, shown: &str) -> Option<String> {
         linked_person(&self.labels, Some(second), Some(raw), shown)
     }
@@ -962,6 +965,13 @@ impl<'a> SuggestionView<'a> {
             diarization: Some(self.diarization),
         })
     }
+}
+
+pub fn suggestion_disk_stamp(folder: &Path) -> Option<(String, String)> {
+    Some((
+        super::recording_source::revision::file(&folder.join("english-transcript.md")).ok()?,
+        super::recording_source::revision::file(&folder.join(FILE)).ok()?,
+    ))
 }
 
 fn load_pair(dir: &Path) -> Option<(String, String)> {

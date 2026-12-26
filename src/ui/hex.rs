@@ -628,7 +628,8 @@ pub struct HexState {
     data_loading: bool,
     /// The note under the top bar, on every page: why Record or Stop failed.
     pub error: Option<&'static str>,
-    pub(super) notes_error: Option<(String, &'static str)>,
+    pub(super) notes_error: HashMap<String, &'static str>,
+    pub(super) parts_unusable: bool,
     /// A notes message that carries a part's saved reason, so it cannot be `'static`.
     pub(super) parts_notice: Option<(String, String)>,
     pub(super) summary_refusal: Option<(String, &'static str)>,
@@ -731,7 +732,8 @@ impl Default for HexState {
             data_dirty: true,
             data_loading: false,
             error: None,
-            notes_error: None,
+            notes_error: HashMap::new(),
+            parts_unusable: false,
             parts_notice: None,
             summary_refusal: None,
             row_errors: HashMap::new(),
@@ -3357,6 +3359,7 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
     let recheck = s.hex_stop_unconfirmed() && !s.on_live() && !abandon;
     let retirement_error =
         receipt_error.is_none() && !recheck && !abandon && s.parts_has_failed_retirement();
+    let mut warning_id = None;
     let note = if let Some(error) = receipt_error {
         error
     } else if abandon {
@@ -3376,19 +3379,24 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
         } else {
             s.selected.as_ref()
         };
-        if s.hex.notes_error.as_ref().is_some_and(|(id, error)| {
-            meeting == Some(id) && *error == super::live::PART_FINISHING_WAIT
-        }) {
-            return None;
+        let id = meeting?;
+        if let Some(&message) = s.hex.notes_error.get(id) {
+            if message == super::live::PART_FINISHING_WAIT {
+                return None;
+            }
+            warning_id = Some(id.clone());
+            message
+        } else {
+            s.hex
+                .summary_refusal
+                .as_ref()
+                .filter(|(owner, _)| owner == id)
+                .map(|(_, message)| *message as &str)
+                .or_else(|| {
+                    let (id, text) = s.hex.parts_notice.as_ref()?;
+                    (meeting == Some(id)).then_some(text.as_str())
+                })?
         }
-        [s.hex.notes_error.as_ref(), s.hex.summary_refusal.as_ref()]
-            .into_iter()
-            .flatten()
-            .find_map(|(id, error)| (meeting == Some(id)).then_some(*error as &str))
-            .or_else(|| {
-                let (id, text) = s.hex.parts_notice.as_ref()?;
-                (meeting == Some(id)).then_some(text.as_str())
-            })?
     };
     let summary_starting = note == super::ai_notes::SUMMARY_STARTING;
     if note == START_CONFIRMATION_MISSING
@@ -3451,10 +3459,11 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
                             s.parts_retry_start_retirement();
                         } else if retry {
                             retry_failed_start(s);
+                        } else if let Some(id) = &warning_id {
+                            s.hex.notes_error.remove(id);
                         } else if summary_starting {
                             s.hex.summary_refusal = None;
                         } else if s.hex.error.take().is_none() {
-                            s.hex.notes_error = None;
                             s.hex.parts_notice = None;
                         }
                     }),

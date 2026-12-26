@@ -33,6 +33,7 @@ mod import;
 #[path = "../../tests/common/isolated_process.rs"]
 mod isolated_process;
 pub(crate) mod kit;
+mod launch_writer;
 mod list;
 mod live;
 mod mcp_connect;
@@ -592,6 +593,7 @@ pub struct State {
     /// The launch search for AI tools has not answered yet.
     launch_runners_pending: bool,
     launch_deferred_done: bool,
+    launch_writer: launch_writer::Writer,
     launch_guard: core::launch_snapshot::GenerationGuard,
     /// The sidebar is open (else a rail of icons). The view folds it once for a narrow window,
     /// so both are cells.
@@ -729,13 +731,6 @@ impl State {
         if self.launch_preview.is_some() {
             return;
         }
-        let existing = core::launch_snapshot::Snapshot::load_default()
-            .map(|s| s.generation)
-            .unwrap_or(0);
-        let generation = existing.max(self.launch_guard.current()) + 1;
-        if !self.launch_guard.admit(generation) {
-            return;
-        }
         let (width, height) = if self.app_w.get() >= 360.0 && self.app_h.get() >= 480.0 {
             (self.app_w.get(), self.app_h.get())
         } else {
@@ -749,13 +744,13 @@ impl State {
         let snapshot = core::launch_snapshot::capture(
             &self.meetings,
             &self.nav.meeting_project,
-            generation,
+            self.launch_guard.current(),
             width,
             height,
             theme_mode,
             Some(!self.sidebar_open.get()),
         );
-        let _ = snapshot.write_to(&core::launch_snapshot::default_path());
+        self.launch_writer.submit(snapshot);
     }
 
     fn load_deferred_init(
@@ -1148,6 +1143,7 @@ impl State {
             launch_preview: preview.as_ref().map(|s| s.generation),
             launch_runners_pending: previewing,
             launch_deferred_done: !previewing,
+            launch_writer: Default::default(),
             launch_guard: core::launch_snapshot::GenerationGuard::new(
                 preview.as_ref().map_or(0, |s| s.generation),
             ),
@@ -1293,6 +1289,7 @@ impl State {
     }
 
     fn load_saved(&mut self) {
+        self.refresh_transcript_status();
         if let Some(scope) = self.active_scoped_ask().cloned() {
             let (key, saved) = self.load_scoped_ask_saved(&scope);
             self.saved = saved;
@@ -3076,6 +3073,7 @@ impl State {
                     }
                     return;
                 }
+                self.refresh_transcript_status();
                 let Some(data) = result.data else {
                     return;
                 };
@@ -3095,7 +3093,7 @@ impl State {
                     saved,
                     profile,
                     check,
-                    notes_jobs,
+                    mut notes_jobs,
                     recent_meeting,
                     ..
                 } = *data;
@@ -3187,6 +3185,11 @@ impl State {
                     self.ask_settings.last_end_ms = Some(ended);
                     self.ask_settings.last_live = Some(source);
                 }
+                notes_status::reconcile_progress(
+                    &self.store.root,
+                    &self.ai_notes.jobs,
+                    &mut notes_jobs,
+                );
                 self.ai_notes.jobs = notes_jobs;
                 self.scan_errors = errors;
                 if result.options.people {
@@ -3727,7 +3730,9 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
         if let Some(snapshot) = s.scan_tx.as_ref().and_then(|h| h.take()) {
             changed |= snapshot.data.is_some();
             let _part = perf::part(perf::Source::Refreshed);
+            let before = s.transcribe.status.as_ref().map(|(_, status)| *status);
             apply(s, Event::Refreshed(snapshot), tx);
+            changed |= before != s.transcribe.status.as_ref().map(|(_, status)| *status);
             recording_timing::observe_ui(s);
         }
         if let Some(relay) = s.scan_tx.as_ref().and_then(|h| h.take_relay()) {

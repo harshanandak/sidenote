@@ -184,6 +184,12 @@ def check_split_cargo_cache(job_id, job, *, paths, key, restore_prefix, save_if,
         require(save.get("with", {}).get("key") == SAVE_KEY, f"{job_id}: save must use the primary restore key")
         require(steps.index(save) == len(steps) - 1,
                 f"{job_id}: cache save must be the final step after the test steps")
+        prune = steps[-2]
+        python = "python3" if job_id == "linux" else "python"
+        require(prune.get("run") == f"{python} -I tools/ci_prune_cargo.py"
+                and expression(prune.get("if", "")) == save_if,
+                f"{job_id}: prune immediately before save under the same writer condition")
+        require_fatal(prune, f"{job_id}: pruning failures must block the save")
     restore_settings = restore.get("with", {})
     require(restore_settings.get("key") == key,
             f"{job_id}: cache key must include schema, runner, target, toolchain, manifests and config")
@@ -528,6 +534,9 @@ def self_test(workflow):
         steps.remove(save)
         steps.insert(steps.index(action_steps(job, RESTORE)[0]) + 1, save)
 
+    def optional_prune(document):
+        document["jobs"][WINDOWS_WRITER_JOB]["steps"][-2]["continue-on-error"] = True
+
     def windows_metadata_warmup_missing(document):
         steps = document["jobs"][WINDOWS_WRITER_JOB]["steps"]
         steps[:] = [step for step in steps if run_commands(step) != METADATA_WARMUP_COMMANDS]
@@ -578,6 +587,7 @@ def self_test(workflow):
     rejects(missing_restore_keys, "restore-keys must be exactly the compatibility prefix")
     rejects(broad_restore_key, "restore-keys must be exactly the compatibility prefix")
     rejects(included_incremental_directory, "exclude incremental directories")
+    rejects(optional_prune, "pruning failures must block the save")
     rejects(windows_save_before_tests, "final step after the test steps")
     rejects(windows_metadata_warmup_missing, "metadata warm-up")
     rejects(windows_metadata_warmup_wrong_condition, "metadata warm-up must use the writer cache condition")

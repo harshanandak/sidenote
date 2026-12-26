@@ -563,6 +563,15 @@ impl Meeting {
         Ok(out)
     }
     pub fn live_lines(&self, hex: &Path, manifests: &[Value]) -> Vec<super::super::live::LiveLine> {
+        self.live_transcript(hex, manifests).0
+    }
+
+    pub fn live_transcript(
+        &self,
+        hex: &Path,
+        manifests: &[Value],
+    ) -> (Vec<super::super::live::LiveLine>, io::Result<String>) {
+        let mut saved = Ok(String::new());
         let mut out = Vec::new();
         let mut offset = 0u64;
         for (i, part) in self.parts.iter().enumerate() {
@@ -574,14 +583,15 @@ impl Meeting {
                     text: "Recording resumed".into(),
                 });
             }
-            if let Ok(text) = part_text(
+            let text = part_text(
                 &hex.join(&part.id),
                 self.phase == Phase::Recording && i + 1 == self.parts.len(),
                 manifests.get(i).unwrap_or(&Value::Null),
                 self.parts.len() == 1,
-            ) {
+            );
+            if let Ok(text) = text.as_ref() {
                 out.extend(
-                    super::super::parse_transcript(&text)
+                    super::super::parse_transcript(text)
                         .into_iter()
                         .map(|line| super::super::live::LiveLine {
                             seconds: line.seconds.unwrap_or(0).saturating_add(offset / 1000),
@@ -592,9 +602,16 @@ impl Meeting {
                         }),
                 );
             }
+            saved = saved.and_then(|mut raw| {
+                raw.push_str(&super::super::notes::shift_transcript(&text?, offset)?);
+                if raw.len() as u64 > super::super::live::ROLLING_MAX_BYTES {
+                    return Err(store_io::invalid("Meeting transcript is too large"));
+                }
+                Ok(raw)
+            });
             offset = offset.saturating_add(part.duration_ms);
         }
-        out
+        (out, saved)
     }
 }
 fn part_text(folder: &Path, active: bool, manifest: &Value, only: bool) -> io::Result<String> {
