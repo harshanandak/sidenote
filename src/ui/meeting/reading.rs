@@ -305,18 +305,32 @@ pub(super) fn status_chip(
                 .key("meeting-missing-transcript"),
         );
     }
+    let live_only = m
+        .device
+        .is_none()
+        .then(|| core::retranscribe::live_only_audio(&m.id))
+        .flatten();
+    let limited = m.interrupted || live_only.is_some();
     let warning = || {
+        if let Some(audio) = live_only {
+            let text = if audio {
+                "This transcript uses live text only. Some words may be missing."
+            } else {
+                "Only the live transcript was saved. Some words may be missing."
+            };
+            return roles::SMALL.wrap(text, p.ink).key("meeting-live-only");
+        }
         roles::SMALL
             .wrap(core::export::INTERRUPTED, p.ink)
             .key("meeting-interrupted")
     };
     if tab != Tab::Summary {
-        return (tab == Tab::Transcript && m.interrupted).then(warning);
+        return (tab == Tab::Transcript && limited).then(warning);
     }
     let english = english_only(s, m);
     let engine = notes_status::meeting_engine_message(s, m);
     if !english && engine.is_none() {
-        return m.interrupted.then(warning);
+        return limited.then(warning);
     }
     fn toggle_status(s: &mut State, tx: &mut Tx) {
         s.meeting_ui.status_open = !s.meeting_ui.status_open;
@@ -352,7 +366,7 @@ pub(super) fn status_chip(
             .px(8.0)
             .py(4.0)
             .gap(2.0)
-            .children(m.interrupted.then(warning))
+            .children(limited.then(warning))
             .children(english.then(|| {
                 roles::SMALL
                     .wrap(ENGLISH_ONLY, p.ink)
@@ -3688,6 +3702,38 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn live_only_notice_tracks_saved_audio_and_replacement() {
+        if reading_test_in_parent("live_only_notice_tracks_saved_audio_and_replacement") {
+            return;
+        }
+        let id = header_fixture(1893, false, true, None);
+        let folder = core::meetings_dir().join(&id);
+        let path = folder.join("manifest.json");
+        let original = std::fs::read(&path).unwrap();
+        let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
+        section_absent(&rt, "meeting-live-only");
+        let mut manifest: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        manifest[core::retranscribe::LIVE_ONLY] = true.into();
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        std::fs::write(folder.join("system.wav"), b"audio").unwrap();
+        settle_reading(&mut rt);
+        assert_eq!(
+            element(&rt, "meeting-live-only").text.as_deref(),
+            Some("This transcript uses live text only. Some words may be missing.")
+        );
+        std::fs::remove_file(folder.join("system.wav")).unwrap();
+        settle_reading(&mut rt);
+        assert_eq!(
+            element(&rt, "meeting-live-only").text.as_deref(),
+            Some("Only the live transcript was saved. Some words may be missing.")
+        );
+        std::fs::write(path, original).unwrap();
+        settle_reading(&mut rt);
+        section_absent(&rt, "meeting-live-only");
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
