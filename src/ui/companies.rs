@@ -310,7 +310,7 @@ fn new_company_id() -> String {
 }
 
 /// Live organizations: not merged away, not archived, newest name order.
-fn live_orgs(orgs: &OrgsSnapshot) -> Vec<(&str, &Organization)> {
+pub(super) fn live_orgs(orgs: &OrgsSnapshot) -> Vec<(&str, &Organization)> {
     let mut out: Vec<_> = orgs
         .orgs
         .iter()
