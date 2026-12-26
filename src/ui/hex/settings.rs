@@ -4879,7 +4879,7 @@ pub(in crate::ui) mod tests {
             s.finder_changed();
         });
         rt.frame(0.2);
-        click(&mut rt, "finder-row-0");
+        click(&mut rt, "finder-row-People");
         assert!(rt.find("people-roster").is_some());
         assert!(!rt.state.on_hex());
 

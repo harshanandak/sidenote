@@ -1,5 +1,8 @@
 //! Bounded, latest-request search over caller-accepted catalog snapshots.
-use super::{SearchHit, SearchIndex, SearchIndexVersion};
+use super::{
+    SearchCaps, SearchGroups, SearchHit, SearchIndex, SearchIndexVersion, grouped_search_with_tasks,
+};
+use crate::core::TaskItem;
 use std::{
     sync::{Arc, Mutex, mpsc},
     thread::{self, JoinHandle},
@@ -23,19 +26,54 @@ pub struct Token {
 pub struct Delivery {
     pub token: Token,
     pub hits: Vec<SearchHit>,
+    pub groups: SearchGroups,
 }
 struct Request {
     token: Token,
     due: Instant,
     index: Arc<SearchIndex>,
     text: String,
+    tasks: Arc<Vec<TaskItem>>,
 }
 impl Request {
-    fn hits(&self) -> Vec<SearchHit> {
+    fn hits(&self) -> Delivery {
         let mut query = self.index.query(&self.text);
-        match self.token.consumer {
-            Consumer::Notes => query.collect(),
-            Consumer::Finder => query.first_hits(6),
+        let token = self.token;
+        if token.consumer == Consumer::Notes {
+            return Delivery {
+                token,
+                hits: query.collect(),
+                groups: Default::default(),
+            };
+        }
+        let hits = query.first_hits(6);
+        let mut caps = SearchCaps {
+            meetings: 0,
+            transcript: 4,
+            notes: 4,
+            tasks: 4,
+        };
+        let mut groups = grouped_search_with_tasks(&[], &self.tasks, &self.text, caps);
+        for (i, meeting) in self.index.catalog.iter().enumerate() {
+            if caps.transcript == 0 && caps.notes == 0 {
+                break;
+            }
+            if !self
+                .index
+                .candidate(i, &query.prepared.normalized, &query.required)
+            {
+                continue;
+            }
+            let found = super::grouped_search(std::slice::from_ref(meeting), &self.text, caps);
+            caps.transcript -= found.transcript.len();
+            caps.notes -= found.notes.len();
+            groups.transcript.extend(found.transcript);
+            groups.notes.extend(found.notes);
+        }
+        Delivery {
+            token,
+            hits,
+            groups,
         }
     }
 }
@@ -77,6 +115,25 @@ impl SearchWorker {
         text: String,
         now: Instant,
     ) -> Token {
+        self.enqueue(consumer, index, visibility, text, now, Default::default())
+    }
+    pub fn finder(
+        &self,
+        index: Arc<SearchIndex>,
+        tasks: Arc<Vec<TaskItem>>,
+        text: String,
+    ) -> Token {
+        self.enqueue(Consumer::Finder, index, 0, text, Instant::now(), tasks)
+    }
+    fn enqueue(
+        &self,
+        consumer: Consumer,
+        index: Arc<SearchIndex>,
+        visibility: VisibilityToken,
+        text: String,
+        now: Instant,
+        tasks: Arc<Vec<TaskItem>>,
+    ) -> Token {
         let version = index.version();
         let token = Token {
             consumer,
@@ -86,6 +143,7 @@ impl SearchWorker {
         };
         let request = Request {
             token,
+            tasks,
             due: now + Duration::from_millis(15),
             index,
             text,
@@ -123,7 +181,7 @@ impl SearchWorker {
     fn spawn(
         wake: impl Fn() + Send + 'static,
         mutation: impl Fn() -> u64 + Send + 'static,
-        mut query: impl FnMut(&Request) -> Vec<SearchHit> + Send + 'static,
+        mut query: impl FnMut(&Request) -> Delivery + Send + 'static,
     ) -> (Self, JoinHandle<()>) {
         let (signal, rx) = mpsc::sync_channel(1);
         let lanes = Arc::new(Mutex::default());
@@ -145,14 +203,14 @@ impl SearchWorker {
                 if token.version.mutation_generation != mutation() {
                     continue;
                 }
-                let hits = query(&request);
+                let delivery = query(&request);
                 let mut lanes = state.lock().unwrap();
                 let lane = &mut lanes[token.consumer as usize];
                 if lane.sequence == token.sequence
                     && token.version.mutation_generation == mutation()
                     && Arc::strong_count(&state) > 1
                 {
-                    lane.result = Some(Delivery { token, hits });
+                    lane.result = Some(delivery);
                     drop(lanes);
                     wake();
                 }

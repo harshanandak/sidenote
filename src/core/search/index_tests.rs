@@ -245,7 +245,7 @@ fn approximate_bytes(index: &SearchIndex) -> (usize, usize) {
     let mut catalog_bytes = size_of_val(catalog) + catalog.capacity() * size_of::<Meeting>();
     let index_bytes = size_of_val(index)
         + 2 * size_of::<usize>()
-        + index.documents.capacity() * size_of::<DocumentGrams>();
+        + index.documents.get().unwrap().capacity() * size_of::<DocumentGrams>();
     for meeting in catalog.iter() {
         catalog_bytes += meeting.id.capacity()
             + meeting.title.capacity()

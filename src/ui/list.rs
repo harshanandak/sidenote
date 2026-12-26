@@ -63,11 +63,9 @@ fn source_name(source: SearchSource) -> &'static str {
 
 pub(super) fn snippet(hit: &SearchHit, p: Palette) -> El {
     let (text, matches) = flat_ranges(&hit.snippet.text, &hit.snippet.matches);
-    col()
-        .mt(4.0)
-        .gap(1.0)
-        .child(roles::CAPTION.wrap(source_name(hit.source), p.faint))
-        .child(highlighted(&text, &matches, roles::SMALL, p.soft, p.hit))
+    highlighted(&text, &matches, roles::SMALL, p.soft, p.hit)
+        .truncate()
+        .min_w(0.0)
 }
 
 /// The matching line under a row's title. A match in the title itself is already on the row.
@@ -6388,13 +6386,20 @@ mod tests {
                 s.open_finder();
                 s.finder_query = TextEdit::new(query);
                 s.finder_changed();
+                s.wait_for_finder();
+                let order: Vec<_> = s.finder.as_ref().unwrap().meeting_ids().collect();
+                if split_fallback {
+                    assert_eq!(order, ["1793955600000-1", "1793955600000-2"]);
+                } else {
+                    assert_eq!(order, ["1793955600000-1"]);
+                }
             });
             settle(&mut rt);
             let elements = rt.elements();
             assert!(
                 elements.iter().any(|e| {
                     !e.exiting
-                        && e.key.as_deref() == Some("finder-row-0")
+                        && e.key.as_deref() == Some(r#"finder-row-Meeting("1793955600000-1")"#)
                         && e.label.as_deref() == Some("Northwind planning")
                 }),
                 "missing Ctrl+K row for {query:?}"
@@ -6415,7 +6420,7 @@ mod tests {
                 assert!(
                     elements.iter().any(|e| {
                         !e.exiting
-                            && e.key.as_deref() == Some("finder-row-1")
+                            && e.key.as_deref() == Some(r#"finder-row-Meeting("1793955600000-2")"#)
                             && e.label.as_deref() == Some("Contoso spring")
                     }),
                     "expected forgiving fallback row after exact hit in Ctrl+K for {query:?}"

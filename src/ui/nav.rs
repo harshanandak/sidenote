@@ -2511,12 +2511,14 @@ mod tests {
         assert!(rt.state.finder.is_some());
         assert!(rt.find("listener-retry").is_none());
         rt.key(rune::Key::Text("Invented identity standup".into()).into());
+        rt.update(|s, _| s.wait_for_finder());
+        let key = format!("finder-row-Meeting({INVENTED_MEETING_ID:?})");
         settle(&mut rt);
         assert_eq!(
-            el(&rt, "finder-row-0").label.as_deref(),
+            el(&rt, &key).label.as_deref(),
             Some("Invented identity standup")
         );
-        tap(&mut rt, "finder-row-0");
+        tap(&mut rt, &key);
         assert_eq!(rt.state.selected.as_deref(), Some(INVENTED_MEETING_ID));
     }
 
