@@ -6354,6 +6354,42 @@ pub(in crate::ui) mod tests {
     }
 
     #[test]
+    fn theme_file_messages_align_with_the_label_inside_the_card() {
+        let _paths = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = appearance_runtime(dir.path(), (1280.0, 2400.0));
+        for saved in [false, true] {
+            if saved {
+                tap_appearance(&mut rt, "theme-customise");
+                theme_file_event(&mut rt.state, ThemeFileMsg::Saved(Ok(Some(()))));
+                settle_appearance(&mut rt);
+            }
+            let elements = rt.elements();
+            let label = elements
+                .iter()
+                .find(|e| !e.exiting && e.text.as_deref() == Some("Theme file"))
+                .unwrap();
+            let find = |key: &str| {
+                elements
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            };
+            let section = find("theme-file-section").unwrap().rect;
+            let hint = find("theme-file-save-hint");
+            assert_eq!(hint.is_none(), saved);
+            let message = if saved {
+                find("theme-file-status")
+            } else {
+                hint
+            }
+            .unwrap()
+            .rect;
+            assert_eq!(message[0], label.rect[0]);
+            assert!(message[1] + message[3] < section[1] + section[3]);
+        }
+    }
+
+    #[test]
     fn theme_file_row_lays_out_at_390_and_1280_in_light_and_dark() {
         for (width, height) in [(390.0, 900.0), (1280.0, 900.0)] {
             for dark in [false, true] {

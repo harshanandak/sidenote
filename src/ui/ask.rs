@@ -1017,8 +1017,7 @@ fn ask_menu_row(name: impl Into<String>, p: Palette, detail: Option<&str>) -> El
     ask_menu_focus(menu_row(name, p, detail, None, None), p)
 }
 
-/// Model row in Ask options: keeps the detail on one truncated line so long ids never
-/// wrap past the row's 42 px height, while exposing the full id to assistive tech and tooltips.
+/// Keep long model IDs on one line and expose the full ID to assistive tech and tooltips.
 fn ask_model_row(name: impl Into<String>, p: Palette, detail: &str) -> El {
     use crate::ui::kit::tokens::{Radius, Size, Space};
     let name = name.into();
@@ -1387,9 +1386,7 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
                 scope_choices(s, p, &mut menu);
                 menu.item(ask_menu_separator(p));
             }
-            let model = ask_model_row("More models", p, &picker_label(s))
-                .key("ask-options-model")
-                .h(DOCK_BUTTON);
+            let model = ask_model_row("More models", p, &picker_label(s)).key("ask-options-model");
             let connected = s.ask_settings.connection.settings.enabled;
             menu.item(if connected && s.asks.contains_key(&s.ask_key()) {
                 ask_menu_disabled(model)
@@ -1409,7 +1406,6 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
             menu.item(
                 ask_menu_row("Mode", p, Some("Read only"))
                     .key("ask-options-mode")
-                    .h(DOCK_BUTTON)
                     .on_press(open(Mode, "ask-options-read-only")),
             );
             let first_prompt = prompt_list(s)
@@ -1419,15 +1415,12 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
             menu.item(
                 ask_menu_row("Prompts", p, Some("Saved prompts"))
                     .key("ask-options-prompts")
-                    .h(DOCK_BUTTON)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
                         s.ask_settings.options_section = Some(Prompts);
                         tx.focus_when_shown(first_prompt.clone(), tx.by_keys());
                     }),
             );
-            let history = ask_menu_row("History", p, Some("Past chats"))
-                .key("ask-options-history")
-                .h(DOCK_BUTTON);
+            let history = ask_menu_row("History", p, Some("Past chats")).key("ask-options-history");
             menu.item(if s.saved.messages.is_empty() {
                 ask_menu_disabled(history)
             } else {
