@@ -2929,7 +2929,8 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                 [
                     {"t": 0.2, "type": "tap", "key": "nav-people"},
                     {"t": 0.5, "type": "tap", "key": "settings-tab-1"},
-                    {"t": 0.8, "type": "tap", "key": "people-companies"},
+                    {"t": 0.8, "type": "tap", "key": "people-grouping"},
+                    {"t": 0.95, "type": "tap", "key": "people-companies"},
                     {"t": 1.1, "type": "tap", "key": "company-add"},
                     {"t": 1.4, "type": "tap", "key": "company-name"},
                     {"t": 1.6, "paste": "QA Org"},
@@ -2947,7 +2948,8 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                 [
                     {"t": 0.2, "type": "tap", "key": "nav-people"},
                     {"t": 0.5, "type": "tap", "key": "settings-tab-1"},
-                    {"t": 0.8, "type": "tap", "key": "people-companies"},
+                    {"t": 0.8, "type": "tap", "key": "people-grouping"},
+                    {"t": 0.95, "type": "tap", "key": "people-companies"},
                     {"t": 3.0, "type": "mark", "name": "end"},
                 ],
                 (),
@@ -2974,7 +2976,8 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                     [
                         {"t": 0.2, "type": "tap", "key": "nav-people"},
                         {"t": 0.5, "type": "tap", "key": "settings-tab-1"},
-                        {"t": 0.8, "type": "tap", "key": "people-companies"},
+                        {"t": 0.8, "type": "tap", "key": "people-grouping"},
+                        {"t": 0.95, "type": "tap", "key": "people-companies"},
                         {"t": 1.3, "type": "tap", "key": company_rows[0]},
                         {"t": 1.9, "type": "tap", "key": "company-breadcrumb-parent"},
                         {"t": 2.6, "type": "mark", "name": "end"},

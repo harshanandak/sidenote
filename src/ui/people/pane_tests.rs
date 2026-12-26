@@ -486,13 +486,13 @@ fn person_history() {
 fn opening_and_closing_the_team_pane_moves_nothing_on_the_page() {
     for width in [1536.0, 1320.0] {
         let mut rt = fixture(width, 900.0);
-        tap(&mut rt, "people-teams");
+        crate::ui::people::tap_menu_item(&mut rt, "people-teams");
         settle(&mut rt);
         let place = |rt: &Runtime<State>| {
             [
                 "team-edit-0",
-                "people-teams",
-                "people-new",
+                "people-title",
+                "people-meta",
                 "settings-tabs",
                 "people-search",
                 "people-grouping",
@@ -548,13 +548,13 @@ fn the_people_header_keeps_its_place_at_medium_widths() {
         rt.set_viewport((page_w + nav_w, 900.0), 1.0);
         settle(&mut rt);
         assert_eq!(rt.state.app_w.get() - ui::nav::width(&rt.state), page_w);
-        tap(&mut rt, "people-teams");
+        crate::ui::people::tap_menu_item(&mut rt, "people-teams");
         settle(&mut rt);
         let place = |rt: &Runtime<State>| {
             [
                 "people-title",
-                "people-teams",
-                "people-new",
+                "people-meta",
+                ui::nav::TITLEBAR_NEW_MEETING,
                 "settings-tab-0",
             ]
             .map(|key| {
@@ -572,8 +572,11 @@ fn the_people_header_keeps_its_place_at_medium_widths() {
         assert_eq!(rt.state.people.covering.get(), !beside, "at {page_w}");
         if beside {
             assert_eq!(place(&rt), before, "open at {page_w}");
-            let new = rt.presented("people-new").unwrap().0;
-            assert!(new[0] + new[2] <= panel[0], "{new:?} under {panel:?}");
+            let search = rt.presented("people-search").unwrap().0;
+            assert!(
+                search[0] + search[2] <= panel[0],
+                "{search:?} under {panel:?}"
+            );
         }
         tap(&mut rt, "people-panel-close");
         settle(&mut rt);
@@ -585,13 +588,22 @@ fn the_people_header_keeps_its_place_at_medium_widths() {
 #[test]
 fn team_editor_advanced_toggle_keeps_name_focus_and_text() {
     let mut rt = fixture(1320.0, 900.0);
-    tap(&mut rt, "people-teams");
+    crate::ui::people::tap_menu_item(&mut rt, "people-teams");
     tap(&mut rt, "team-edit-0");
     rt.update(|s, tx| {
         s.tasks.team_name = TextEdit::new("Draft team");
         tx.focus("team-name", true);
     });
     settle(&mut rt);
+    assert!(focused(&rt, "team-name"));
+    tap(&mut rt, "people-grouping");
+    assert!(rt.find("people-teams").is_some());
+    assert_eq!(rt.state.tasks.team_name.text, "Draft team");
+    rt.key(Key::Escape.into());
+    settle(&mut rt);
+    assert!(rt.find("people-teams").is_none());
+    assert_eq!(rt.state.tasks.team_name.text, "Draft team");
+    tap(&mut rt, "team-name");
     assert!(focused(&rt, "team-name"));
     for advanced in [true, false] {
         rt.update(|s, _| {
@@ -608,7 +620,7 @@ fn team_editor_advanced_toggle_keeps_name_focus_and_text() {
 #[test]
 fn team_editor_footer_buttons_are_natural_width_inside_panel() {
     let mut rt = fixture(1320.0, 900.0);
-    tap(&mut rt, "people-teams");
+    crate::ui::people::tap_menu_item(&mut rt, "people-teams");
     tap(&mut rt, "team-edit-0");
     rt.update(|s, _| {
         if let Some(editor) = &mut s.people.team_editor {
