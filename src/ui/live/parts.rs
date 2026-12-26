@@ -42,12 +42,20 @@ fn cleanup_empty(
     }
 }
 
-fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool, bool)> {
+struct RestoreCandidates {
+    meetings: Vec<Meeting>,
+    cleanup_failed: bool,
+    retry: bool,
+    damaged: bool,
+}
+
+fn restore_candidates(root: &Path) -> std::io::Result<RestoreCandidates> {
     let skipped = meeting_parts::restore_skips(root);
     let mut candidates = Vec::new();
     let mut cleanup_failed = false;
     let mut retry = false;
-    for m in meeting_parts::list(root)?
+    let (saved, damaged) = meeting_parts::list_undamaged(root)?;
+    for m in saved
         .into_iter()
         .filter(|m| m.phase != SavedPhase::Ended || m.pending_start_ms.is_some())
     {
@@ -62,7 +70,12 @@ fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool, bool)
             candidates.push(fresh);
         }
     }
-    Ok((candidates, cleanup_failed, retry))
+    Ok(RestoreCandidates {
+        meetings: candidates,
+        cleanup_failed,
+        retry,
+        damaged,
+    })
 }
 
 fn set_wall_start(live: &mut Live, m: &Meeting) {
@@ -234,11 +247,24 @@ impl State {
         if restoring || switching.is_some() {
             self.hex.parts_restore_checked = true;
             let candidates = match switching {
-                Some(owner) => Ok((vec![owner.clone()], false, false)),
+                Some(owner) => Ok(RestoreCandidates {
+                    meetings: vec![owner.clone()],
+                    cleanup_failed: false,
+                    retry: false,
+                    damaged: false,
+                }),
                 None => restore_candidates(&root),
             };
             match candidates {
-                Ok((mut all, mut cleanup_failed, mut retry)) => {
+                Ok(RestoreCandidates {
+                    meetings: mut all,
+                    mut cleanup_failed,
+                    mut retry,
+                    damaged,
+                }) => {
+                    if damaged && self.hex.error.is_none() {
+                        self.hex.error = Some("Could not read meeting parts.");
+                    }
                     if restoring {
                         self.hex.restored_pending_starts = all
                             .iter()

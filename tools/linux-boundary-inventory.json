@@ -207,6 +207,8 @@
 
   "src/core/meeting_completion.rs": "1abebb6138c1baa913773bdeef40be79929e01f1929bb26f8a2c98813e0b33ec",
 
+  "src/core/meeting_completion/tests.rs": "d790047f506713033f14e4a445b2de8206039a25bbc42d70d31e96b706f324de",
+
   "src/core/meeting_delete.rs": "d18685f154771a37898a435c91fd5ba2cb8239fa9dc7d28a95f4e9ae9fed7de2",
 
   "src/core/meeting_evidence.rs": "8e85ec655d793e4e035f9c1b72c9e10f1410838c76283148337f30ef59c76206",
@@ -225,7 +227,7 @@
 
   "src/core/meeting_parts_left_out_tests.rs": "b2956c9c6c36de44cf1c67c30e6b10c2d13c2d4a1b295f8991581bec600318bd",
 
-  "src/core/meeting_parts_tests.rs": "6289e4532bffdeee171e74059fb094c3abec3595f946279357dc108345ff704e",
+  "src/core/meeting_parts_tests.rs": "13ae3484026881edc50db3c8c5fe6c4d4adbbcdcec51a891f8c075108874aada",
 
   "src/core/meeting_router/batches.rs": "a2a6fcc5e17ae3c4feeceb525ae8a38f1bf6291058d9ba7a6cfa990fb3bcf576",
 
@@ -651,7 +653,7 @@
 
   "src/ui/hex/connection/stop_tests/readiness.rs": "b4e3fd7bbbf4a56b7340a9bf93496afc6ae74c1cd73db5bcc4ed651b403835d6",
 
-  "src/ui/hex/connection/stop_tests/restart.rs": "77ea6c0f504a2240ad17279c4553a879dac34162b289d812594d2d8c51c411ba",
+  "src/ui/hex/connection/stop_tests/restart.rs": "6afc8203091b110dd46fc1f151497dce4ed37f7a15323972866d3e7de1ac8194",
 
   "src/ui/hex/connection/stop_tests/summary_admission.rs": "382ec12411fe7e7a411322505e063f116b77c620fec0323187e1f665e848c733",
 

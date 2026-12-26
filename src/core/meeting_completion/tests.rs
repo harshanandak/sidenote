@@ -251,3 +251,32 @@ fn summary_pending_clears_once_and_stays_cleared_on_cancel_or_duplicate() {
     assert!(!reopen(root, FIRST, FIRST).unwrap().unwrap().summary_pending);
     assert!(pending_summaries(root).unwrap().is_empty());
 }
+
+#[test]
+fn a_damaged_meeting_does_not_hide_another_pending_summary() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    Meeting::begin(root, FIRST, 100).unwrap();
+    Meeting::begin(root, OTHER, 300).unwrap();
+    let generate = stop(FIRST, 1);
+    record_stop(root, generate.clone(), NotesIntent::Generate, DEADLINE)
+        .unwrap()
+        .unwrap();
+    let damaged = root.join(format!("local/meeting-parts/{OTHER}.json"));
+    std::fs::write(&damaged, "{").unwrap();
+
+    let pending = pending_summaries(root).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].stop, generate);
+    assert_eq!(std::fs::read(&damaged).unwrap(), b"{");
+}
+
+#[test]
+fn an_unreadable_parts_folder_is_not_reported_as_nothing_pending() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    std::fs::create_dir_all(root.join("local")).unwrap();
+    std::fs::write(root.join("local/meeting-parts"), "").unwrap();
+
+    assert!(pending_summaries(root).is_err());
+}

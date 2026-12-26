@@ -105,7 +105,7 @@ pub(super) fn close_lost_parts(state: &mut State) {
     if state.hex.repair_deferred {
         return;
     }
-    let Ok(meetings) = meeting_parts::list(&core::state_dir()) else {
+    let Ok((meetings, _)) = meeting_parts::list_undamaged(&core::state_dir()) else {
         return;
     };
     for meeting in &meetings {
