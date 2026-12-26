@@ -697,6 +697,7 @@ mod tests {
         if feed.lines.is_empty() {
             feed.lines.push(sidenote::core::live::LiveLine {
                 seconds: 1,
+                subsec_ms: None,
                 you: false,
                 speaker: None,
                 text: "An invented transcript line".into(),
