@@ -1976,6 +1976,38 @@ fn scoped_ask_stop_clear_poll_and_late_answer_isolation() {
 }
 
 #[test]
+fn recording_ask_placeholder_fits_beside_the_capsule() {
+    use crate::ui::{SCENE_LINES, SCENE_NOTES, live::LiveTab, scene_live};
+
+    let _scoped = crate::test_paths::scoped();
+    for width in [360.0, 390.0, 480.0] {
+        let mut state = State::new();
+        scene_live(&mut state, SCENE_NOTES, SCENE_LINES);
+        state.live.as_mut().unwrap().tab = LiveTab::Transcript;
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (width, 900.0),
+            Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        settle(&mut rt);
+        let capsule = element(&rt, "recording-logo-pill").rect;
+        let input = element(&rt, "ask-input").rect;
+        assert!(capsule[0] + capsule[2] <= input[0] + 0.5);
+        let (label, placeholder) = ask_field_a11y(&rt);
+        assert_eq!(label.as_deref(), Some("Ask about this meeting"));
+        let placeholder = placeholder.unwrap();
+        if width == 480.0 {
+            assert_eq!(placeholder, "\u{2009}Ask about this meeting");
+        }
+        let style = super::roles::control_style(rune::TextStyle::new(13.5, 400.0).lh(20.0));
+        let lines = rune::text::measure_line_metrics(&placeholder, style, Some(input[2]));
+        assert_eq!(lines.len(), 1, "{width}: {placeholder:?} in {input:?}");
+    }
+}
+
+#[test]
 fn project_ask_keeps_a_readable_token_and_fitting_placeholder() {
     let _scoped = crate::test_paths::scoped();
     let name = "Continental Maritime Logistics Platform Redesign 2026";
