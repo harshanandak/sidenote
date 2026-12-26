@@ -297,7 +297,7 @@
 
   "src/core/meeting_watch.rs": "d91a4ab8737a331c29a1c4bdf9e7698cceaa508d2b2ac02dfd7b40481741893c",
 
-  "src/core/meetings.rs": "01fbf3a2f8ecadf4a1dde9c8152ef013419d1fcd60f024ea6df3a2ce3b8d874d",
+  "src/core/meetings.rs": "709ccbca83c0b1c8c58d1caf1e3de45ccbdb02be0cece8efc38577c69c4effae",
 
   "src/core/meetings/paused_delete_tests.rs": "38c1b36cc48e66c8f71a8d66a781e454bb7b0c37da15b50061be7c761579098f",
 
@@ -679,7 +679,7 @@
 
   "src/ui/live.rs": "f748e5df92ca508e827f0a1f8ae30f3f4e32d1e54b647d8592fa753e605768ea",
 
-  "src/ui/live/parts.rs": "73c8d7f3dc2e7baa0e59d3a8eb71c0f62a62e15ef7efaa5ca73e99edc5300e66",
+  "src/ui/live/parts.rs": "4822d53705f86ed9cd4d63fad00d2798aa67d5aa3f5cf58aae524e1b292c4ebc",
 
   "src/ui/live/recording_control/nub.rs": "b1d90ddecd0067b6cf27a9b88d03909a9d5f2f105e0a60d757e197bd5734625a",
 
