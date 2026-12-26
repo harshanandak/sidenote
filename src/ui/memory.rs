@@ -7907,7 +7907,9 @@ mod refresh_tests {
                 let m = &mut state.memory;
                 m.snapshot_loaded = true;
                 m.tab = Tab::Accepted;
-                m.panel = true;
+                let opened = width > 360.0;
+                m.panel = opened;
+                m.keyboard = !opened;
                 m.cursor = Some("chosen".into());
                 m.kept_collapsed.push(KeptGroup::Plans);
                 let mut dated = synthetic_record("dated", RecordType::Decision, "Workshop");
@@ -7973,7 +7975,7 @@ mod refresh_tests {
                 assert_eq!(second.radius, 8.0);
                 for (el, size, color) in [
                     (claim, 13.0, p.body),
-                    (chosen, 13.0, p.ink),
+                    (chosen, 13.0, if opened { p.ink } else { p.body }),
                     (when, 12.0, p.faint),
                 ] {
                     let style = el.text_style.as_ref().unwrap();

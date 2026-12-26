@@ -1832,8 +1832,8 @@ mod tests {
                 let mut state = home_state(Vec::new());
                 state.search.focused = focused;
                 let mut rt = rune::Runtime::new(
-                    (state, p),
-                    |(s, p), _| search_box(s, &theme::kit(p), *p),
+                    state,
+                    move |s: &State, _| search_box(s, &theme::kit(&p), p),
                     (320.0, 60.0),
                     rune::Env::default(),
                 );
