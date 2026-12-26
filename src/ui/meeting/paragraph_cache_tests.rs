@@ -150,13 +150,28 @@ fn long_transcript_lines() -> Arc<[Line]> {
             who: if i % 4 < 2 { "Maya" } else { "Arjun" }.into(),
             language: "English".into(),
             text: if i % 50 == 7 {
-                format!("Quarterly budget milestone {i} and हिंदी \u{130}stanbul review")
+                format!(
+                    "Quarterly budget milestone {i} and हिंदी \u{130}stanbul \u{39f}\u{3a3} review"
+                )
             } else {
                 format!("Fragment {i} covering deployment checklist items")
             },
         })
         .collect::<Vec<_>>()
         .into()
+}
+
+fn reference_filter_mask(prepared: &PreparedTranscript, filter: &str) -> Vec<bool> {
+    prepared
+        .paragraphs
+        .iter()
+        .map(|paragraph| {
+            filter.is_empty()
+                || format!("{} {}", paragraph.line(&prepared.lines).who, paragraph.text)
+                    .to_lowercase()
+                    .contains(filter)
+        })
+        .collect()
 }
 
 #[test]
@@ -173,6 +188,7 @@ fn filter_keystrokes_reuse_structural_grouping_and_haystacks_on_long_transcript(
         "budget m",
         "हिंदी",
         "i\u{307}stanbul",
+        "\u{3bf}\u{3c2}",
         "maya",
         "",
     ];
@@ -180,23 +196,20 @@ fn filter_keystrokes_reuse_structural_grouping_and_haystacks_on_long_transcript(
     let mut cache = ParagraphCache::default();
     let seed = cache.prepare(None, input(&lines, &[]));
     for &q in &queries {
-        let mut fresh = ParagraphCache::default();
-        let mut req_expected = input(&lines, &[]);
-        req_expected.filter = q.into();
-        let expected = fresh.prepare(None, req_expected);
-
+        let expected_mask = reference_filter_mask(&seed, q);
         let mut req_actual = input(&lines, &[]);
         req_actual.filter = q.into();
         let actual = cache.prepare(None, req_actual);
 
         assert!(Arc::ptr_eq(&seed.lines, &actual.lines));
-        let expected_mask: Vec<_> = expected
-            .paragraphs
-            .iter()
-            .map(|p| p.matches_filter)
-            .collect();
         let actual_mask: Vec<_> = actual.paragraphs.iter().map(|p| p.matches_filter).collect();
         assert_eq!(actual_mask, expected_mask, "filter mismatch for {q:?}");
+        if q == "\u{3bf}\u{3c2}" {
+            assert!(
+                actual_mask.iter().any(|&matched| matched),
+                "Greek final sigma filter must match uppercase \u{39f}\u{3a3}"
+            );
+        }
     }
 }
 
