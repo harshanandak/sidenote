@@ -76,7 +76,7 @@ fn identity(_path: &Path, m: &fs::Metadata) -> io::Result<[u64; 2]> {
 }
 
 #[cfg(windows)]
-fn windows_file_info(
+pub(super) fn windows_file_info(
     file: &fs::File,
 ) -> io::Result<windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
     use std::os::windows::io::AsRawHandle;

@@ -245,7 +245,7 @@ fn approximate_bytes(index: &SearchIndex) -> (usize, usize) {
     let mut catalog_bytes = size_of_val(catalog) + catalog.capacity() * size_of::<Meeting>();
     let index_bytes = size_of_val(index)
         + 2 * size_of::<usize>()
-        + index.documents.capacity() * size_of::<DocumentGrams>();
+        + index.documents.get().unwrap().capacity() * size_of::<DocumentGrams>();
     for meeting in catalog.iter() {
         catalog_bytes += meeting.id.capacity()
             + meeting.title.capacity()
@@ -269,6 +269,25 @@ fn rss_kb() -> i64 {
     let line = status.lines().find(|line| line.starts_with("VmRSS:"));
     let kb = line.unwrap().split_ascii_whitespace().nth(1);
     kb.unwrap().parse().expect("parse VmRSS")
+}
+
+#[test]
+fn finder_query_caps_each_group_across_500_meetings() {
+    let meetings = (0..500)
+        .map(|id| {
+            let notes = if id % 50 == 0 {
+                "Northwind planning"
+            } else {
+                "Contoso planning"
+            };
+            let raw = format!("[00:00:02.000] Them (English): {notes}");
+            meeting(&id.to_string(), "Planning", "", notes, &raw, &raw)
+        })
+        .collect();
+    let index = SearchIndex::from_meetings(Arc::new(meetings), VERSION);
+    let found = super::worker::finder_query(Arc::new(index), "Northwind".into())();
+    assert_eq!(found.groups.notes.len(), 4);
+    assert_eq!(found.groups.transcript.len(), 4);
 }
 
 #[test]

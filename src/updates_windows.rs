@@ -2290,6 +2290,8 @@ fn deferred_when_busy(intent: ApplyIntent, result: Result<(), String>) -> Result
 
 fn exit_after_handoff(outcome: ApplyOutcome, exit: impl FnOnce()) {
     if outcome == ApplyOutcome::HandedOff {
+        #[cfg(feature = "desktop")]
+        crate::desktop::startup::flush();
         exit();
     }
 }
@@ -2632,6 +2634,34 @@ mod window_lock_tests {
             .open(path)
             .map(Some)
     }
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn listener_completion_logs_the_ready_stage() {
+        const CHILD: &str = "SIDENOTE_LISTENER_STAGE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    std::thread::current().name().unwrap(),
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("listener stage recorded"));
+            return;
+        }
+        let state = crate::test_home().join("state");
+        assert_eq!(crate::core::log_path(), state.join("sidenote.log"));
+        assert!(crate::desktop::start_interactive(Instant::now(), false));
+        assert!(finish_listener(&Ok(())).ready);
+        crate::desktop::startup::flush();
+        let log = std::fs::read_to_string(state.join("sidenote.log")).unwrap();
+        assert!(log.contains("startup stage=listener_ready "), "{log}");
+        println!("listener stage recorded");
+    }
+
     #[test]
     fn window_probe_releases_its_handle_before_waiting() {
         let root = tempfile::tempdir().unwrap();
@@ -2808,11 +2838,8 @@ mod tests {
         let latest = "0.1.1-dev.10.main.7";
         let root = tempfile::tempdir().unwrap();
         let path = root.path();
-        for (name, versions) in [
-            ("stable", [stable, "0.0.1-dev.47"]),
-            ("dev", ["0.1.1-dev.9", dev]),
-            ("latest", ["0.1.1-dev.10.main.6", latest]),
-        ] {
+        let newer_dev = "0.1.1-dev.11";
+        let write_feed = |name: &str, versions: [&str; 2]| {
             let assets = versions.map(|version| VelopackAsset {
                 PackageId: "sidenote".into(),
                 FileName: format!("sidenote-{version}-full.nupkg"),
@@ -2826,7 +2853,10 @@ mod tests {
                 serde_json::to_vec(&serde_json::json!({"Assets": assets})).unwrap(),
             )
             .unwrap();
-        }
+        };
+        write_feed("stable", [stable, "0.0.1-dev.47"]);
+        write_feed("dev", ["0.1.1-dev.9", dev]);
+        write_feed("latest", ["0.1.1-dev.10.main.6", latest]);
         let locator = VelopackLocatorConfig {
             ManifestPath: path.join("app.nuspec"),
             UpdateExePath: path.join("Update.exe"),
@@ -2844,7 +2874,11 @@ mod tests {
             ("0.0.1-dev.47", Dev, Some(Stable), Some(stable)),
             (dev, Dev, Some(Latest), Some(latest)),
             (latest, Latest, Some(Dev), None),
+            (latest, Latest, Some(Dev), Some(newer_dev)),
         ] {
+            if expected == Some(newer_dev) {
+                write_feed("dev", [dev, newer_dev]);
+            }
             fs::write(
                 &locator.ManifestPath,
                 format!("<package><metadata><id>sidenote</id><version>{installed}</version><mainExe>sidenote.exe</mainExe><channel>{}</channel></metadata></package>", channel_name(default)),
