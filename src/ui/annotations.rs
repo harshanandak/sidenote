@@ -776,7 +776,7 @@ impl State {
 
     fn copy_step_picture(&mut self, folder: &Path, keyframe_index: u64, tx: &mut rune::Tx) {
         if self.annotations.copy_busy.is_some() {
-            self.show_toast("Still preparing the picture...", tx);
+            self.show_warning("Still preparing the picture...", tx);
             return;
         }
         let Some((capture, _, frame)) = self.step_action_capture(folder, keyframe_index) else {
@@ -814,12 +814,9 @@ impl State {
         else {
             return;
         };
-        tx.copy_image_then(&image, |s: &mut State, result, tx| {
-            let message = match result {
-                Ok(()) => "Picture copied.".into(),
-                Err(error) => format!("Could not copy the picture: {error}"),
-            };
-            s.show_toast(message, tx);
+        tx.copy_image_then(&image, |s: &mut State, result, tx| match result {
+            Ok(()) => s.show_toast("Picture copied.", tx),
+            Err(error) => s.show_warning(format!("Could not copy the picture: {error}"), tx),
         });
     }
 

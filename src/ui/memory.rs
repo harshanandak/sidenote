@@ -127,7 +127,7 @@ pub struct MemState {
     pub bulk_busy: bool,
     pub(super) bulk_ask: Option<bulk::Request>,
     pub last_decision: Vec<(String, String)>,
-    pub bulk_pending_toast: Option<(String, bool)>,
+    pub bulk_pending_toast: Option<(String, bool, bool)>,
     pub bulk_toast_action: bool,
     diary_claim_only: bool,
     pub person: Option<String>,

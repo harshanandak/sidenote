@@ -173,7 +173,7 @@ fn run_undo(store: &MemoryStore, undo: &[(String, String)]) -> UndoDone {
 pub(super) fn remember(m: &mut MemState, undo: Option<(String, String)>) {
     m.last_decision = undo.into_iter().collect();
     m.bulk_toast_action = false;
-    if let Some((_, keep_undo)) = m.bulk_pending_toast.as_mut() {
+    if let Some((_, keep_undo, _)) = m.bulk_pending_toast.as_mut() {
         *keep_undo = false;
     }
 }
@@ -411,7 +411,7 @@ impl State {
             self.toast = None;
             self.memory.bulk_toast_action = false;
         }
-        self.memory.bulk_pending_toast = Some((text, with_undo));
+        self.memory.bulk_pending_toast = Some((text, with_undo, !done.failed.is_empty()));
         self.refresh_memory(false);
         if let Some(export_error) = done.export_error {
             self.memory.notice = Some(format!(
@@ -433,7 +433,7 @@ impl State {
             }
         };
         self.memory.last_decision = std::mem::take(&mut done.remaining);
-        self.memory.bulk_pending_toast = Some((text, left > 0));
+        self.memory.bulk_pending_toast = Some((text, left > 0, done.reason.is_some()));
         self.refresh_memory(false);
         if let Some(export_error) = done.export_error {
             self.memory.notice = Some(format!(
@@ -625,14 +625,14 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let store = write_store(root.path());
         let mut memory = MemState {
-            bulk_pending_toast: Some(("Accepted 3.".into(), true)),
+            bulk_pending_toast: Some(("Accepted 3.".into(), true, false)),
             ..Default::default()
         };
         let undo = store.reject_proposal_commit("p7").unwrap().undo;
         remember(&mut memory, undo);
         assert_eq!(
             memory.bulk_pending_toast,
-            Some(("Accepted 3.".to_string(), false))
+            Some(("Accepted 3.".to_string(), false, false))
         );
         assert_eq!(memory.last_decision.len(), 1);
     }

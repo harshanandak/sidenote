@@ -65,7 +65,7 @@ fn a_result_and_the_memory_toasts_waiting_with_it_are_all_shown() {
     };
     finish(&mut s, "Result");
     s.memory.settle_pending_toast = Some(("Settled".into(), "id".into(), false));
-    s.memory.bulk_pending_toast = Some(("Accepted 3.".into(), true));
+    s.memory.bulk_pending_toast = Some(("Accepted 3.".into(), true, false));
     let shown = shown(&mut s);
     for words in ["Accepted 2.", "Result", "Settled", "Accepted 3."] {
         assert!(shown.iter().any(|shown| shown == words), "{shown:?}");

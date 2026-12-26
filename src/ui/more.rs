@@ -57,6 +57,20 @@ impl State {
         self.show_toast_for(text, TOAST_FOR, tx);
     }
 
+    pub(super) fn show_warning(&mut self, text: impl Into<String>, tx: &mut Tx) {
+        self.show_warning_for(text, TOAST_FOR, tx);
+    }
+
+    pub(super) fn show_warning_for(
+        &mut self,
+        text: impl Into<String>,
+        duration: Duration,
+        tx: &mut Tx,
+    ) {
+        self.show_toast_for(text, duration, tx);
+        self.toast_warning = true;
+    }
+
     pub(super) fn show_toast_for(
         &mut self,
         text: impl Into<String>,
@@ -68,6 +82,7 @@ impl State {
         self.delete_ui.undo = None;
         self.annotations.move_note.undo = None;
         self.ask_switch_toast = None;
+        self.toast_warning = false;
         self.toast = Some((text.into(), Instant::now() + duration));
         tx.wake_after(duration + Duration::from_millis(60));
     }
@@ -110,7 +125,7 @@ impl State {
             return;
         };
         if text.trim().is_empty() {
-            self.show_toast(format!("No {} to copy", part.name()), tx);
+            self.show_warning(format!("No {} to copy", part.name()), tx);
             return;
         }
         tx.copy(text);
@@ -133,7 +148,7 @@ impl State {
             return;
         };
         if text.trim().is_empty() {
-            self.show_toast("No transcript to copy", tx);
+            self.show_warning("No transcript to copy", tx);
             return;
         }
         tx.copy(text);

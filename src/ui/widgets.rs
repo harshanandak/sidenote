@@ -858,6 +858,7 @@ pub fn keycap(s: impl Into<String>, p: Palette) -> El {
 /// line, so a long one is broken here to fit the window.
 pub fn toast(
     text_: &str,
+    warning: bool,
     action: Option<El>,
     (window_w, bottom): (f32, f32),
     p: Palette,
@@ -888,7 +889,11 @@ pub fn toast(
         .transition(super::kit::motion::toast())
         .child(super::kit::toast::toast(
             message,
-            Some(label("\u{2713}", 13.0, 700.0, on_toast.ok)),
+            Some(if warning {
+                super::icons::draw(&super::icons::WARNING, 16.0, on_toast.warn).key("toast-warning")
+            } else {
+                label("\u{2713}", 13.0, 700.0, on_toast.ok).key("toast-success")
+            }),
             action,
             p,
         ))

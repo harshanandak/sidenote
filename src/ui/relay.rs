@@ -337,6 +337,7 @@ impl State {
                 }
                 self.relay_refresh();
                 self.request_refresh();
+                self.toast_warning = false;
                 self.toast = Some((
                     "Device paired. Shared data will sync when both devices are online.".into(),
                     Instant::now(),
@@ -798,6 +799,7 @@ fn chooser(_s: &State, conflict: &Conflict, p: Palette) -> El {
                             .and_then(|p| p.ok_or_else(|| std::io::Error::other("preview off")))
                             .and_then(|p| p.resolve_conflict(&conflict, &chosen));
                         if result.is_ok() {
+                            s.toast_warning = false;
                             s.toast = Some((
                                 "Choice saved. Both earlier versions remain in history.".into(),
                                 Instant::now(),

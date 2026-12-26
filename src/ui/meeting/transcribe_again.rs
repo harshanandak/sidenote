@@ -51,7 +51,7 @@ pub(in crate::ui) struct TranscribeUi {
     pub(in crate::ui) status: Option<(String, retranscribe::TranscriptStatus)>,
     run: Option<Run>,
     restoring: bool,
-    finished: VecDeque<String>,
+    finished: VecDeque<(String, bool)>,
 }
 
 pub enum Msg {
@@ -120,7 +120,7 @@ impl State {
             return;
         };
         if let Some(reason) = self.transcribe_busy() {
-            self.show_toast_for(reason, TOAST_FOR, tx);
+            self.show_warning_for(reason, TOAST_FOR, tx);
             return;
         }
         let meeting = self
@@ -177,6 +177,7 @@ impl State {
     }
 
     pub(in crate::ui) fn transcribe_message(&mut self, message: Msg) {
+        let warning = !matches!(&message, Msg::Finished(Ok(true)) | Msg::Restored(Ok(())));
         let words = match message {
             Msg::Languages(languages) => {
                 if let Some(picker) = &mut self.transcribe.picker {
@@ -229,7 +230,7 @@ impl State {
                 }
             }
         };
-        self.transcribe.finished.push_back(words);
+        self.transcribe.finished.push_back((words, warning));
         self.request_refresh();
     }
 
@@ -238,10 +239,11 @@ impl State {
     pub(in crate::ui) fn transcribe_tick(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
         if self.toast_slot_free()
-            && let Some(words) = self.transcribe.finished.pop_front()
+            && let Some((words, warning)) = self.transcribe.finished.pop_front()
         {
             tx.announce(words.as_str(), rune::LiveRegion::Polite);
             self.show_toast_for(words, TOAST_FOR, tx);
+            self.toast_warning = warning;
             changed = true;
         }
         if let Some(run) = &mut self.transcribe.run {

@@ -73,7 +73,7 @@ pub(in crate::ui) struct Ui {
     pub(super) picker: Option<Picker>,
     opened: u64,
     pub(in crate::ui) undo: Option<Undo>,
-    pending_toast: Option<(String, Option<Undo>)>,
+    pending_toast: Option<(String, Option<Undo>, bool)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -313,8 +313,9 @@ impl State {
             show_cursor(picker, tx);
             changed = true;
         }
-        if let Some((message, undo)) = self.annotations.move_note.pending_toast.take() {
+        if let Some((message, undo, warning)) = self.annotations.move_note.pending_toast.take() {
             self.show_toast_for(message, TOAST_FOR, tx);
+            self.toast_warning = warning;
             self.annotations.move_note.undo = undo;
             changed = true;
         }
@@ -423,6 +424,7 @@ impl State {
                         capture_id,
                         previous,
                     }),
+                    false,
                 ));
             }
             Reply::Failed(message) => {
@@ -430,11 +432,12 @@ impl State {
                     picker.busy = false;
                     picker.error = Some(message);
                 } else {
-                    self.annotations.move_note.pending_toast = Some((message, None));
+                    self.annotations.move_note.pending_toast = Some((message, None, true));
                 }
             }
             Reply::UndoFailed(undo) => {
-                self.annotations.move_note.pending_toast = Some((UNDO_ERROR.into(), Some(undo)));
+                self.annotations.move_note.pending_toast =
+                    Some((UNDO_ERROR.into(), Some(undo), true));
             }
         }
     }
@@ -970,7 +973,7 @@ mod tests {
         assert!(picker.busy);
         assert!(picker.error.is_none());
         let toast = s.annotations.move_note.pending_toast.take();
-        assert_eq!(toast, Some((TARGET_GONE.to_owned(), None)));
+        assert_eq!(toast, Some((TARGET_GONE.to_owned(), None, true)));
 
         let done = Reply::Done {
             capture_id: "cap-old".to_owned(),

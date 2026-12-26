@@ -65,7 +65,7 @@ enum Phase {
 
 pub(super) struct Import {
     phase: Phase,
-    pending_toast: Option<String>,
+    pending_toast: Option<(String, bool)>,
     /// Blocks until the user answers, so it runs on the worker. Tests replace it.
     picker: fn(Kind) -> Option<PathBuf>,
 }
@@ -281,8 +281,13 @@ impl State {
                 self.request_refresh();
                 match result {
                     Ok(done) => {
-                        self.import.pending_toast = (done.imported > 0 || done.failed == 0)
-                            .then(|| format!("Imported {}", meetings(done.imported)));
+                        self.import.pending_toast =
+                            (done.imported > 0 || done.failed == 0).then(|| {
+                                (
+                                    format!("Imported {}", meetings(done.imported)),
+                                    done.failed > 0,
+                                )
+                            });
                         if done.failed > 0 {
                             Phase::Failed(format!(
                                 "{} could not be imported. Import again to retry.",
@@ -303,10 +308,11 @@ impl State {
         if !self.toast_slot_free() {
             return false;
         }
-        let Some(text) = self.import.pending_toast.take() else {
+        let Some((text, warning)) = self.import.pending_toast.take() else {
             return false;
         };
         self.show_toast(text, tx);
+        self.toast_warning = warning;
         true
     }
 }

@@ -2807,6 +2807,7 @@ fn save_device_name(s: &mut State) {
             } else {
                 ""
             };
+            s.toast_warning = false;
             s.toast = Some((format!("Name saved.{tail}"), Instant::now()));
         }
         Err(_) => {
@@ -2904,6 +2905,7 @@ fn relay_labs(s: &State, k: &Kit, p: Palette) -> El {
                         s.relay_refresh();
                         s.request_refresh();
                         s.hex.shell.relay_error = None;
+                        s.toast_warning = false;
                         s.toast = Some((
                             "Relay preview changed. Your folder data is kept.".into(),
                             Instant::now(),

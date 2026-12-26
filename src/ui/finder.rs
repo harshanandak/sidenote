@@ -664,7 +664,7 @@ impl State {
                 {
                     self.finder_apply_new_meeting_block(Some(reason.clone()));
                 }
-                self.show_toast_for(reason, std::time::Duration::from_secs(4), tx);
+                self.show_warning_for(reason, std::time::Duration::from_secs(4), tx);
                 return;
             }
             self.close_finder();
@@ -1063,10 +1063,7 @@ mod tests {
 
         let mut rt = rune::Runtime::new(
             state,
-            |s: &State, _| {
-                let p = super::super::theme::palette(true);
-                overlay(s, &super::super::theme::kit(&p), p, false).unwrap_or_else(el)
-            },
+            super::super::view,
             (1280.0, 900.0),
             rune::Env::default(),
         );
@@ -1117,6 +1114,28 @@ mod tests {
             Some(reason)
         );
 
+        for (mode, dark) in [
+            (core::ThemeMode::Light, false),
+            (core::ThemeMode::Dark, true),
+        ] {
+            rt.update(|s, _| s.theme_mode = mode);
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            let ink = super::super::page_palette(&rt.state, !dark);
+            let elements = rt.elements();
+            let warning = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("toast-warning"))
+                .unwrap();
+            assert_eq!(warning.text_color, Some(ink.warn));
+            assert!(
+                !elements
+                    .iter()
+                    .any(|e| !e.exiting && e.key.as_deref() == Some("toast-success"))
+            );
+        }
+
         let (x, y) = rt.find(row_key.as_str()).expect("New note row bounds");
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
@@ -1165,6 +1184,20 @@ mod tests {
         assert_eq!(rt.state.finder_query.text, "note");
         assert_eq!(f.entries[f.cursor].target, Target::NewMeeting);
         assert!(f.pending.is_none());
+        rt.update(|s, tx| s.show_toast("Copied", tx));
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let tick = elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("toast-success"))
+            .unwrap();
+        assert_eq!(tick.text.as_deref(), Some("✓"));
+        assert_eq!(
+            tick.text_color,
+            Some(super::super::page_palette(&rt.state, false).ok)
+        );
     }
 
     #[test]

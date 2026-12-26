@@ -1306,7 +1306,7 @@ pub(super) fn meeting_shortcut(s: &mut State, tx: &mut rune::Tx) {
             ) {
                 hex::StopSource::Shortcut.reject("refused reason=not-owned-or-starting");
             }
-            s.show_toast_for(
+            s.show_warning_for(
                 reason.unwrap_or_else(|| "Finish the current meeting first.".into()),
                 std::time::Duration::from_secs(4),
                 tx,
@@ -1340,7 +1340,7 @@ fn shortcut_respects_phase_and_ownership() {
 /// Ctrl+N: the New meeting button's press, or a toast with the reason it is unavailable.
 pub(super) fn start_meeting_key(s: &mut State, tx: &mut rune::Tx) {
     match start_meeting_block(s).map(|(reason, _)| reason.to_owned()) {
-        Some(reason) => s.show_toast_for(reason, std::time::Duration::from_secs(4), tx),
+        Some(reason) => s.show_warning_for(reason, std::time::Duration::from_secs(4), tx),
         None => {
             s.updates.listener_open.set(None);
             s.new_meeting();
