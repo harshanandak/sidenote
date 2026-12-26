@@ -9662,3 +9662,87 @@ fn recording_capsule_stays_inside_ask_bar_at_every_width_and_theme() {
         }
     }
 }
+
+fn palette_key(rt: &mut Runtime<State>, key: Key, ctrl: bool) {
+    rt.key(KeyEvent {
+        key,
+        mods: rune::Mods {
+            ctrl,
+            ..Default::default()
+        },
+    });
+    settle_ask_bar(rt);
+}
+
+fn draft_then_palette(open: fn(&mut State), query: &str) -> Runtime<State> {
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, _| open(s));
+    settle_ask_bar(&mut rt);
+    focus_ask_card(&mut rt);
+    palette_key(&mut rt, Key::Text("Draft I typed".into()), false);
+    rt.update(|s, _| s.question.set_selection(6, 6));
+    settle_ask_bar(&mut rt);
+    palette_key(&mut rt, Key::Command('k'), true);
+    assert!(rt.state.finder.is_some());
+    if !query.is_empty() {
+        palette_key(&mut rt, Key::Text(query.into()), false);
+    }
+    assert_eq!(rt.state.finder_query.text, query);
+    assert_eq!(rt.state.question.text, "Draft I typed");
+    rt
+}
+
+#[test]
+fn palette_ask_without_a_question_keeps_the_typed_draft_and_cursor() {
+    if in_parent("palette_ask_without_a_question_keeps_the_typed_draft_and_cursor") {
+        return;
+    }
+    for (open, in_meeting) in [
+        (State::go_home as fn(&mut State), false),
+        (stay_on_meeting as fn(&mut State), true),
+    ] {
+        for by_row in [true, false] {
+            let mut rt = draft_then_palette(open, if by_row { "ask" } else { "" });
+            assert_eq!(rt.state.selected.is_some(), in_meeting);
+            if by_row {
+                let row = rt
+                    .elements()
+                    .into_iter()
+                    .find(|e| {
+                        !e.exiting
+                            && e.label.as_deref() == Some("Ask")
+                            && e.key
+                                .as_deref()
+                                .is_some_and(|key| key.starts_with("finder-row-"))
+                    })
+                    .and_then(|e| e.key)
+                    .expect("Ask row");
+                tap(&mut rt, &row);
+                settle_ask_bar(&mut rt);
+            } else {
+                palette_key(&mut rt, Key::Tab, false);
+            }
+            assert!(rt.state.finder.is_none());
+            assert_eq!(rt.state.selected.is_some(), in_meeting);
+            assert_eq!(rt.state.question.text, "Draft I typed");
+            assert_eq!(rt.state.question.range(), (6, 6));
+            assert!(rt.state.question.focused);
+            palette_key(&mut rt, Key::Text("that ".into()), false);
+            assert_eq!(rt.state.question.text, "Draft that I typed");
+        }
+    }
+}
+
+#[test]
+fn palette_ask_your_agent_puts_its_question_in_the_bar() {
+    if in_parent("palette_ask_your_agent_puts_its_question_in_the_bar") {
+        return;
+    }
+    for open in [State::go_home as fn(&mut State), stay_on_meeting] {
+        let mut rt = draft_then_palette(open, "zebra plans");
+        palette_key(&mut rt, Key::Tab, false);
+        assert!(rt.state.finder.is_none());
+        assert_eq!(rt.state.question.text, "zebra plans");
+        assert!(rt.state.question.focused);
+    }
+}
