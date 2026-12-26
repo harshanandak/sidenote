@@ -258,17 +258,18 @@ impl State {
                         self.show_latest_question();
                         self.recenter_cited_line();
                     }
-                    if let Some(key) = pending.return_key {
-                        self.return_to_answer(key);
-                    }
                 }
                 Err(_) => {
                     self.notice.get_or_insert_with(|| {
                         "Could not read the saved ticks and answers. Check the app data folder."
                             .into()
                     });
+                    return true;
                 }
             }
+        }
+        if let Some(key) = pending.return_key {
+            self.return_to_answer(key);
         }
         true
     }

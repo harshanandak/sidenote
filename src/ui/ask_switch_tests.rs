@@ -10462,3 +10462,27 @@ fn a_refresh_while_a_meeting_opens_still_shows_its_notes() {
     s.finish_meeting_switch();
     assert!(s.meeting_tab == meeting::Tab::Notes);
 }
+
+#[test]
+fn citation_return_survives_a_refresh_before_the_saved_read_finishes() {
+    if in_parent("citation_return_survives_a_refresh_before_the_saved_read_finishes") {
+        return;
+    }
+    let mut rt = page();
+    let s = &mut rt.state;
+    s.begin_meeting_switch(MEETING);
+    let key = s.msg_key(0);
+    s.return_to_answer(key.clone());
+    s.pending_thread = None;
+    s.saved.messages = vec![Message {
+        role: "assistant".into(),
+        text: CITATION_REVIEW_ANSWER.into(),
+        ..Default::default()
+    }];
+    let refreshed = [(s.ask_key(), s.saved.clone())].into();
+    s.meeting_switch
+        .remember(refreshed, core::mutation_generation());
+    s.finish_meeting_switch();
+    assert_eq!(s.pending_thread.as_ref().unwrap().key, key);
+    assert_eq!(s.saved.messages[0].text, CITATION_REVIEW_ANSWER);
+}
