@@ -76,9 +76,12 @@ mod tests {
     fn first_submission_uses_the_open_store_without_rediscovering_it() {
         let root = tempfile::tempdir().unwrap();
         let mut writer = Writer::default();
-        writer.submit(Snapshot::empty(), root.path());
+        let mut snapshot = Snapshot::empty();
+        (snapshot.window_width, snapshot.window_height) = (1320.0, 800.0);
+        writer.submit(snapshot, root.path());
         writer.finish();
-        assert!(Snapshot::load_from(&path_in(root.path())).is_some());
+        let saved = Snapshot::load_from(&path_in(root.path())).unwrap();
+        assert_eq!(saved.window_size(), Some((1320.0, 800.0)));
     }
 
     #[test]
