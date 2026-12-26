@@ -3137,9 +3137,7 @@ mod tests {
     }
 
     fn company_form_open(rt: &rune::Runtime<State>) -> bool {
-        rt.elements()
-            .iter()
-            .any(|e| !e.exiting && e.key.as_deref() == Some("company-editor"))
+        element_shown(rt, "company-editor")
     }
 
     #[test]
@@ -3393,6 +3391,326 @@ mod tests {
                 assert!(org.data.notes.is_empty());
             }
         }
+    }
+
+    /// The company list of an app that can close and has an update ready.
+    fn closable_companies_page() -> rune::Runtime<State> {
+        crate::ui::window::reset_close_accepted();
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(true);
+        let mut rt = companies_page();
+        rt.poll = Some(crate::ui::poll);
+        rt.update(|s, _| s.updates.status.phase = sidenote::updates::Phase::Ready);
+        assert_eq!(rt.state.install_blocker(), None);
+        rt
+    }
+
+    /// Leaves unsaved notes in the form of the company behind `row`.
+    fn type_company_notes(rt: &mut rune::Runtime<State>, row: &str, text: &str) {
+        tap(rt, row);
+        tap(rt, "company-more");
+        type_into(rt, "company-notes", text);
+    }
+
+    fn ask_to_close(rt: &mut rune::Runtime<State>) {
+        rt.update(|s, tx| {
+            crate::ui::window::request_close(s, tx);
+        });
+        rt.frame(0.2);
+        settle(rt);
+    }
+
+    fn app_closed() -> bool {
+        let closed = crate::ui::window::close_accepted();
+        crate::ui::window::reset_close_accepted();
+        closed
+    }
+
+    fn element_shown(rt: &rune::Runtime<State>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn company_prompt(rt: &rune::Runtime<State>) -> bool {
+        element_shown(rt, "company-close-dialog")
+    }
+
+    #[test]
+    fn closing_the_app_asks_about_the_company_form_on_screen() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = closable_companies_page();
+        type_company_notes(&mut rt, COMPANY, "Call on Monday");
+
+        for escape in [false, true] {
+            ask_to_close(&mut rt);
+            assert!(company_prompt(&rt));
+            if escape {
+                rt.key(Key::Escape.into());
+                settle(&mut rt);
+            } else {
+                tap(&mut rt, "company-close-keep");
+            }
+            assert!(!company_prompt(&rt));
+            assert!(!app_closed());
+            assert!(rt.state.tasks.closing.is_none());
+            assert!(company_form_open(&rt));
+            assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+        }
+
+        ask_to_close(&mut rt);
+        tap(&mut rt, "company-close-discard");
+        assert!(app_closed());
+        assert!(!company_form_open(&rt));
+        assert!(rt.state.orgs.orgs["northwind-co"].data.notes.is_empty());
+    }
+
+    #[test]
+    fn closing_the_app_shows_and_asks_about_every_kept_company_form() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = closable_companies_page();
+        type_company_notes(&mut rt, COMPANY, "Northwind only");
+        company_list_through_home(&mut rt);
+        type_company_notes(&mut rt, "company-contoso", "Contoso only");
+        company_list_through_home(&mut rt);
+        tap(&mut rt, "company-add");
+        type_into(&mut rt, "company-name", "Fabrikam");
+        rt.update(|s, _| s.go_home());
+        settle(&mut rt);
+
+        ask_to_close(&mut rt);
+        assert!(company_prompt(&rt) && company_form_open(&rt));
+        assert_eq!(rt.state.companies.selected, None);
+        assert_eq!(rt.state.companies.name.text, "Fabrikam");
+        tap(&mut rt, "company-close-discard");
+        assert!(company_prompt(&rt) && company_form_open(&rt));
+        assert_eq!(rt.state.companies.selected.as_deref(), Some("contoso"));
+        assert_eq!(rt.state.companies.notes.text, "Contoso only");
+        tap(&mut rt, "company-close-keep");
+        assert!(!company_prompt(&rt));
+        assert!(!app_closed());
+        assert_eq!(rt.state.companies.notes.text, "Contoso only");
+
+        ask_to_close(&mut rt);
+        assert_eq!(rt.state.companies.selected.as_deref(), Some("contoso"));
+        tap(&mut rt, "company-close-discard");
+        assert!(company_prompt(&rt) && company_form_open(&rt));
+        assert_eq!(rt.state.companies.selected.as_deref(), Some("northwind-co"));
+        assert_eq!(rt.state.companies.notes.text, "Northwind only");
+        tap(&mut rt, "company-close-discard");
+        assert!(app_closed());
+        assert_eq!(rt.state.orgs.orgs.len(), 2);
+    }
+
+    #[test]
+    fn unchanged_cancelled_and_saved_company_forms_do_not_hold_up_a_close() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = closable_companies_page();
+        tap(&mut rt, "company-add");
+        ask_to_close(&mut rt);
+        assert!(app_closed());
+
+        type_into(&mut rt, "company-name", "Fabrikam");
+        tap(&mut rt, "company-cancel");
+        ask_to_close(&mut rt);
+        assert!(app_closed());
+
+        type_company_notes(&mut rt, COMPANY, "Call on Monday");
+        tap(&mut rt, "company-save");
+        finish_company_save(&mut rt);
+        ask_to_close(&mut rt);
+        assert!(app_closed());
+        assert!(!company_prompt(&rt));
+    }
+
+    #[test]
+    fn closing_waits_for_a_company_save_and_asks_if_it_fails() {
+        use crate::ui::{Event, edit_worker::Completion};
+        for fails in [false, true] {
+            let _scoped = crate::test_paths::scoped();
+            let mut rt = closable_companies_page();
+            type_company_notes(&mut rt, COMPANY, "Call on Monday");
+            rt.poll = None;
+            tap(&mut rt, "company-save");
+            assert!(rt.state.edit_busy);
+            ask_to_close(&mut rt);
+            assert!(!company_prompt(&rt));
+            assert!(!app_closed());
+
+            if fails {
+                rt.update(|s, _| {
+                    while s.edit_busy {
+                        let wait = std::time::Duration::from_secs(5);
+                        let event = match s.events_rx.recv_timeout(wait).unwrap() {
+                            Event::Edited(_) => {
+                                Event::Edited(Completion::Org(Err("Could not save.".into())))
+                            }
+                            other => other,
+                        };
+                        s.apply_event(event);
+                    }
+                });
+            } else {
+                finish_company_save(&mut rt);
+            }
+            rt.poll = Some(crate::ui::poll);
+            rt.frame(0.2);
+            settle(&mut rt);
+            assert_eq!(app_closed(), !fails);
+            assert_eq!(company_prompt(&rt), fails);
+            assert_eq!(company_form_open(&rt), fails);
+            if fails {
+                assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+            }
+        }
+    }
+
+    #[test]
+    fn installing_asks_about_company_text_and_an_automatic_install_waits() {
+        use std::{sync::mpsc, time::Duration};
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = closable_companies_page();
+        type_company_notes(&mut rt, COMPANY, "Call on Monday");
+        rt.update(|s, _| s.go_home());
+        settle(&mut rt);
+
+        let (answer, admitted) = mpsc::channel();
+        rt.update(|s, _| s.apply_event(crate::ui::Event::InstallAsked(answer)));
+        settle(&mut rt);
+        assert_eq!(admitted.try_recv(), Ok(false));
+        assert!(!company_prompt(&rt));
+        assert!(rt.state.page() == crate::ui::nav::Page::Home);
+
+        for discard in [false, true] {
+            let (started, installer) = mpsc::channel();
+            rt.update(|s, _| {
+                let _ = s.install_update_with(move |_| {
+                    let _ = started.send(());
+                    Err("Stand-in installer".into())
+                });
+            });
+            settle(&mut rt);
+            assert!(company_prompt(&rt) && company_form_open(&rt));
+            assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+            assert_eq!(installer.try_recv(), Err(mpsc::TryRecvError::Empty));
+            assert!(!rt.state.updates.applying);
+            let key = if discard {
+                "company-close-discard"
+            } else {
+                "company-close-keep"
+            };
+            tap(&mut rt, key);
+            let ran = installer.recv_timeout(Duration::from_secs(5));
+            if discard {
+                assert_eq!(ran, Ok(()));
+            } else {
+                assert_eq!(ran, Err(mpsc::RecvTimeoutError::Disconnected));
+                assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+            }
+        }
+        assert!(!app_closed());
+    }
+
+    #[test]
+    fn the_company_form_cannot_be_typed_in_while_an_update_installs() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = closable_companies_page();
+        type_company_notes(&mut rt, COMPANY, "Call on Monday");
+        rt.update(|s, _| s.updates.applying = true);
+        for key in ["company-name", "company-notes", "company-aliases"] {
+            tap(&mut rt, key);
+            rt.paste("later");
+            settle(&mut rt);
+        }
+        assert_eq!(rt.state.companies.name.text, "Northwind Co");
+        assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+        assert!(rt.state.companies.aliases.text.is_empty());
+    }
+
+    #[test]
+    fn text_for_a_deleted_or_merged_company_does_not_block_closing() {
+        let _scoped = crate::test_paths::scoped();
+        for merged in [true, false] {
+            let mut rt = closable_companies_page();
+            let gone = if merged { "northwind-co" } else { "contoso" };
+            type_company_notes(&mut rt, &format!("company-{gone}"), "Old company");
+            rt.update(|s, _| s.go_home());
+            settle(&mut rt);
+            rt.update(|s, _| {
+                let store = &s.tasks.store;
+                if merged {
+                    store.merge_orgs(gone, "contoso").unwrap();
+                } else {
+                    store.update_org(gone, |org| org.archived = true).unwrap();
+                }
+                s.orgs = store.orgs_snapshot().unwrap();
+            });
+            ask_to_close(&mut rt);
+            assert!(app_closed(), "{merged}");
+            assert!(!company_prompt(&rt));
+        }
+    }
+
+    #[test]
+    fn closing_can_be_answered_after_a_read_error_or_with_people_off() {
+        let _scoped = crate::test_paths::scoped();
+        for people in [true, false] {
+            let mut rt = closable_companies_page();
+            type_company_notes(&mut rt, COMPANY, "Call on Monday");
+            rt.update(|s, _| {
+                s.go_home();
+                s.config.features.people = people;
+                s.companies.org_read_error = true;
+            });
+            settle(&mut rt);
+            for answer in ["company-close-keep", "company-close-discard"] {
+                ask_to_close(&mut rt);
+                assert!(company_prompt(&rt), "{people} {answer}");
+                assert_eq!(company_form_open(&rt), people);
+                tap(&mut rt, answer);
+                assert!(!company_prompt(&rt), "{people} {answer}");
+                assert_eq!(app_closed(), answer == "company-close-discard");
+            }
+        }
+    }
+
+    #[test]
+    fn closing_asks_about_notes_a_company_and_a_new_task_one_at_a_time() {
+        use crate::ui::{meeting::personal::Editor, tasks::Panel};
+        let _scoped = crate::test_paths::scoped();
+        let folder = tempfile::tempdir().unwrap();
+        let mut rt = closable_companies_page();
+        type_company_notes(&mut rt, COMPANY, "Call on Monday");
+        let path = folder.path().to_path_buf();
+        rt.update(|s, _| {
+            s.config.features.tasks = true;
+            s.personal = Editor::unsaved_for_test(path, "Ask Northwind");
+            s.open_add();
+            s.tasks.inputs.title = rune::TextEdit::new("Call Contoso");
+        });
+        settle(&mut rt);
+
+        ask_to_close(&mut rt);
+        assert!(element_shown(&rt, "personal-discard"));
+        assert!(!company_prompt(&rt));
+        tap(&mut rt, "personal-discard");
+        assert!(company_prompt(&rt));
+        assert!(!element_shown(&rt, "add-close-dialog"));
+        tap(&mut rt, "company-close-keep");
+        assert!(!app_closed());
+        assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+        assert_eq!(rt.state.tasks.panel, Some(Panel::Add));
+
+        ask_to_close(&mut rt);
+        tap(&mut rt, "company-close-discard");
+        assert!(!company_prompt(&rt));
+        assert!(element_shown(&rt, "add-close-dialog"));
+        assert!(!app_closed());
+        tap(&mut rt, "add-close-keep");
+        assert!(!app_closed());
+        assert_eq!(rt.state.tasks.inputs.title.text, "Call Contoso");
+        ask_to_close(&mut rt);
+        tap(&mut rt, "add-close-discard");
+        assert!(app_closed());
     }
 
     #[test]
