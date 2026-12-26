@@ -2533,6 +2533,12 @@ mod left_out_tests {
         assert!(work.try_recv().is_err());
         assert!(!core::recording_guard::is_kept(&root, &id));
         state.ai_notes.settings = Some(core::notes::NotesSettings {
+            engine: "scripts".into(),
+            script: Some(root.join("notes.ps1")),
+            ..Default::default()
+        });
+        assert!(crate::ui::notes_status::short_override(&state, &id));
+        state.ai_notes.settings = Some(core::notes::NotesSettings {
             engine: "app".into(),
             ..Default::default()
         });
