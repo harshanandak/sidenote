@@ -762,9 +762,12 @@ impl State {
         self.show_company(id);
     }
     pub(super) fn request_chat_scope_orgs(&mut self) {
+        #[cfg(test)]
         if self.scan_tx.is_none() {
             self.load_missing_orgs();
-        } else if !self.companies.read_error && self.orgs.orgs.is_empty() {
+            return;
+        }
+        if !self.companies.read_error && self.orgs.orgs.is_empty() {
             self.retry_company_read();
         }
     }
