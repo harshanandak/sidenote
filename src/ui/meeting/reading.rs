@@ -634,7 +634,7 @@ pub(in crate::ui) fn saved_generate_offered(s: &State, m: &Meeting) -> bool {
     if s.selected.as_deref() != Some(m.id.as_str())
         || s.notes_blocked_by_parts(&m.id)
         || m.device.is_some()
-        || m.lines.is_empty()
+        || (m.lines.is_empty() && !notes_status::ready_to_generate(s, m))
         || s.ai_notes.pending.is_some()
         || s.notes_request_problem().is_some()
         || notes_status::job_in_progress(s, m)
@@ -3178,6 +3178,42 @@ mod tests {
                 !banner_retries,
                 "the Summary tab needs exactly one way to write notes for {record}"
             );
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn ready_meeting_without_a_transcript_export_still_offers_generate() {
+        if reading_test_in_parent("ready_meeting_without_a_transcript_export_still_offers_generate")
+        {
+            return;
+        }
+        let id = title_only_generate_fixture(47);
+        let folder = core::meetings_dir().join(&id);
+        std::fs::remove_file(folder.join("english-transcript.md")).unwrap();
+        let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
+        assert_isolated_catalog(&rt, &[&id]);
+        configure_claude(&mut rt);
+        for (record, offered) in [
+            (r#"{"state":"needs_click"}"#, true),
+            (r#"{"state":"empty"}"#, false),
+        ] {
+            rt.update(|s, _| {
+                let meeting = s.meetings.iter().find(|m| m.id == id).unwrap();
+                assert!(meeting.lines.is_empty());
+                let job: crate::ui::notes_status::Job = serde_json::from_str(record).unwrap();
+                s.ai_notes.jobs.insert(id.clone(), job);
+            });
+            settle_reading(&mut rt);
+            element(&rt, "notes-state-banner");
+            if offered {
+                assert_eq!(
+                    element(&rt, "meeting-generate").label.as_deref(),
+                    Some("Generate notes")
+                );
+            } else {
+                section_absent(&rt, "meeting-generate");
+            }
         }
         isolated_process::acknowledge_pass();
     }
