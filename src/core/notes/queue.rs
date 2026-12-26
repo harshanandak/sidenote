@@ -14,8 +14,7 @@ use crate::platform::CommandExt;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
-    fs,
-    io::{self, Write},
+    fs, io,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex, OnceLock},
@@ -892,12 +891,8 @@ pub(super) fn log(root: &Path, id: &str, message: &str) -> io::Result<()> {
     if crate::service::role() != crate::service::DeviceRole::Full || crate::service::active() {
         return crate::operations::record(root, crate::operations::EventKind::NotesChanged);
     }
-    fs::create_dir_all(root)?;
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(root.join("sidenote.log"))?;
-    writeln!(file, "{} notes: {id} {message}", now())
+    let line = format!("{} notes: {id} {message}\n", now());
+    crate::listener::append_log(root.join("sidenote.log"), line)
 }
 fn stage(root: &Path, id: &str, job: &mut Job, stage: JobStage) -> io::Result<()> {
     job.stage = stage;
