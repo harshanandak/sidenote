@@ -18,6 +18,7 @@ mod language;
 mod long_meetings;
 pub mod partial;
 mod prompt;
+pub(super) use prompt::TYPED_CAP;
 pub mod queue;
 mod schema;
 pub(crate) mod source;

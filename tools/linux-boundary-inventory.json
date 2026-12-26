@@ -347,7 +347,7 @@
 
   "src/core/notes/tests/corruption.rs": "d48400d4db6732cee632c4d871402b3493162895cd902e406d29e246841ffc0b",
 
-  "src/core/notes/tests/edited_summary.rs": "38401d29976c56363ce32955889c4f53cf418dc11c99f6ba325fffade16235cb",
+  "src/core/notes/tests/edited_summary.rs": "6992758851b38f7868f54efe3f12edc37bcfbdaa910d0efde94f565a9a6f938a",
 
   "src/core/notes/tests/english_first.rs": "2dfb4d25f12286d689d99d8f472697322ddeaabc21929e508fc8a023b8d3537b",
 
@@ -693,7 +693,7 @@
 
   "src/ui/mcp_connect.rs": "32d6578dcff6bc56acab4ee26112c89174dca7c5f38f3ab89460a4142928f6a9",
 
-  "src/ui/meeting/reading.rs": "f06748a4aa285e647991ef9acb51809c80b9cebf1a4570f4ad551a8ba0efbe0a",
+  "src/ui/meeting/reading.rs": "0f5e1217aab9279e9d3eb9fc0a4364b4be2c2683c63d7dd1ad283e72a5f9bc9c",
 
   "src/ui/meeting/speaker_names.rs": "fb5c3b4c5e53fb422340f165b305f05691fab15ef912aa0056ffc69cbd74f7c9",
 
