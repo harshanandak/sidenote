@@ -565,6 +565,8 @@ pub struct State {
     /// The chat whose toast action hands a running answer to the newly picked agent.
     pub ask_switch_toast: Option<String>,
     /// The Ctrl+K palette, and what is typed in its box.
+    finder_index: Option<refresh::SearchCandidate>,
+    finder_fallback: Option<std::sync::Arc<core::SearchIndex>>,
     pub finder: Option<finder::Finder>,
     pub finder_query: TextEdit,
     pub highlight: Option<usize>,
@@ -1132,6 +1134,8 @@ impl State {
             delete_ui: meeting_delete::DeleteUi::default(),
             toast: None,
             ask_switch_toast: None,
+            finder_index: None,
+            finder_fallback: None,
             finder: None,
             finder_query: TextEdit::new(""),
             highlight: None,
@@ -2153,11 +2157,15 @@ impl State {
             );
             return;
         };
+        self.jump_line(line, Some(origin), tx);
+    }
+
+    fn jump_line(&mut self, line: usize, origin: Option<String>, tx: &mut Tx) {
         self.transcript_original = false;
         self.meeting_tab = meeting::Tab::Transcript;
         self.transcript_filter = TextEdit::new("");
         self.highlight = Some(line);
-        self.back = Some(origin);
+        self.back = origin;
         self.pending_scroll = Some(PendingScroll {
             key: format!("line-{line}"),
             center: true,
@@ -3142,6 +3150,7 @@ impl State {
                 };
                 let refresh::Data {
                     mut meetings,
+                    search_index,
                     mut text_stamps,
                     note_catalog_read,
                     short_recordings,
@@ -3363,6 +3372,8 @@ impl State {
                     let _speakers = perf::part(perf::Source::Speakers);
                     self.refresh_speaker_suggestions();
                 }
+                self.finder_index = search_index;
+                self.finder_refresh();
                 self.meeting_switch.remember(saved, result.generation);
                 observe_refreshed(RefreshedStage::Snapshot);
             }
@@ -3882,6 +3893,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         *now = clock;
     }
     let (mut changed, _) = apply_pending(s, headless, tx);
+    changed |= s.finder_poll(tx);
     changed |= s.sync_partial_summary();
     changed |= s.refresh_list_on_new_day();
     if let Some(handle) = &s.scan_tx {
