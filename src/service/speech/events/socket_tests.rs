@@ -115,6 +115,8 @@ impl hyper::body::Body for Flood {
 }
 
 /// In memory, so the operating system cannot take more bytes late and restart the wait.
+/// The request deadline wakes the connection once at ten seconds, and hyper then buffers one
+/// more frame without writing it, so the count is taken after that.
 #[tokio::test(start_paused = true)]
 async fn blocked_event_stream_is_dropped_after_sixty_seconds() {
     let frames = Arc::new(AtomicUsize::new(0));
@@ -137,9 +139,11 @@ async fn blocked_event_stream_is_dropped_after_sixty_seconds() {
         .await
         .unwrap();
     settle().await;
+    advance(Duration::from_secs(10)).await;
+    settle().await;
     let stalled = frames.load(Ordering::Relaxed);
     assert!(stalled > 0);
-    advance(Duration::from_secs(59)).await;
+    advance(Duration::from_secs(49)).await;
     settle().await;
     assert_eq!(frames.load(Ordering::Relaxed), stalled);
     advance(Duration::from_secs(1)).await;
