@@ -155,7 +155,12 @@ pub(super) fn handoff<T>(
         } else {
             unavailable
         };
-        log_writer::event(phase, version.as_ref(), error.raw_os_error(), false);
+        log_writer::event(
+            phase,
+            version.as_ref(),
+            crate::core::store_io::os_code(error),
+            false,
+        );
     };
     if intent == ApplyIntent::Automatic {
         if let Some(error) = journal.as_ref().err().or(fallback.as_ref().err()) {

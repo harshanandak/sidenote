@@ -160,7 +160,8 @@ fn notice(id: &str) -> Notice {
 fn claim_busy(path: &std::path::Path) -> bool {
     path.is_file()
         && store_io::lock(path).is_err_and(|e| {
-            matches!(e.raw_os_error(), Some(32 | 33)) || e.kind() == std::io::ErrorKind::WouldBlock
+            matches!(store_io::os_code(&e), Some(32 | 33))
+                || e.kind() == std::io::ErrorKind::WouldBlock
         })
 }
 fn dismissed_path(id: &str) -> PathBuf {

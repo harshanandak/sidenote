@@ -18,7 +18,7 @@ pub(super) fn log_store_error(context: &str, error: &std::io::Error) {
     sidenote::listener::log(&format!(
         "{context} io_error kind={:?} raw_os_error={:?}",
         error.kind(),
-        error.raw_os_error()
+        sidenote::core::io_os_code(error)
     ));
 }
 

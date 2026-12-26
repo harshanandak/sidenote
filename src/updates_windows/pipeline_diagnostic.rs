@@ -193,7 +193,7 @@ impl Run {
             "pending_write" | "pending_read" | "pending_remove" => PENDING,
             _ => "-",
         };
-        let native = error.raw_os_error();
+        let native = crate::core::store_io::os_code(error);
         Detail(stage, "diagnostic_unavailable", target, native)
     }
 

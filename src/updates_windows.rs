@@ -1,5 +1,5 @@
 //! Public and local Velopack feeds. Checks and downloads never apply an update.
-use crate::core::Channel;
+use crate::core::{Channel, store_io};
 use crate::hex_engine::{self, EngineState, HexEngine, HexError};
 pub use crate::update_state::{CheckRequest, ListenerStatus, Phase, Status};
 use serde::{Deserialize, Serialize};
@@ -2481,12 +2481,12 @@ fn launch_update(
         recording_idle().inspect_err(|_| event("handoff_recording_busy", None))?;
         task_command(false).inspect_err(|_| event("handoff_listener_task_failed", None))?;
         guard.mark_listener_pending().map_err(|error| {
-            event("handoff_listener_state_failed", error.raw_os_error());
+            event("handoff_listener_state_failed", store_io::os_code(&error));
             "Could not save listener restart state."
         })?;
         publish(Phase::StoppingListener);
         write_stop(std::process::id()).map_err(|error| {
-            event("handoff_listener_stop_failed", error.raw_os_error());
+            event("handoff_listener_stop_failed", store_io::os_code(&error));
             "Could not stop the listener."
         })?;
         let listener =
@@ -2509,7 +2509,7 @@ fn launch_update(
             &asset.Version,
         )
         .map_err(|error| {
-            event("handoff_confirmation_failed", error.raw_os_error());
+            event("handoff_confirmation_failed", store_io::os_code(&error));
             "Could not save the update confirmation target."
         })?;
         Ok((listener, handoff))
@@ -2533,7 +2533,7 @@ fn launch_update(
         });
         if let Ok(Some(pid)) = updater {
             let _ = write_stop(pid).inspect_err(|error| {
-                event("handoff_listener_marker_failed", error.raw_os_error());
+                event("handoff_listener_marker_failed", store_io::os_code(error));
             });
         }
         handoff.keep();
