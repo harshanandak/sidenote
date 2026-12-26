@@ -1393,7 +1393,7 @@ fn summary_fixture() -> (Fixture, State) {
     }
     fs::write(
         root.join("config.json"),
-        r#"{"version":1,"notes":{"engine":"off","auto":false}}"#,
+        r#"{"version":1,"features":{},"notes":{"engine":"off","auto":false}}"#,
     )
     .unwrap();
 
