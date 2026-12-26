@@ -2630,6 +2630,7 @@ mod tests {
                 assert_eq!(rt.state.notice.as_deref(), other);
             }
         }
+        super::super::isolated_process::acknowledge_pass();
     }
 
     #[test]

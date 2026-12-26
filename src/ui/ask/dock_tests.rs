@@ -1984,6 +1984,8 @@ fn recording_ask_placeholder_fits_beside_the_capsule() {
         let mut state = State::new();
         scene_live(&mut state, SCENE_NOTES, SCENE_LINES);
         state.live.as_mut().unwrap().tab = LiveTab::Transcript;
+        state.ask_settings.recording = true;
+        assert!(state.ask_current_live());
         let mut rt = Runtime::with_text(
             state,
             view,
