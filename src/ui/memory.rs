@@ -24,10 +24,13 @@ use super::{
 use chrono::{DateTime, Local, NaiveDate};
 use rune::{El, Key, KeyEvent, TextEdit, Transition, Tx, col, el, row, text};
 use rune_kit::{Kit, Menu, MenuItem, Placement, TextArea, TextInput};
-use sidenote::core::memory::{
-    AcceptChoice, Basis, HistoryRow, MemoryEvent, MemoryFile, MemoryRecord, MemorySource,
-    MemoryStore, MigrationCandidate, MigrationPreview, PendingProposal, ProposalOp, RecordStatus,
-    RecordType, RevisionRequest,
+use sidenote::core::{
+    memory::{
+        AcceptChoice, Basis, HistoryRow, MemoryEvent, MemoryFile, MemoryRecord, MemorySource,
+        MemoryStore, MigrationCandidate, MigrationPreview, PendingProposal, ProposalOp,
+        RecordStatus, RecordType, RevisionRequest,
+    },
+    normalize_search_text,
 };
 use std::{
     cell::RefCell,
@@ -775,15 +778,22 @@ impl MemState {
         }
         self.meeting.as_ref().is_none_or(|id| sources.iter().any(|s| matches!(s,MemorySource::Meeting{reference} if reference == &format!("[[{id}]]") || reference.starts_with(&format!("[[{id}@")))))
     }
+    fn search_query(&self) -> String {
+        normalize_search_text(&self.search.text)
+    }
+
     fn matches_query(&self, r: &MemoryRecord, q: &str) -> bool {
         q.is_empty()
             || r.text
                 .as_deref()
-                .is_some_and(|text| text.to_lowercase().contains(q))
-            || r.project
-                .as_deref()
-                .is_some_and(|p| self.projects.project_matches_query(p, q))
-            || r.people.iter().any(|p| p.to_lowercase().contains(q))
+                .is_some_and(|text| normalize_search_text(text).contains(q))
+            || r.project.as_deref().is_some_and(|p| {
+                self.projects
+                    .project_matches_query(p, self.search.text.trim())
+            })
+            || r.people
+                .iter()
+                .any(|p| normalize_search_text(p).contains(q))
     }
 
     #[cfg(test)]
@@ -826,7 +836,7 @@ impl MemState {
     }
 
     fn sorted_records(&self) -> Vec<&MemoryRecord> {
-        let query = self.search.text.trim().to_lowercase();
+        let query = self.search_query();
         let mut v: Vec<&MemoryRecord> = self
             .records
             .iter()
@@ -4550,6 +4560,119 @@ mod refresh_tests {
         assert!(has_text(&rt, "No saved memories match"));
         assert!(has_text(&rt, NO_MATCH));
         assert!(!has_text(&rt, "No memories saved yet"));
+    }
+
+    #[test]
+    fn memory_search_ignores_extra_spaces_in_every_layout() {
+        crate::test_paths::isolate();
+        let claims = |state: &mut State| {
+            for (id, text, person, project) in [
+                (
+                    "hit",
+                    "Northwind  site\nvisit",
+                    "Avery  Reed",
+                    "Contoso  rollout",
+                ),
+                ("miss", "Fabrikam launch", "Blake Bell", "Workshop"),
+            ] {
+                let mut record = synthetic_record(id, RecordType::Decision, project);
+                record.text = Some(text.into());
+                record.people = vec![person.into()];
+                state.memory.records.push(record);
+                let mut waiting = sample_proposal();
+                waiting.proposal.id = format!("new-{id}");
+                waiting.proposal.text = text.into();
+                waiting.proposal.rationale = format!("Heard in  {project}");
+                waiting.proposal.people = vec![person.into()];
+                state.memory.proposals.push(waiting);
+            }
+        };
+        let search = |rt: &mut Runtime<State>, typed: &str| {
+            rt.update(|s, _| s.memory.search = TextEdit::new(typed));
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        let shown = |rt: &Runtime<State>, key: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+        };
+        let tab_label = |rt: &Runtime<State>, label: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.label.as_deref() == Some(label))
+        };
+        let rows = ["mrow-hit", "mprop-new-hit"];
+        let other_rows = ["mrow-miss", "mprop-new-miss"];
+        for (choice, hits, misses) in [
+            (layout::LayoutChoice::List, rows, other_rows),
+            (layout::LayoutChoice::Deck, rows, other_rows),
+            (
+                layout::LayoutChoice::Matrix,
+                ["memory-matrix-fact-hit", "memory-matrix-fact-new-hit"],
+                ["memory-matrix-fact-miss", "memory-matrix-fact-new-miss"],
+            ),
+            (
+                layout::LayoutChoice::Ledger,
+                ["memory-ledger-fact-hit", "memory-ledger-fact-new-hit"],
+                ["memory-ledger-person-blake-bell"; 2],
+            ),
+        ] {
+            let mut state = memory_page_state(true);
+            state.memory.tab = Tab::All;
+            state.memory.layout_choice = choice;
+            claims(&mut state);
+            let mut rt = render_memory_page(state, 1320.0);
+            for (typed, all) in [
+                (" northwind site", false),
+                ("Northwind   site visit", false),
+                ("   ", true),
+            ] {
+                search(&mut rt, typed);
+                for key in hits {
+                    assert!(shown(&rt, key), "{key} {typed:?}");
+                }
+                for key in misses {
+                    assert_eq!(shown(&rt, key), all, "{key} {typed:?}");
+                }
+                let count = if all { 2 } else { 1 };
+                assert!(tab_label(&rt, &format!("Kept {count}")), "{typed:?}");
+                assert!(tab_label(&rt, &format!("To close {count}")), "{typed:?}");
+            }
+            for (typed, ids) in [
+                (" contoso   rollout", vec!["new-hit", "hit"]),
+                ("avery reed", vec!["hit"]),
+            ] {
+                search(&mut rt, typed);
+                assert_eq!(rt.state.memory.shown_ids(), ids, "{typed:?}");
+            }
+        }
+
+        let mut state = memory_page_state(true);
+        state.memory.tab = Tab::Review;
+        state.memory.layout_choice = layout::LayoutChoice::Deck;
+        claims(&mut state);
+        let mut clash = state.memory.proposals[0].clone();
+        clash.proposal.id = "clash".into();
+        clash.proposal.op = ProposalOp::Supersede;
+        state.memory.proposals.push(clash);
+        let mut rt = render_memory_page(state, 1320.0);
+        search(&mut rt, " northwind site");
+        assert!(shown(&rt, "memory-deck-conflicts"));
+
+        let mut state = memory_page_state(false);
+        claims(&mut state);
+        let mut rt = render_memory_page(state, 1320.0);
+        search(&mut rt, " northwind site");
+        let suggests = |text: &str| {
+            rt.elements().iter().any(|e| {
+                e.text
+                    .as_deref()
+                    .is_some_and(|t| normalize_search_text(t).starts_with(text))
+            })
+        };
+        assert!(suggests("suggested: northwind site"));
+        assert!(!suggests("suggested: fabrikam launch"));
     }
 
     #[test]

@@ -1209,7 +1209,7 @@ fn filtered_people<'a>(
                 company
             );
             on_tab(person, tab, s.config.ask_when_unsure)
-                && (query.is_empty() || searchable.to_lowercase().contains(query))
+                && (query.is_empty() || core::normalize_search_text(&searchable).contains(query))
         })
         .collect()
 }
@@ -1230,7 +1230,7 @@ fn list(
     let body = held.filter(|room| open || *room >= COLUMN);
     let compact = body.map_or(width, |room| room + 2.0 * SIDE_GUTTER) < COLUMN + 2.0 * SIDE_GUTTER;
     let head_w = held.map_or(width, |room| room + 2.0 * SIDE_GUTTER);
-    let query = s.people.search.text.to_lowercase();
+    let query = core::normalize_search_text(&s.people.search.text);
     let filtered = filtered_people(s, people, tab, &query);
     let count = filtered.len();
     let teams = filtered
@@ -1366,7 +1366,7 @@ fn section<'a>(
     let Frame { compact, card_edit } = frame;
     s.people.opener_visible.set(false);
     let tab = s.people.tab;
-    let query = s.people.search.text.to_lowercase();
+    let query = core::normalize_search_text(&s.people.search.text);
     let grouped = s.people.grouping != Grouping::None;
     let label = format!("Group: {}", s.people.grouping.label());
     let open = s.more_menu.as_deref() == Some("people-group-menu");
@@ -3656,6 +3656,55 @@ mod tests {
         rt.update(|s, _| s.people.search = TextEdit::new("No Such Person"));
         rt.frame(0.0);
         assert!(shows(&rt, "0 people · grouped by team"));
+    }
+
+    #[test]
+    fn people_search_ignores_extra_spaces() {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| {
+            for meeting in &mut s.meetings {
+                meeting.summary.people.push("Quill  Marsh".into());
+            }
+            s.open_people_tab(EVERYONE);
+        });
+        let shown = |rt: &Runtime<State>, key: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+        };
+        for (typed, person, all) in [
+            (" tamsin", "tamsin vale", false),
+            ("tamsin  vale", "tamsin vale", false),
+            ("quill marsh", "quill marsh", false),
+            ("Quill   Marsh", "quill marsh", false),
+            ("   ", "quill marsh", true),
+        ] {
+            rt.update(|s, _| s.people.search = TextEdit::new(typed));
+            rt.settle_all();
+            rt.frame(0.0);
+            assert!(shown(&rt, &format!("person-{person}")), "{typed:?}");
+            assert_eq!(shown(&rt, "person-design person 00"), all, "{typed:?}");
+            let total = if all { "43 people" } else { "1 person" };
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref().is_some_and(|t| t.starts_with(total))),
+                "{typed:?}"
+            );
+        }
+        rt.update(|s, _| {
+            s.meetings.clear();
+            s.open_people_tab(EVERYONE);
+            s.people.search = TextEdit::new("   ");
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        let says = |text: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some(text))
+        };
+        assert!(says("No people yet") && !says("No matching people"));
     }
 
     #[test]
