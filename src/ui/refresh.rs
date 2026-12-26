@@ -598,12 +598,16 @@ impl Data {
             .chain(orgs.iter().flat_map(|o| o.orgs.keys()))
             .map(|id| core::company_ask_key(id))
             .collect();
-        let saved = meetings
-            .iter()
-            .map(|m| m.id.as_str())
-            .chain(std::iter::once(core::ALL_KEY))
-            .chain(company_threads.iter().map(String::as_str))
-            .filter_map(|id| loaded(saved_store.load(id)).map(|s| (id.to_string(), s)))
+        let saved = saved_store
+            .load_many(
+                meetings
+                    .iter()
+                    .map(|m| m.id.as_str())
+                    .chain(std::iter::once(core::ALL_KEY))
+                    .chain(company_threads.iter().map(String::as_str)),
+            )
+            .into_iter()
+            .filter_map(|(id, result)| loaded(result).map(|s| (id.to_string(), s)))
             .collect();
         let profile = loaded(core::relay_preview::profile(&store.root));
         let projects = loaded(store.load_projects());
@@ -655,15 +659,45 @@ impl Data {
             profile,
             check,
         };
+        let draft_entries =
+            match core::file_reads::entries(&core::state_dir().join("local/draft-summaries")) {
+                Ok(entries) => Some(entries),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+                Err(_) => None,
+            };
         drop(scope);
-        for meeting in &data.meetings {
-            if meeting.has_summary()
-                && meeting
-                    .folder
-                    .parent()
-                    .is_some_and(|p| p == core::meetings_dir())
-            {
-                core::notes::draft::discard_final(&core::state_dir(), &meeting.folder, &meeting.id);
+        if draft_entries
+            .as_ref()
+            .is_none_or(|entries| !entries.is_empty())
+        {
+            for meeting in &data.meetings {
+                if meeting.has_summary()
+                    && meeting
+                        .folder
+                        .parent()
+                        .is_some_and(|p| p == core::meetings_dir())
+                    && draft_entries.as_ref().is_none_or(|entries| {
+                        let expected = format!("{}.json", meeting.id);
+                        entries.iter().any(|e| {
+                            #[cfg(windows)]
+                            {
+                                e.file_name()
+                                    .to_string_lossy()
+                                    .eq_ignore_ascii_case(&expected)
+                            }
+                            #[cfg(not(windows))]
+                            {
+                                e.file_name() == expected.as_str()
+                            }
+                        })
+                    })
+                {
+                    core::notes::draft::discard_final(
+                        &core::state_dir(),
+                        &meeting.folder,
+                        &meeting.id,
+                    );
+                }
             }
         }
         data
@@ -1638,25 +1672,28 @@ fn start_worker(
             let watched = worker_watched.lock().unwrap().clone();
             let mut changed = false;
             let mut temporary = false;
-            if scan_meetings {
-                let meetings = meeting_metadata_in(&roots.state, &roots.meetings, &watched);
-                changed |= previous_meetings.as_ref() != Some(&meetings);
-                temporary |= meetings.temporary;
-                previous_meetings = Some(meetings);
+            {
+                let _meta_scope = core::file_reads::Scope::begin();
+                if scan_meetings {
+                    let meetings = meeting_metadata_in(&roots.state, &roots.meetings, &watched);
+                    changed |= previous_meetings.as_ref() != Some(&meetings);
+                    temporary |= meetings.temporary;
+                    previous_meetings = Some(meetings);
+                }
+                if scan_background {
+                    let background = background_metadata_in(
+                        &roots.state,
+                        &roots.meetings,
+                        &roots.peers,
+                        &roots.captures,
+                    );
+                    changed |= previous_background.as_ref() != Some(&background);
+                    temporary |= background.temporary;
+                    previous_background = Some(background);
+                }
+                #[cfg(test)]
+                worker_metadata_scans.fetch_add(1, Ordering::AcqRel);
             }
-            if scan_background {
-                let background = background_metadata_in(
-                    &roots.state,
-                    &roots.meetings,
-                    &roots.peers,
-                    &roots.captures,
-                );
-                changed |= previous_background.as_ref() != Some(&background);
-                temporary |= background.temporary;
-                previous_background = Some(background);
-            }
-            #[cfg(test)]
-            worker_metadata_scans.fetch_add(1, Ordering::AcqRel);
             let mut scan_failure = None;
             let data = if refresh_needed(force, changed, &retry) {
                 startup::observe(startup::REFRESH_READ_BEGIN, Instant::now());
@@ -2154,6 +2191,79 @@ mod worker_tests {
             handle.metadata_scans(),
             before + 1,
             "a filesystem burst was not coalesced into one worker scan"
+        );
+    }
+
+    #[test]
+    fn change_written_without_watcher_after_initial_read_is_detected() {
+        fn write_meeting(meetings_root: &Path, id: &str, title: &str) {
+            let folder = meetings_root.join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                folder.join("manifest.json"),
+                format!(r#"{{"title":"{title}","status":"complete"}}"#),
+            )
+            .unwrap();
+            std::fs::write(
+                folder.join("english-summary.json"),
+                format!(r#"{{"title":"{title}"}}"#),
+            )
+            .unwrap();
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(temp.path());
+        write_meeting(&roots.meetings, "1793955600001-1", "Before launch");
+
+        let injected = Arc::new(AtomicBool::new(false));
+        let injected_waker = injected.clone();
+        let meetings_for_waker = roots.meetings.clone();
+        let scoped_roots = roots.clone();
+        let ready_gate = Arc::new(AtomicBool::new(false));
+        let worker_ready = ready_gate.clone();
+
+        let handle = start_worker(
+            Arc::new(move || {
+                if !injected_waker.swap(true, Ordering::AcqRel) {
+                    write_meeting(&meetings_for_waker, "1793955600002-1", "During gap");
+                }
+            }),
+            options(),
+            move || worker_ready.load(Ordering::Acquire),
+            roots.clone(),
+            WatcherSource::Fail,
+            move || {
+                core::set_test_scoped_paths((
+                    Some(scoped_roots.state.clone()),
+                    Some(scoped_roots.meetings.clone()),
+                    Some(scoped_roots.peers.clone()),
+                ));
+            },
+        );
+        ready_gate.store(true, Ordering::Release);
+        handle.request(options());
+
+        wait_for_completed_scans(&handle, 1, Duration::from_secs(10));
+        assert!(injected.load(Ordering::Acquire));
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut latest_ids = Vec::new();
+        while Instant::now() < deadline {
+            if let Some(result) = handle.take()
+                && let Some(data) = result.data
+            {
+                latest_ids = data.meetings.iter().map(|m| m.id.clone()).collect();
+                latest_ids.sort_unstable();
+                if latest_ids == ["1793955600001-1", "1793955600002-1"] {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            latest_ids,
+            ["1793955600001-1", "1793955600002-1"],
+            "change written without watcher after initial read was missed"
         );
     }
 

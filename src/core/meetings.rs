@@ -746,22 +746,44 @@ impl Meeting {
             labels.render(transcript_raw)
         };
         let lines = parse_transcript(&transcript_raw);
-        let routed: Option<super::meeting_router::Transcript> = if folder
-            .parent()
-            .is_some_and(|p| p == meetings_dir())
-        {
-            let path = state_dir()
-                .join("local/transcripts")
-                .join(&id)
-                .join("transcript.segments.v1.json");
-            fs::metadata(&path)
-                .ok()
-                .filter(|m| m.len() <= 24 * 1024 * 1024)
-                .and_then(|_| super::file_reads::read(&path, super::live::ROLLING_MAX_BYTES).ok())
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        } else {
-            None
-        };
+        let routed: Option<super::meeting_router::Transcript> =
+            if folder.parent().is_some_and(|p| p == meetings_dir()) {
+                let transcripts_root = state_dir().join("local/transcripts");
+                let maybe_present = if super::file_reads::refreshing() {
+                    match super::file_reads::entries(&transcripts_root) {
+                        Ok(entries) => entries.iter().any(|e| {
+                            #[cfg(windows)]
+                            {
+                                e.file_name().to_string_lossy().eq_ignore_ascii_case(&id)
+                            }
+                            #[cfg(not(windows))]
+                            {
+                                e.file_name() == id.as_str()
+                            }
+                        }),
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+                        Err(_) => true,
+                    }
+                } else {
+                    true
+                };
+                if maybe_present {
+                    let path = transcripts_root
+                        .join(&id)
+                        .join("transcript.segments.v1.json");
+                    fs::metadata(&path)
+                        .ok()
+                        .filter(|m| m.len() <= 24 * 1024 * 1024)
+                        .and_then(|_| {
+                            super::file_reads::read(&path, super::live::ROLLING_MAX_BYTES).ok()
+                        })
+                        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
         let routed = routed.map(|mut transcript| {
             transcript.resolve_original_speakers(&names);
             labels.apply_routed(&mut transcript);

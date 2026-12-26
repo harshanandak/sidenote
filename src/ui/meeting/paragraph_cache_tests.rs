@@ -141,3 +141,87 @@ fn cached_saved_parts_reuses_arc_until_lines_snapshot_or_id_changes() {
     let other = ui.cached_saved_parts("1800000000999-2", &lines_b);
     assert!(!Arc::ptr_eq(&reloaded, &other));
 }
+
+fn long_transcript_lines() -> Arc<[Line]> {
+    (0..3_000usize)
+        .map(|i| Line {
+            at: format!("{}:{:02}", (i * 2) / 60, (i * 2) % 60),
+            seconds: Some((i * 2) as u64),
+            who: if i % 4 < 2 { "Maya" } else { "Arjun" }.into(),
+            language: "English".into(),
+            text: if i % 50 == 7 {
+                format!("Quarterly budget milestone {i} and हिंदी \u{130}stanbul review")
+            } else {
+                format!("Fragment {i} covering deployment checklist items")
+            },
+        })
+        .collect::<Vec<_>>()
+        .into()
+}
+
+#[test]
+fn filter_keystrokes_reuse_structural_grouping_and_haystacks_on_long_transcript() {
+    let lines = long_transcript_lines();
+    let queries = [
+        "b",
+        "bu",
+        "bud",
+        "budg",
+        "budge",
+        "budget",
+        "budget ",
+        "budget m",
+        "हिंदी",
+        "i\u{307}stanbul",
+        "maya",
+        "",
+    ];
+
+    let mut cache = ParagraphCache::default();
+    let seed = cache.prepare(None, input(&lines, &[]));
+    assert_eq!(cache.structural_builds, 1);
+    assert_eq!(cache.haystack_builds, 0);
+    for &q in &queries {
+        let mut fresh = ParagraphCache::default();
+        let mut req_expected = input(&lines, &[]);
+        req_expected.filter = q.into();
+        let expected = fresh.prepare(None, req_expected);
+
+        let mut req_actual = input(&lines, &[]);
+        req_actual.filter = q.into();
+        let actual = cache.prepare(None, req_actual);
+
+        assert!(Arc::ptr_eq(&seed.lines, &actual.lines));
+        let expected_mask: Vec<_> = expected
+            .paragraphs
+            .iter()
+            .map(|p| p.matches_filter)
+            .collect();
+        let actual_mask: Vec<_> = actual.paragraphs.iter().map(|p| p.matches_filter).collect();
+        assert_eq!(actual_mask, expected_mask, "filter mismatch for {q:?}");
+    }
+    assert_eq!(cache.structural_builds, 1);
+    assert_eq!(cache.haystack_builds, 1);
+}
+
+#[test]
+fn filter_finds_a_word_that_ends_in_a_greek_final_sigma() {
+    let lines: Arc<[Line]> = vec![Line {
+        at: "0:00".into(),
+        seconds: Some(0),
+        who: "Maya".into(),
+        language: "Greek".into(),
+        text: "\u{39f}\u{394}\u{39f}\u{3a3} \u{39f}\u{394}\u{39f}\u{3a3}".into(),
+    }]
+    .into();
+    let mut cache = ParagraphCache::default();
+    for (typed, found) in [
+        ("\u{39f}\u{394}\u{39f}\u{3a3}", true),
+        ("\u{39f}\u{3a9}", false),
+    ] {
+        let mut request = input(&lines, &[]);
+        request.filter = typed.to_lowercase().into();
+        let prepared = cache.prepare(None, request);
+        assert_eq!(prepared.paragraphs[0].matches_filter, found, "{typed}");
+    }
+}

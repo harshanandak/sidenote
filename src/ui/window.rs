@@ -133,6 +133,7 @@ pub(super) fn request_close(state: &mut State, tx: &mut rune::Tx) -> bool {
     if safe {
         CLOSE_ACCEPTED.set(true);
         state.capture_launch_snapshot();
+        state.launch_writer.finish();
         tx.quit();
     }
     safe

@@ -650,20 +650,48 @@ fn presence_control(index: usize, peer: &PairedDevice, p: Palette) -> El {
     }
 }
 
-/// One row per device: name, "This device" tag or online state. Shown with relay off too, so the
-/// card can say why it is empty. With relay off, the Sync page puts Labs right under this card at
-/// every width, and the notice says so. Linux has no relay yet, so it names the reason instead.
+fn saved_device(key: &str, name: &str, help: &str, p: Palette) -> El {
+    super::cards::settings_row(true)
+        .key(key)
+        .child(super::cards::settings_copy(name, p).child(roles::META.wrap(help, p.soft)))
+}
+
 pub fn peers_card(s: &State, p: Palette) -> El {
     let mut body = col().w_full();
     if !s.hex.shell.relay.enabled {
+        let relay = &s.hex.shell.relay;
+        body = body.child(saved_device(
+            "relay-local-pc",
+            "This PC",
+            "Your notes start here",
+            p,
+        ));
+        for (index, (token, name)) in relay.peers.iter().enumerate() {
+            if relay.unconfirmed.contains(token) {
+                continue;
+            }
+            let name = if name.trim().is_empty() {
+                "Paired device"
+            } else {
+                name.as_str()
+            };
+            body = body.child(super::widgets::hairline(p)).child(saved_device(
+                &format!("relay-saved-device-{index}"),
+                name,
+                "Paired earlier",
+                p,
+            ));
+        }
         #[cfg(target_os = "linux")]
-        let line = s.hex.shell.relay.unavailable_reason.as_deref().map_or_else(
+        let line = relay.unavailable_reason.as_deref().map_or_else(
             || "Relay sync is off.".to_owned(),
-            |reason| format!("{reason}, so there are no paired devices."),
+            |reason| format!("Relay sync is off. {reason}."),
         );
         #[cfg(not(target_os = "linux"))]
-        let line = "Relay sync is off. Turn it on in the Labs section below, then choose \"Show a pairing code\" to pair a device.".to_owned();
-        body = body.child(note(&line, "relay-off-notice", p));
+        let line = "Relay sync is off. Turn it on in the Labs section below.".to_owned();
+        body = body
+            .child(super::widgets::hairline(p))
+            .child(note(&line, "relay-off-notice", p));
         return card("Your devices", body, p).key("relay-peers-card");
     }
     let now = chrono::Local::now();
@@ -1141,6 +1169,10 @@ mod tests {
         peers_card(s, p)
     }
 
+    fn peers_off_dark(s: &State, _: &mut rune::Cx<State>) -> El {
+        peers_card(s, super::super::theme::palette(true))
+    }
+
     fn chooser_light(s: &State, _: &mut rune::Cx<State>) -> El {
         let p = super::super::theme::palette(false);
         chooser(s, &s.relay_ui.conflicts[0], p)
@@ -1320,6 +1352,59 @@ mod tests {
     }
 
     #[test]
+    fn disabled_sync_only_shows_confirmed_saved_names_without_presence() {
+        crate::test_paths::isolate();
+        use rune::{Env, Runtime, text::TextSystem};
+        for width in [360.0, 1320.0] {
+            for dark in [false, true] {
+                for paired in [false, true] {
+                    let mut s = State::new_in(None, false);
+                    s.hex.shell.relay = Default::default();
+                    let relay = &mut s.hex.shell.relay;
+                    relay
+                        .peers
+                        .insert("pending".into(), "Pending tablet".into());
+                    relay.unconfirmed.insert("pending".into());
+                    if paired {
+                        relay.peers.insert("saved".into(), "Studio laptop".into());
+                    }
+                    s.relay_ui
+                        .peers
+                        .push(demo_peer("Stale phone", Presence::Online));
+                    let view: fn(&State, &mut rune::Cx<State>) -> El = if dark {
+                        peers_off_dark
+                    } else {
+                        peers_off_light
+                    };
+                    let mut rt = Runtime::with_text(
+                        s,
+                        view,
+                        (width, 900.0),
+                        Env::new(dark, 1.0),
+                        TextSystem::new(
+                            super::super::theme::fonts(),
+                            (super::super::theme::SANS, "Inter Variable"),
+                        ),
+                    );
+                    rt.settle_all();
+                    rt.frame(0.0);
+                    let elements = rt.elements();
+                    let has = |name: &str| elements.iter().any(|e| e.text.as_deref() == Some(name));
+                    assert!(has("This PC"));
+                    assert_eq!(has("Studio laptop"), paired);
+                    assert_eq!(has("Paired earlier"), paired);
+                    assert!(!has("Pending tablet") && !has("Stale phone") && !has("Online"));
+                    for e in &elements {
+                        if e.text.is_some() {
+                            assert!(e.rect[0] >= -0.5 && e.rect[0] + e.rect[2] <= width + 0.5);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_relay_off_notice_points_to_the_labs_section_under_it() {
         use super::super::hex::settings::{Page, navigate, tests::settings_runtime};
         if sidenote::core::CHANNEL == sidenote::core::Channel::Stable {
@@ -1346,9 +1431,9 @@ mod tests {
             };
             let notice = shown("relay-off-notice");
             let expected = if cfg!(target_os = "linux") {
-                "Relay sync is not yet available on Linux, so there are no paired devices."
+                "Relay sync is off. Relay sync is not yet available on Linux."
             } else {
-                "Relay sync is off. Turn it on in the Labs section below, then choose \"Show a pairing code\" to pair a device."
+                "Relay sync is off. Turn it on in the Labs section below."
             };
             assert_eq!(notice.text.as_deref(), Some(expected), "{size:?}");
             let labs = shown("relay-labs-card");

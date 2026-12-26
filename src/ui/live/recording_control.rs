@@ -2562,7 +2562,10 @@ mod tests {
                 if step == 30 && status == Recording && !reduced {
                     let timer = "recording-pill-time";
                     let before = transcript_element(&rt, timer).text;
-                    rt.update(|s, _| super::super::parts_scene::layout_status(s, Some(755)));
+                    rt.update(|s, _| {
+                        let session = s.live.as_mut().unwrap().session.as_mut().unwrap();
+                        session.parts[0].duration_ms = 755_000;
+                    });
                     rt.frame(0.0);
                     assert_ne!(before, transcript_element(&rt, timer).text);
                     assert_eq!(active_wave_frame(&rt, "timer tick"), frame);
