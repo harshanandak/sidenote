@@ -346,6 +346,9 @@ EXTRA_PICTURE_JOBS=[
  ('project-meetings','project-meetings',1320,'light',900,None),
  ('project-long-name','project-long-name',390,'light',900,None),
  ('home-quiet','home-quiet',1280,'light',900,None),
+ ('sidebar-chats-empty','sidebar-chats-empty',1320,'light',900,None),
+ ('sidebar-chats-full','sidebar-chats-full',1320,'light',900,None),
+ ('chat-open','chat-open',1320,'light',900,None),
  ('people-suggestion','people-suggestion',1280,'dark',1800,None),
  ('search','settings-search',1280,'light',800,SETTINGS_SEARCH_EVENTS),
 ]
