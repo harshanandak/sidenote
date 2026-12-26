@@ -1317,7 +1317,7 @@ fn list(
     } else {
         page.w_full()
     };
-    super::ask::page_scroll(s, page, "people-scroll")
+    super::widgets::scroll(page, "people-scroll")
 }
 
 pub(super) fn waiting_count(s: &State) -> usize {
