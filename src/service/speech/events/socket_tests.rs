@@ -122,7 +122,11 @@ async fn stalled_frames(frames: &AtomicUsize) -> usize {
         std::thread::sleep(Duration::from_millis(20));
         settle().await;
         let sent = frames.load(Ordering::Relaxed);
-        quiet = if sent > 1 && sent == last { quiet + 1 } else { 0 };
+        quiet = if sent > 1 && sent == last {
+            quiet + 1
+        } else {
+            0
+        };
         last = sent;
     }
     last
