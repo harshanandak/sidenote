@@ -679,7 +679,7 @@ pub(in crate::ui) fn saved_generate_offered(s: &State, m: &Meeting) -> bool {
     if s.selected.as_deref() != Some(m.id.as_str())
         || s.notes_blocked_by_parts(&m.id)
         || m.device.is_some()
-        || super::transcribe_again::needs_check(m)
+        || super::transcribe_again::notes_blocked(s, m)
         || (m.lines.is_empty() && !notes_status::ready_to_generate(s, m))
         || s.ai_notes.pending.is_some()
         || s.notes_request_problem().is_some()
@@ -3854,10 +3854,11 @@ mod tests {
             return;
         }
         use sidenote::core::notes::queue::{MISSING_AUDIO, MISSING_TEXT};
-        for (index, audio, words, expected) in [
-            (18731, true, false, Some(MISSING_TEXT)),
-            (18732, false, false, Some(MISSING_AUDIO)),
-            (18733, true, true, None),
+        for (index, audio, words, export, expected) in [
+            (18731, true, false, false, Some(MISSING_TEXT)),
+            (18732, false, false, false, Some(MISSING_AUDIO)),
+            (18733, true, true, true, None),
+            (18735, true, true, false, None),
         ] {
             let id = title_only_generate_fixture(index);
             let folder = core::meetings_dir().join(&id);
@@ -3875,12 +3876,13 @@ mod tests {
                     r#"{"text":"Bring the maps."}"#,
                 )
                 .unwrap();
-            } else {
+            }
+            if !export {
                 std::fs::remove_file(folder.join("english-transcript.md")).unwrap();
             }
             let mut rt = reading_page_at(Some(&id), (1280.0, 900.0), None);
             configure_claude(&mut rt);
-            if !words {
+            if !export {
                 rt.update(|s, _| s.finish_meeting_switch());
                 settle_reading(&mut rt);
             }
@@ -3935,6 +3937,16 @@ mod tests {
                 }
             }
         }
+        let id = title_only_generate_fixture(18736);
+        let folder = core::meetings_dir().join(&id);
+        std::fs::write(folder.join("manifest.json"), r#"{"status":"interrupted"}"#).unwrap();
+        std::fs::create_dir(folder.join("transcript.ndjson")).unwrap();
+        let status = core::retranscribe::recording_status(&id);
+        assert_eq!(
+            status.interruption,
+            Some(core::notes::queue::INPUT_UNREADABLE)
+        );
+        assert!(!status.saved_words);
         isolated_process::acknowledge_pass();
     }
 

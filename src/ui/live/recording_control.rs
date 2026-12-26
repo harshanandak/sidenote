@@ -218,8 +218,9 @@ fn generate_control_blocked(s: &State, control: &meeting_state::Control) -> bool
         return false;
     };
     if s.notes_blocked_by_parts(id)
-        || s.current()
-            .is_some_and(|m| &m.id == id && crate::ui::meeting::transcribe_again::needs_check(m))
+        || s.current().is_some_and(|m| {
+            &m.id == id && crate::ui::meeting::transcribe_again::notes_blocked(s, m)
+        })
     {
         return true;
     }
