@@ -72,6 +72,22 @@ pub fn read(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
     let path = path(root, id)?;
     read_record(id, file_reads::read(&path, file_reads::SUMMARY_MAX))
 }
+/// Legacy records default to Paused internally, but only an explicit pause belongs in the header.
+pub(super) fn read_for_transcript(root: &Path, id: &str) -> Option<(Meeting, Option<Phase>)> {
+    let bytes = file_reads::read(&path(root, id).ok()?, file_reads::SUMMARY_MAX).ok()?;
+    let meeting = read_record(id, Ok(bytes.as_ref())).ok()??;
+    let phase = if meeting.phase == Phase::Paused {
+        #[derive(Deserialize)]
+        struct Stored {
+            phase: Option<Phase>,
+        }
+        serde_json::from_slice::<Stored>(&bytes).ok()?.phase
+    } else {
+        Some(meeting.phase)
+    };
+    Some((meeting, phase))
+}
+
 fn read_locked(record: &Path, id: &str) -> io::Result<Option<Meeting>> {
     use super::meeting_router::inputs::Snapshot;
     read_record(id, Snapshot::read_file(record, file_reads::SUMMARY_MAX))

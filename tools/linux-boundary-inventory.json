@@ -221,7 +221,7 @@
 
   "src/core/meeting_job/checkpoint/tests.rs": "ae88bd7b50920b7b8bb5c1cc586677db9a6ad289fa4a4de2a879b919088df53b",
 
-  "src/core/meeting_parts.rs": "db3c7b1778142fa1c7b457b11c407051927a9e7e513e3098943ad375e901e269",
+  "src/core/meeting_parts.rs": "c30dbb0777d525c95affe7e1d8abd5ae227f1b2fb97f34b261ec36a8a1b817d8",
 
   "src/core/meeting_parts_input.rs": "d9e0ccc63b3f18aaaf884ba97b9cf075bd0ed2f6305147142b53171a911f48c3",
 
@@ -689,7 +689,7 @@
 
   "src/ui/mcp_connect.rs": "32d6578dcff6bc56acab4ee26112c89174dca7c5f38f3ab89460a4142928f6a9",
 
-  "src/ui/meeting/reading.rs": "16f71c653c03abf204ff1c6fcd2542df561b78d595c917e36c20f1acbb7b2470",
+  "src/ui/meeting/reading.rs": "91c85e87003a063b264d484478e7398cf4eee82dea0e7578171b04fbde0e6f9e",
 
   "src/ui/meeting/speaker_names.rs": "fb5c3b4c5e53fb422340f165b305f05691fab15ef912aa0056ffc69cbd74f7c9",
 
