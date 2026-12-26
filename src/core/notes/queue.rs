@@ -1795,6 +1795,8 @@ fn process(
             transcript::write_with(&folder, job.replace_summary || captured.is_some(), baseline)?;
         if let (Some(stamp), Some(revision)) = (stamp, source_revision.as_deref()) {
             freshness::record(root, &folder, id, raw.as_bytes(), revision, stamp);
+        } else {
+            source_revision = None;
         }
         raw
     };
@@ -2039,8 +2041,17 @@ fn process(
             return Ok(());
         }
         stage(root, id, job, JobStage::Publish)?;
-        match settle.publish_summary(id, &serde_json::from_slice(&bytes)?, !job.replace_summary) {
-            Ok(()) => {
+        match settle.publish_summary_stamped(
+            id,
+            &serde_json::from_slice(&bytes)?,
+            !job.replace_summary,
+        ) {
+            Ok(publication) => {
+                if let (Some(publication), Some(revision)) =
+                    (publication, source_revision.as_deref())
+                {
+                    freshness::record_summary(root, id, revision, publication);
+                }
                 job.sorting_pending = job.replace_summary || captured.is_some();
                 if captured.is_some() {
                     stage(root, id, job, JobStage::Tasks)?;
