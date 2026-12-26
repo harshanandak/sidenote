@@ -46,6 +46,9 @@ impl State {
         let key = self.ask_key();
         let scope = self.active_scoped_ask().map(chats::to_chat_scope);
         let thread = self.active_scoped_thread_id().map(str::to_owned);
+        if let Some(handle) = &self.scan_tx {
+            handle.invalidate_transcript();
+        }
         self.transcribe.status = None;
         let generation = core::mutation_generation();
         if self.meeting_switch.cache_generation != generation {
@@ -109,7 +112,7 @@ impl State {
                     && core::meeting_parts::read(&core::state_dir(), &id).is_ok_and(|m| {
                         m.is_some_and(|m| m.parts.is_empty() && m.pending_start_ms.is_none())
                     });
-                let transcript = local.then(|| core::retranscribe::transcript_status(&id));
+                let transcript = local.then(|| core::retranscribe::recording_status(&id));
                 let suggestions = local
                     && core::recognition::RecognitionCache::load(&core::state_dir()).is_ok_and(
                         |cache| cache.meetings.get(&id).is_some_and(|rows| !rows.is_empty()),
@@ -189,11 +192,11 @@ impl State {
         {
             self.meeting_tab = meeting::Tab::Notes;
         }
-        if !pending.refreshed {
+        if self.transcribe.status.is_none() && self.current().is_some_and(|m| m.device.is_none()) {
             self.transcribe.status = loaded.transcript.map(|status| (pending.id.clone(), status));
-            if loaded.suggestions {
-                self.refresh_speaker_suggestions();
-            }
+        }
+        if !pending.refreshed && loaded.suggestions {
+            self.refresh_speaker_suggestions();
         }
         if !pending.refreshed && self.saved == pending.initial {
             if pending.generation != core::mutation_generation() {
