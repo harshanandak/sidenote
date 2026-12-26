@@ -123,7 +123,7 @@ fn compute_people(m: &MemState) -> Vec<PersonRow> {
         );
     }
     if !layout::pending_only(m.tab) {
-        let query = m.search.text.trim().to_lowercase();
+        let query = m.search_query();
         for record in &m.records {
             if record_matches(m, record, &query) {
                 bump_all(
@@ -498,7 +498,7 @@ fn pane(s: &State, entry: &PersonRow, p: Palette) -> El {
         .copied()
         .filter(|pp| pp.proposal.op == ProposalOp::Supersede)
         .collect();
-    let query = m.search.text.trim().to_lowercase();
+    let query = m.search_query();
     let remembered: Vec<&MemoryRecord> = if layout::pending_only(m.tab) {
         Vec::new()
     } else {

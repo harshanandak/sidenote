@@ -4780,6 +4780,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     annotations::move_note_overlay(s, &k, p, &mut layer);
     meeting::personal::overlay(s, p, &mut layer);
     memory::close_guard::overlay(s, p, &mut layer);
+    tasks::new_task_prompt(s, p, &mut layer);
     layer.extend(updates::notice(s, p));
     screen_recording::overlay(s, p, &mut layer);
     let root = rune_kit::root(app, layer).on_window_focus(window_focus);
