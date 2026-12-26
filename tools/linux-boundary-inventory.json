@@ -579,6 +579,8 @@
 
   "src/service/speech/events.rs": "b61a26af16d7b2f6d23fab961077baeb7079225098ee236674ed198cf0d3122b",
 
+  "src/service/speech/events/socket_tests.rs": "6633d2d01ae87462747f280311102ad77b613634be876a69cdc34a0beb3c813b",
+
   "src/service/speech/listener.rs": "111bff4ec8e952cf1faff3a303b21884414935b8428ac97b259547a4a1e66f13",
 
   "src/service/speech/listener_tests.rs": "a2c402053a0738161fa7044356b4ac339048227c553a0ca705ba6b70d69c20b9",

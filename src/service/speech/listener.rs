@@ -10,6 +10,8 @@ use axum::{
 use serde_json::json;
 use std::{ffi::OsString, io, path::PathBuf, sync::Arc, time::Duration};
 
+const BODY_TIMEOUT: Duration = Duration::from_secs(90);
+const PROCESS_TIMEOUT: Duration = Duration::from_secs(5);
 const BODY_LIMIT: usize = 10_000_000;
 /// The packaged unit always sets this, and leaves it empty when the operator chose no name.
 const HOST_SETTING: &str = "SIDENOTE_SPEECH_HOST";
@@ -17,7 +19,7 @@ const HOST_SETTING: &str = "SIDENOTE_SPEECH_HOST";
 fn reject(status: StatusCode) -> Response {
     (status, "SPEECH_REQUEST_REJECTED").into_response()
 }
-async fn authorize(
+pub(super) async fn authorize(
     root: Arc<PathBuf>,
     hosts: Arc<Vec<String>>,
     slots: Arc<tokio::sync::Semaphore>,
@@ -68,6 +70,15 @@ async fn authorize(
     {
         return reject(StatusCode::PAYLOAD_TOO_LARGE);
     }
+    if request.method() == axum::http::Method::PUT
+        && request
+            .extensions()
+            .get::<axum::extract::MatchedPath>()
+            .is_some_and(|path| path.as_str() == super::routes::PIECE_PATH)
+        && let Some(connection) = request.extensions().get::<super::events::Connection>()
+    {
+        connection.upload(BODY_TIMEOUT + PROCESS_TIMEOUT);
+    }
     let (parts, body) = request.into_parts();
     let result = handle_body(body, |bytes| {
         next.run(Request::from_parts(parts, Body::from(bytes)))
@@ -86,7 +97,7 @@ async fn handle_body<T, F: Future<Output = T>>(
     use hyper::body::Body as _;
     use tokio::time::{Instant, timeout, timeout_at};
 
-    let total = Instant::now() + Duration::from_secs(90);
+    let total = Instant::now() + BODY_TIMEOUT;
     let stall = Duration::from_secs(10);
     let mut idle = Instant::now() + stall;
     let mut bytes = Vec::new();
@@ -113,7 +124,7 @@ async fn handle_body<T, F: Future<Output = T>>(
             idle = Instant::now() + stall;
         }
     }
-    timeout(Duration::from_secs(5), process(bytes))
+    timeout(PROCESS_TIMEOUT, process(bytes))
         .await
         .map_err(|_| StatusCode::GATEWAY_TIMEOUT)
 }
