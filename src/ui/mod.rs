@@ -33,11 +33,13 @@ mod import;
 #[path = "../../tests/common/isolated_process.rs"]
 mod isolated_process;
 pub(crate) mod kit;
+mod launch_writer;
 mod list;
 mod live;
 mod mcp_connect;
 mod meeting;
 mod meeting_delete;
+mod meeting_switch;
 mod memory;
 pub(crate) mod models;
 mod more;
@@ -375,6 +377,9 @@ enum CitationOrigin {
     Page(nav::Page),
     Meeting { id: String, all: bool },
     Live { recording_id: u64, all: bool },
+    Annotations { notebook: Option<String> },
+    Diary(Box<check::CitationView>),
+    Memory(memory::CitationView),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -518,6 +523,7 @@ pub struct State {
     pub config: core::Config,
     pub feature_error: Option<String>,
     pub meetings: Vec<Meeting>,
+    text_stamps: refresh::TextStamps,
     pub note_catalog: core::note_catalog::Catalog,
     note_catalog_sources: refresh::RetainedNoteSources,
     pub scan_errors: Vec<String>,
@@ -542,6 +548,7 @@ pub struct State {
     hovered_meeting: Option<String>,
     pub store: StateStore,
     pub saved: Saved,
+    meeting_switch: meeting_switch::Switch,
     pub notice: Option<String>,
     annotation_start_notice: Option<String>,
     pub transcript_original: bool,
@@ -592,6 +599,7 @@ pub struct State {
     /// The launch search for AI tools has not answered yet.
     launch_runners_pending: bool,
     launch_deferred_done: bool,
+    launch_writer: launch_writer::Writer,
     launch_guard: core::launch_snapshot::GenerationGuard,
     /// The sidebar is open (else a rail of icons). The view folds it once for a narrow window,
     /// so both are cells.
@@ -729,13 +737,6 @@ impl State {
         if self.launch_preview.is_some() {
             return;
         }
-        let existing = core::launch_snapshot::Snapshot::load_default()
-            .map(|s| s.generation)
-            .unwrap_or(0);
-        let generation = existing.max(self.launch_guard.current()) + 1;
-        if !self.launch_guard.admit(generation) {
-            return;
-        }
         let (width, height) = if self.app_w.get() >= 360.0 && self.app_h.get() >= 480.0 {
             (self.app_w.get(), self.app_h.get())
         } else {
@@ -749,13 +750,13 @@ impl State {
         let snapshot = core::launch_snapshot::capture(
             &self.meetings,
             &self.nav.meeting_project,
-            generation,
+            self.launch_guard.current(),
             width,
             height,
             theme_mode,
             Some(!self.sidebar_open.get()),
         );
-        let _ = snapshot.write_to(&core::launch_snapshot::default_path());
+        self.launch_writer.submit(snapshot);
     }
 
     fn load_deferred_init(
@@ -1114,6 +1115,8 @@ impl State {
             hovered_meeting: None,
             store,
             saved: Saved::default(),
+            text_stamps: Default::default(),
+            meeting_switch: Default::default(),
             notice: None,
             annotation_start_notice: None,
             transcript_original: false,
@@ -1148,6 +1151,7 @@ impl State {
             launch_preview: preview.as_ref().map(|s| s.generation),
             launch_runners_pending: previewing,
             launch_deferred_done: !previewing,
+            launch_writer: Default::default(),
             launch_guard: core::launch_snapshot::GenerationGuard::new(
                 preview.as_ref().map_or(0, |s| s.generation),
             ),
@@ -1226,6 +1230,7 @@ impl State {
                 .unwrap_or_default()
         };
         s.hex.shell.device_name = TextEdit::new(&device_name);
+        s.hex.shell.nav_hidden = prefs.settings_nav_hidden;
         s.hex.recorder_microphone = prefs.recorder_microphone.clone();
         s.hex.recorder_system_audio = prefs.recorder_system_audio;
         s.hex.recorder_discard_no_speech = prefs.recorder_discard_no_speech;
@@ -1293,7 +1298,19 @@ impl State {
     }
 
     fn load_saved(&mut self) {
-        self.refresh_live_only();
+        if let Some(id) = self
+            .current()
+            .filter(|m| meeting::transcribe_again::needs_check(m))
+            .map(|m| m.id.clone())
+        {
+            self.begin_meeting_switch(&id);
+            return;
+        }
+        self.meeting_switch.cancel();
+        if let Some(handle) = &self.scan_tx {
+            handle.invalidate_transcript();
+        }
+        self.refresh_transcript_status();
         if let Some(scope) = self.active_scoped_ask().cloned() {
             let (key, saved) = self.load_scoped_ask_saved(&scope);
             self.saved = saved;
@@ -1766,6 +1783,7 @@ impl State {
         self.live_open = false;
         self.more_menu = None;
         self.meeting_ui.status_open = false;
+        self.meeting_ui.time_open = false;
         self.project_menu = None;
         self.close_project_form();
         self.back = None;
@@ -1977,7 +1995,7 @@ impl State {
         self.cancel_pending_task_open();
         self.companies.close_page();
         self.annotations.open = false;
-        self.leave_project_ask();
+        let restored_scope = self.restore_project_scope();
         self.hub.open = None;
         self.view = tasks::View::Meetings;
         self.check_open = false;
@@ -1989,6 +2007,9 @@ impl State {
         self.keyboard = false;
         if self.selected.as_deref() == Some(id) {
             self.switch_question_draft(from, self.question_owner());
+            if restored_scope {
+                self.begin_meeting_switch(id);
+            }
             response_time::superseded(timing.defer());
             return;
         }
@@ -1998,21 +2019,13 @@ impl State {
         self.sync_meeting_step_selection();
         self.probe_annotation_recording();
         self.ask_settings.saved_all = false;
-        self.refresh_speaker_suggestions();
+        self.meeting_ui.suggestions = Default::default();
         self.meeting_ui.rail = meeting::reading::RailVisit::default();
         self.meeting_ui.status_open = false;
         self.transcript_filter = TextEdit::new("");
         self.transcript_jump = TextEdit::new("");
-        self.meeting_tab = if self
-            .current()
-            .is_some_and(|m| !m.notes.is_empty() && !m.has_summary())
-            && core::meeting_parts::read(&core::state_dir(), id).is_ok_and(|m| {
-                m.is_some_and(|m| m.parts.is_empty() && m.pending_start_ms.is_none())
-            }) {
-            meeting::Tab::Notes
-        } else {
-            meeting::Tab::Summary
-        };
+        self.meeting_ui.time_open = false;
+        self.meeting_tab = meeting::Tab::Summary;
         self.more_menu = None;
         self.highlight = None;
         self.back = None;
@@ -2024,7 +2037,7 @@ impl State {
         self.close_project_form();
         self.thread_hidden = false;
         self.pending_scroll = None;
-        self.load_saved();
+        self.begin_meeting_switch(id);
         self.acknowledge_floating_draft();
         if let Some(n) = self.notes_row_position(id) {
             self.put_cursor(n);
@@ -2202,7 +2215,7 @@ impl State {
                 all: self.ask_settings.live_all,
             }
         } else {
-            CitationOrigin::Page(self.page())
+            self.capture_page_origin()
         };
         let mut returns = std::mem::take(&mut self.citation_returns);
         self.select(id, tx);
@@ -2212,6 +2225,17 @@ impl State {
         self.back = Some(origin.clone());
         returns.push((origin, page));
         self.citation_returns = returns;
+    }
+
+    fn capture_page_origin(&self) -> CitationOrigin {
+        match self.page() {
+            nav::Page::Annotations => CitationOrigin::Annotations {
+                notebook: self.annotations.selected_notebook().map(str::to_owned),
+            },
+            nav::Page::Check => CitationOrigin::Diary(Box::new(self.check_citation_view())),
+            nav::Page::Memory => CitationOrigin::Memory(self.memory_citation_view()),
+            page => CitationOrigin::Page(page),
+        }
     }
 
     /// Returns to the page an Ask answer was asked on after opening its citation, with the
@@ -2260,7 +2284,18 @@ impl State {
         });
     }
 
+    fn returns_to_summary(&self) -> bool {
+        self.meeting_tab == meeting::Tab::Transcript
+            && self
+                .back
+                .as_deref()
+                .is_some_and(|key| key.starts_with("pt-") || key.starts_with("todo-"))
+    }
+
     fn returns_to_answer(&self) -> bool {
+        if self.returns_to_summary() {
+            return false;
+        }
         !self.citation_returns.is_empty()
             || self
                 .back
@@ -2283,12 +2318,28 @@ impl State {
             });
             return;
         }
-        if let Some((key, origin)) = self.citation_returns.pop() {
+        if self.returns_to_answer()
+            && let Some((key, origin)) = self.citation_returns.pop()
+        {
             let returns = std::mem::take(&mut self.citation_returns);
             self.reset_navigation();
             let live_id = self.live.as_ref().map(|live| live.recording_id);
             match origin {
                 CitationOrigin::Page(page) => self.restore_citation_origin(page),
+                CitationOrigin::Annotations { notebook } => {
+                    self.open_annotations();
+                    if self.annotations.restore_notebook(notebook) {
+                        self.load_book_images();
+                    }
+                }
+                CitationOrigin::Diary(view) => {
+                    self.open_check_with(Some(*view));
+                    self.nav_done();
+                }
+                CitationOrigin::Memory(view) => {
+                    self.open_memory_with(Some(view));
+                    self.nav_done();
+                }
                 CitationOrigin::Meeting { id, all } if self.meetings.iter().any(|m| m.id == id) => {
                     self.select(&id, tx);
                     self.set_ask_scope(all);
@@ -2312,13 +2363,13 @@ impl State {
             self.return_to_answer(key);
             return;
         }
+        let summary = self.returns_to_summary();
         let Some(origin) = self.back.take() else {
             return;
         };
-        if self.meeting_tab == meeting::Tab::Transcript
-            && (origin.starts_with("pt-") || origin.starts_with("todo-"))
-        {
+        if summary {
             self.meeting_tab = meeting::Tab::Summary;
+            self.back = self.citation_returns.last().map(|(key, _)| key.clone());
         }
         if !self.meeting_ui.tabs {
             tx.scroll_key_to(meeting::reading::return_key(&origin), self.jump_offset());
@@ -3077,12 +3128,15 @@ impl State {
                     }
                     return;
                 }
-                self.refresh_live_only();
+                if let Some(transcript) = result.transcript {
+                    transcript.apply(self);
+                }
                 let Some(data) = result.data else {
                     return;
                 };
                 let refresh::Data {
                     mut meetings,
+                    mut text_stamps,
                     note_catalog_read,
                     short_recordings,
                     retained,
@@ -3109,7 +3163,11 @@ impl State {
                     }
                 }
                 self.cancel_missing_summary(known, &meetings, &retained);
-                let mut content_changed = !same_catalog(&self.meetings, &meetings);
+                let mut content_changed =
+                    !self
+                        .text_stamps
+                        .same(&self.meetings, &mut text_stamps, &meetings);
+                self.text_stamps = text_stamps;
                 observe_refreshed(RefreshedStage::Catalog);
                 if content_changed {
                     let previous = std::mem::replace(&mut self.meetings, meetings);
@@ -3299,6 +3357,7 @@ impl State {
                     let _speakers = perf::part(perf::Source::Speakers);
                     self.refresh_speaker_suggestions();
                 }
+                self.meeting_switch.remember(saved, result.generation);
                 observe_refreshed(RefreshedStage::Snapshot);
             }
             Event::ChatProgress {
@@ -3623,23 +3682,6 @@ fn observe_refreshed(part: RefreshedStage) {
     }
 }
 
-fn same_catalog(a: &[Meeting], b: &[Meeting]) -> bool {
-    a.len() == b.len()
-        && a.iter().zip(b).all(|(x, y)| {
-            x.id == y.id
-                && x.folder == y.folder
-                && x.device == y.device
-                && x.started == y.started
-                && x.title == y.title
-                && x.minutes == y.minutes
-                && x.summary_raw == y.summary_raw
-                && x.draft_raw == y.draft_raw
-                && x.transcript_raw == y.transcript_raw
-                && x.routed_revision == y.routed_revision
-                && x.notes == y.notes
-        })
-}
-
 fn setup(s: &mut State, waker: Waker) {
     if rune::tooling::headless_run().is_some() {
         return;
@@ -3723,6 +3765,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
     let visibility = *core::meeting_delete::read_visibility();
     let mut changed = !s.asks.is_empty() && s.cancel_stale_asks(visibility);
     changed |= s.chats.cancel_visibility_stale_run(visibility);
+    changed |= s.poll_meeting_switch();
     // Keep timing log writes outside the event drain's budget.
     s.recording_timing.deferred = Some(Vec::new());
     let deadline = Instant::now() + Duration::from_millis(4);
@@ -3734,9 +3777,9 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
         if let Some(snapshot) = s.scan_tx.as_ref().and_then(|h| h.take()) {
             changed |= snapshot.data.is_some();
             let _part = perf::part(perf::Source::Refreshed);
-            let before = s.transcribe.live_only.as_ref().map(|(_, audio)| *audio);
+            let before = s.transcribe.status.as_ref().map(|(_, status)| *status);
             apply(s, Event::Refreshed(snapshot), tx);
-            changed |= before != s.transcribe.live_only.as_ref().map(|(_, audio)| *audio);
+            changed |= before != s.transcribe.status.as_ref().map(|(_, status)| *status);
             recording_timing::observe_ui(s);
         }
         if let Some(relay) = s.scan_tx.as_ref().and_then(|h| h.take_relay()) {
@@ -5291,6 +5334,108 @@ fn perf_meeting(
     }
 }
 
+fn scene_project(s: &mut State, tab: project_workspace::ProjectTab, long: bool) {
+    scene_screens_home(s);
+    s.config.features.projects = true;
+    s.config.features.tasks = true;
+    let name = if long {
+        "Northwind customer onboarding and delivery planning with Contoso and Fabrikam for the autumn launch"
+    } else {
+        "Northwind launch"
+    };
+    let id = core::areas::project_id(name);
+    s.areas.catalog.projects.insert(
+        id.clone(),
+        core::areas::Project {
+            schema_version: 1,
+            id: id.clone(),
+            name: name.into(),
+            area_id: None,
+            status: core::areas::Status::Active,
+            converted_to: None,
+            extra: Default::default(),
+        },
+    );
+    s.tasks.names = vec![name.into()];
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 9, 18).unwrap();
+    s.tasks.today = today;
+    s.meetings.clear();
+    s.nav.meeting_project.clear();
+    s.nav.project_counts.clear();
+    let sessions = [
+        (
+            "Northwind launch review",
+            "Send the pilot checklist",
+            "Start with the Seattle team",
+            "Maya",
+        ),
+        (
+            "Contoso onboarding",
+            "Share the training schedule",
+            "Run two onboarding sessions",
+            "Alex",
+        ),
+        (
+            "Fabrikam delivery planning",
+            "Confirm the warehouse booking",
+            "Ship the samples by rail",
+            "Sam",
+        ),
+    ];
+    let count = if long { 12 } else { sessions.len() };
+    for i in 0..count {
+        let (title, task, decision, owner) = sessions[i % sessions.len()];
+        let mid = format!("launch-{i}");
+        let date = today - chrono::Duration::days(i as i64);
+        let started = date
+            .and_hms_opt(10, 0, 0)
+            .unwrap()
+            .and_local_timezone(chrono::Local)
+            .earliest()
+            .unwrap();
+        let summary = core::Summary {
+            title: title.into(),
+            people: vec![owner.into(), "Casey".into()],
+            topics: vec![core::Topic {
+                title: "Rollout".into(),
+                points: vec![core::Point {
+                    kind: "decided".into(),
+                    text: decision.into(),
+                    who: Some(owner.into()),
+                    at: vec!["04:25".into()],
+                }],
+            }],
+            todo: vec![core::Todo {
+                task: task.into(),
+                owner: Some(owner.into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        s.nav.meeting_project.insert(mid.clone(), name.into());
+        s.meetings
+            .push(perf_meeting(mid, title.into(), started, summary));
+    }
+    s.nav.project_counts.insert(name.into(), count);
+    s.tasks.all = core::build_tasks(
+        &s.meetings,
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+    );
+    for (i, task) in s.tasks.all.iter_mut().enumerate() {
+        task.project = name.into();
+        let due = today + chrono::Duration::days(i as i64 - 1);
+        task.due = Some(due.to_string());
+        task.due_date = Some(due);
+    }
+    s.tasks.items = s.tasks.all.clone();
+    s.tasks.items_changed();
+    s.open_project_detail(Some(id));
+    s.project_workspace.tab = tab;
+}
+
 /// Tooling-only perf fixtures (see `tools/perf`): hot state synthesized in
 /// memory so frame-profile runs measure the real views -- Home with many
 /// recent meetings and tasks, an Ask thread with many finished messages, and
@@ -6071,6 +6216,28 @@ fn core_spec() -> AppSpec<State> {
             ("screen-saved", |s| screen_recording::scene(s, 7)),
             ("screen-failed", |s| screen_recording::scene(s, 3)),
             ("perf-home", scene_perf_home),
+            ("home-quiet", |s| {
+                scene_screens_home(s);
+                s.go_home();
+                s.config.features.tasks = true;
+                let tomorrow = chrono::Local::now().date_naive().succ_opt().unwrap();
+                let start = tomorrow
+                    .and_hms_opt(9, 30, 0)
+                    .unwrap()
+                    .and_local_timezone(chrono::Local)
+                    .unwrap();
+                let title = "Clinic kickoff planning";
+                s.meetings = vec![perf_meeting(
+                    "clinic".into(),
+                    title.into(),
+                    start,
+                    core::Summary {
+                        title: title.into(),
+                        people: vec!["Priya".into(), "Hana".into()],
+                        ..Default::default()
+                    },
+                )];
+            }),
             ("perf-ask", scene_perf_ask),
             ("perf-meeting", scene_perf_meeting),
             // The same meeting while it records, and after a pause.
@@ -6741,6 +6908,7 @@ fn core_spec() -> AppSpec<State> {
                 data.meetings = published;
                 data.pipeline = s.tasks.pipeline.clone();
                 s.apply_event(Event::Refreshed(refresh::Result {
+                    transcript: None,
                     generation: core::mutation_generation(),
                     options: s.refresh_options(),
                     data: Some(Box::new(data)),
@@ -6807,6 +6975,18 @@ fn core_spec() -> AppSpec<State> {
                 scene_filters(s);
                 scene_tasks(s);
                 scene_sidebar(s, true);
+            }),
+            ("project-overview", |s| {
+                scene_project(s, project_workspace::ProjectTab::Overview, false)
+            }),
+            ("project-tasks", |s| {
+                scene_project(s, project_workspace::ProjectTab::Tasks, false)
+            }),
+            ("project-meetings", |s| {
+                scene_project(s, project_workspace::ProjectTab::Meetings, false)
+            }),
+            ("project-long-name", |s| {
+                scene_project(s, project_workspace::ProjectTab::Overview, true)
             }),
             // The sidebar beside each page it serves, with an update waiting, with a project
             // chosen, with every project shown, and folded to its rail.
@@ -8227,6 +8407,7 @@ mod tasks_advanced_scene_tests {
             Box::new(refresh::Data {
                 meetings: vec![],
                 note_catalog_read: None,
+                text_stamps: Default::default(),
                 search_index: None,
                 short_recordings: None,
                 recent_meeting: None,
@@ -8268,6 +8449,7 @@ mod tasks_advanced_scene_tests {
         let mut projects = core::Projects::default();
         projects.projects.push("Alpha".into());
         state.apply_event(Event::Refreshed(refresh::Result {
+            transcript: None,
             generation,
             options: opts,
             data: Some(make_data(Some(old_co), old_seq, Some(projects))),
@@ -8276,6 +8458,7 @@ mod tasks_advanced_scene_tests {
         assert!(state.tasks.projects.projects.iter().any(|p| p == "Alpha"));
 
         state.apply_event(Event::Refreshed(refresh::Result {
+            transcript: None,
             generation,
             options: opts,
             data: Some(make_data(None, old_fail_seq, None)),
@@ -8287,6 +8470,7 @@ mod tasks_advanced_scene_tests {
         let newest_seq = core::orgs::next_read_seq();
         newest.read_seq = newest_seq;
         state.apply_event(Event::Refreshed(refresh::Result {
+            transcript: None,
             generation,
             options: opts,
             data: Some(make_data(Some(newest), newest_seq, None)),

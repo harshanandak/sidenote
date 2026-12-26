@@ -1,3 +1,4 @@
+use super::summary_edits::ScanEdits;
 use chrono::{DateTime, Local, NaiveDate};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -73,6 +74,9 @@ pub fn log_path() -> PathBuf {
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Summary {
+    /// Full JSON including generator metadata, present only when an edit applied.
+    #[serde(skip)]
+    pub edited_raw: Option<Arc<str>>,
     pub schema: u32,
     pub title: String,
     pub kind: String,
@@ -414,7 +418,7 @@ fn digits(text: &str) -> Option<u64> {
     DIGIT_RUN.is_match(text).then_some(0)
 }
 
-fn parse_timed_line(raw: &str) -> Option<Line> {
+fn parse_timed_line_with_ms(raw: &str) -> Option<(Line, Option<u16>)> {
     let rest = raw.trim().strip_prefix('[')?;
     let close = rest.find("] ")?;
     let stamp = &rest[..close];
@@ -436,6 +440,20 @@ fn parse_timed_line(raw: &str) -> Option<Line> {
     {
         return None;
     }
+    let subsec_ms = fraction.and_then(|fraction| {
+        if !fraction.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let mut millis = 0u16;
+        for i in 0..3 {
+            millis = millis * 10
+                + fraction
+                    .as_bytes()
+                    .get(i)
+                    .map_or(0, |b| u16::from(b - b'0'));
+        }
+        Some(millis)
+    });
     let hours = digits(hours)?;
     let minutes = digits(minutes)?;
     let seconds_value = digits(seconds_part)?;
@@ -457,32 +475,45 @@ fn parse_timed_line(raw: &str) -> Option<Line> {
     } else {
         0
     };
-    Some(Line {
-        seconds: Some(timed_seconds),
-        at,
-        who: super::speakers::read_timed_label(who),
-        language: language.into(),
-        text: text.into(),
-    })
+    Some((
+        Line {
+            seconds: Some(timed_seconds),
+            at,
+            who: super::speakers::read_timed_label(who),
+            language: language.into(),
+            text: text.into(),
+        },
+        subsec_ms,
+    ))
 }
 
-pub fn parse_transcript(raw: &str) -> Vec<Line> {
-    let mut lines: Vec<Line> = Vec::new();
+pub(super) fn parse_transcript_with_ms(raw: &str) -> Vec<(Line, Option<u16>)> {
+    let mut lines: Vec<(Line, Option<u16>)> = Vec::new();
     for raw in raw.lines() {
-        if let Some(line) = parse_timed_line(raw) {
+        if let Some(line) = parse_timed_line_with_ms(raw) {
             lines.push(line);
         } else if !raw.trim().is_empty()
             && !raw.starts_with('#')
-            && let Some(last) = lines.last_mut()
+            && let Some((last, _)) = lines.last_mut()
         {
             last.text.push(' ');
             last.text.push_str(raw.trim());
         }
     }
     if lines.is_empty() {
-        return parse_untimed(raw);
+        return parse_untimed(raw)
+            .into_iter()
+            .map(|line| (line, None))
+            .collect();
     }
     lines
+}
+
+pub fn parse_transcript(raw: &str) -> Vec<Line> {
+    parse_transcript_with_ms(raw)
+        .into_iter()
+        .map(|(line, _)| line)
+        .collect()
 }
 
 fn untimed_label(line: &str) -> Option<(String, String, String)> {
@@ -587,13 +618,24 @@ impl std::error::Error for InvalidSummary {}
 
 impl Meeting {
     pub fn load(folder: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        Self::load_inner(folder, false, None, None)
+        Self::load_inner(folder, false, None, None, &ScanEdits::read(&state_dir()).0)
+    }
+    pub fn load_generated(folder: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Self::load_inner(folder, false, None, None, &ScanEdits::default())
     }
     pub fn load_pending(folder: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         if !Self::pending_complete(folder)? {
             return Err("Meeting is not complete".into());
         }
-        Self::load_inner(folder, true, None, None)
+        Self::load_inner(folder, true, None, None, &ScanEdits::read(&state_dir()).0)
+    }
+    pub fn load_pending_generated(
+        folder: &Path,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        if !Self::pending_complete(folder)? {
+            return Err("Meeting is not complete".into());
+        }
+        Self::load_inner(folder, true, None, None, &ScanEdits::default())
     }
     fn pending_complete(folder: &Path) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         let raw = super::file_reads::text(&folder.join("manifest.json"), 1024 * 1024)?;
@@ -603,6 +645,12 @@ impl Meeting {
             Some("complete" | "interrupted")
         ))
     }
+    pub fn selected_summary_raw(&self) -> &str {
+        self.summary
+            .edited_raw
+            .as_deref()
+            .unwrap_or(&self.summary_raw)
+    }
     pub fn has_summary(&self) -> bool {
         !self.summary_raw.is_empty()
     }
@@ -611,6 +659,7 @@ impl Meeting {
         pending: bool,
         joined: Option<(&super::meeting_parts::Meeting, &Path, &Path)>,
         notes_state: Option<&Path>,
+        edits: &ScanEdits,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let id = folder
             .file_name()
@@ -640,8 +689,10 @@ impl Meeting {
         let (summary, summary_raw) = match summary_bytes.as_deref() {
             Some(bytes) => {
                 let raw = std::str::from_utf8(bytes).map_err(|e| InvalidSummary(e.into()))?;
-                let mut summary: Summary =
-                    serde_json::from_str(raw).map_err(|e| InvalidSummary(e.into()))?;
+                let edited = edits.selected(&id, raw);
+                let mut summary: Summary = serde_json::from_str(edited.as_deref().unwrap_or(raw))
+                    .map_err(|e| InvalidSummary(e.into()))?;
+                summary.edited_raw = edited;
                 summary
                     .people
                     .retain(|name| !super::speakers::is_number_label(name));
@@ -746,22 +797,44 @@ impl Meeting {
             labels.render(transcript_raw)
         };
         let lines = parse_transcript(&transcript_raw);
-        let routed: Option<super::meeting_router::Transcript> = if folder
-            .parent()
-            .is_some_and(|p| p == meetings_dir())
-        {
-            let path = state_dir()
-                .join("local/transcripts")
-                .join(&id)
-                .join("transcript.segments.v1.json");
-            fs::metadata(&path)
-                .ok()
-                .filter(|m| m.len() <= 24 * 1024 * 1024)
-                .and_then(|_| super::file_reads::read(&path, super::live::ROLLING_MAX_BYTES).ok())
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        } else {
-            None
-        };
+        let routed: Option<super::meeting_router::Transcript> =
+            if folder.parent().is_some_and(|p| p == meetings_dir()) {
+                let transcripts_root = state_dir().join("local/transcripts");
+                let maybe_present = if super::file_reads::refreshing() {
+                    match super::file_reads::entries(&transcripts_root) {
+                        Ok(entries) => entries.iter().any(|e| {
+                            #[cfg(windows)]
+                            {
+                                e.file_name().to_string_lossy().eq_ignore_ascii_case(&id)
+                            }
+                            #[cfg(not(windows))]
+                            {
+                                e.file_name() == id.as_str()
+                            }
+                        }),
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+                        Err(_) => true,
+                    }
+                } else {
+                    true
+                };
+                if maybe_present {
+                    let path = transcripts_root
+                        .join(&id)
+                        .join("transcript.segments.v1.json");
+                    fs::metadata(&path)
+                        .ok()
+                        .filter(|m| m.len() <= 24 * 1024 * 1024)
+                        .and_then(|_| {
+                            super::file_reads::read(&path, super::live::ROLLING_MAX_BYTES).ok()
+                        })
+                        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
         let routed = routed.map(|mut transcript| {
             transcript.resolve_original_speakers(&names);
             labels.apply_routed(&mut transcript);
@@ -1348,8 +1421,16 @@ fn scan_catalog_with(
         return (vec![], vec![SUPPRESSION_ERROR.into()]);
     };
     let own_source = own_source_device(state);
-    let (mut meetings, mut errors) =
-        scan_sources_filtered(state, local, peers, &suppressed, skipped.as_deref_mut());
+    let (edits, warning) = ScanEdits::read(state);
+    let (mut meetings, mut errors) = scan_sources_filtered(
+        state,
+        local,
+        peers,
+        &suppressed,
+        skipped.as_deref_mut(),
+        &edits,
+    );
+    errors.extend(warning);
     match super::meeting_parts::list_undamaged(state) {
         Ok((parts, damaged)) => {
             if damaged {
@@ -1365,7 +1446,7 @@ fn scan_catalog_with(
                 let folder = super::meeting_parts::inputs(state).join(&session.id);
                 let show_linked_text = session.shows_linked_text();
                 let joined = (!show_linked_text).then_some((&session, state, local));
-                let loaded = scan_pending(&folder, joined, None).inspect_err(|error| {
+                let loaded = scan_pending(&folder, joined, None, &edits).inspect_err(|error| {
                     if let Some(count) = skipped.as_deref_mut()
                         && error.is::<InvalidSummary>()
                     {
@@ -1408,7 +1489,11 @@ pub fn scan_sources(local: &Path, peers: &Path) -> (Vec<Meeting>, Vec<String>) {
     let Ok(suppressed) = super::meeting_delete::suppressed_ids(&state) else {
         return (vec![], vec![SUPPRESSION_ERROR.into()]);
     };
-    scan_sources_filtered(&state, local, peers, &suppressed, None)
+    let (edits, warning) = ScanEdits::read(&state);
+    let (meetings, mut errors) =
+        scan_sources_filtered(&state, local, peers, &suppressed, None, &edits);
+    errors.extend(warning);
+    (meetings, errors)
 }
 
 fn scan_sources_filtered(
@@ -1417,9 +1502,16 @@ fn scan_sources_filtered(
     peers: &Path,
     suppressed: &BTreeSet<String>,
     mut skipped: Option<&mut usize>,
+    edits: &ScanEdits,
 ) -> (Vec<Meeting>, Vec<String>) {
-    let (mut meetings, mut errors) =
-        scan_in_filtered(state, local, true, suppressed, skipped.as_deref_mut());
+    let (mut meetings, mut errors) = scan_in_filtered(
+        state,
+        local,
+        true,
+        suppressed,
+        skipped.as_deref_mut(),
+        edits,
+    );
     let own_source = own_source_device(state);
     for meeting in &mut meetings {
         meeting.source_device_id = own_source.clone();
@@ -1470,8 +1562,14 @@ fn scan_sources_filtered(
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned();
-                let (peer_meetings, peer_errors) =
-                    scan_in_filtered(state, &folder, false, suppressed, skipped.as_deref_mut());
+                let (peer_meetings, peer_errors) = scan_in_filtered(
+                    state,
+                    &folder,
+                    false,
+                    suppressed,
+                    skipped.as_deref_mut(),
+                    edits,
+                );
                 errors.extend(
                     peer_errors
                         .into_iter()
@@ -1503,7 +1601,10 @@ pub(super) fn scan_in_mode(root: &Path, pending: bool) -> (Vec<Meeting>, Vec<Str
         return (vec![], vec![SUPPRESSION_ERROR.into()]);
     };
     let own_source = own_source_device(&state);
-    let (mut meetings, errors) = scan_in_filtered(&state, root, pending, &suppressed, None);
+    let (edits, warning) = ScanEdits::read(&state);
+    let (mut meetings, mut errors) =
+        scan_in_filtered(&state, root, pending, &suppressed, None, &edits);
+    errors.extend(warning);
     for meeting in &mut meetings {
         meeting.source_device_id = own_source.clone();
     }
@@ -1515,6 +1616,7 @@ fn load_scan_folder(
     folder: &Path,
     pending: bool,
     track_skipped: bool,
+    edits: &ScanEdits,
 ) -> (Option<Meeting>, Option<String>, usize) {
     let id = folder.file_name().unwrap_or_default().to_string_lossy();
     if super::recording_guard::hidden(state, folder, &id) {
@@ -1528,9 +1630,9 @@ fn load_scan_folder(
         }
     };
     let loaded = if saved {
-        Meeting::load_inner(folder, false, None, pending.then_some(state)).map(Some)
+        Meeting::load_inner(folder, false, None, pending.then_some(state), edits).map(Some)
     } else if pending {
-        scan_pending(folder, None, Some(state))
+        scan_pending(folder, None, Some(state), edits)
     } else {
         return (None, None, 0);
     };
@@ -1553,6 +1655,7 @@ fn scan_in_filtered(
     pending: bool,
     suppressed: &BTreeSet<String>,
     mut skipped: Option<&mut usize>,
+    edits: &ScanEdits,
 ) -> (Vec<Meeting>, Vec<String>) {
     let mut meetings = Vec::new();
     let mut errors = Vec::new();
@@ -1594,7 +1697,7 @@ fn scan_in_filtered(
                         let mut part_skipped = 0usize;
                         for folder in chunk {
                             let (meeting, error, skip) =
-                                load_scan_folder(state, folder, pending, track_skipped);
+                                load_scan_folder(state, folder, pending, track_skipped, edits);
                             if let Some(meeting) = meeting {
                                 part_meetings.push(meeting);
                             }
@@ -1622,7 +1725,8 @@ fn scan_in_filtered(
         }
     } else {
         for folder in &folders {
-            let (meeting, error, skip) = load_scan_folder(state, folder, pending, track_skipped);
+            let (meeting, error, skip) =
+                load_scan_folder(state, folder, pending, track_skipped, edits);
             if let Some(meeting) = meeting {
                 meetings.push(meeting);
             }
@@ -1645,7 +1749,8 @@ pub(super) fn load_scanned(
     pending: bool,
     device: Option<&str>,
 ) -> Option<Meeting> {
-    let (meeting, _, _) = load_scan_folder(state, folder, pending, false);
+    let (meeting, _, _) =
+        load_scan_folder(state, folder, pending, false, &ScanEdits::read(state).0);
     let mut meeting = meeting?;
     let own = own_source_device(state);
     if let Some(device) = device {
@@ -1662,9 +1767,10 @@ fn scan_pending(
     folder: &Path,
     joined: Option<(&super::meeting_parts::Meeting, &Path, &Path)>,
     notes_state: Option<&Path>,
+    edits: &ScanEdits,
 ) -> Result<Option<Meeting>, Box<dyn std::error::Error + Send + Sync>> {
     match Meeting::pending_complete(folder) {
-        Ok(true) => Meeting::load_inner(folder, true, joined, notes_state).map(Some),
+        Ok(true) => Meeting::load_inner(folder, true, joined, notes_state, edits).map(Some),
         Ok(false) => Ok(None),
         Err(error)
             if error
@@ -2915,12 +3021,24 @@ mod recycle_tests {
             .unwrap();
         }
         let suppressed = std::collections::BTreeSet::new();
-        let (seq, seq_err) =
-            super::scan_in_filtered(&state, &meetings_dir, true, &suppressed, None);
+        let (seq, seq_err) = super::scan_in_filtered(
+            &state,
+            &meetings_dir,
+            true,
+            &suppressed,
+            None,
+            &Default::default(),
+        );
         assert!(seq_err.is_empty(), "{seq_err:?}");
         let scope = super::super::file_reads::Scope::begin();
-        let (par, par_err) =
-            super::scan_in_filtered(&state, &meetings_dir, true, &suppressed, None);
+        let (par, par_err) = super::scan_in_filtered(
+            &state,
+            &meetings_dir,
+            true,
+            &suppressed,
+            None,
+            &Default::default(),
+        );
         assert!(par_err.is_empty(), "{par_err:?}");
         let pipe = super::super::load_pipeline(&par);
         assert_eq!(seq.len(), 12);

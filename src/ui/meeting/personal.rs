@@ -148,6 +148,7 @@ pub(in crate::ui) fn finish(s: &mut State, msg: ResultMsg) {
                 .map(|m| m.notes.is_empty());
             for meeting in &mut s.meetings {
                 if meeting.folder == folder {
+                    s.text_stamps.invalidate(&meeting.id);
                     meeting.notes.clear();
                     meeting.notes.push_str(notes);
                 }

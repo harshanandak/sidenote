@@ -1581,7 +1581,7 @@ fn pending_generate_refuses_summary_writes_until_its_reply() {
     let saved = meeting_parts::read(&root, id).unwrap().unwrap();
     assert_eq!(saved.phase, meeting_parts::Phase::Paused);
     assert_eq!(
-        state.hex.notes_error.as_ref().map(|(_, msg)| *msg),
+        state.hex.notes_error.get(id).copied(),
         Some("Notes could not start. Check the notes engine and try Generate notes again.")
     );
     assert_eq!(notes::status(id), None);
@@ -1652,7 +1652,7 @@ fn pending_generate_allows_other_meetings_and_task_only_requests() {
         state.apply_event(reply);
         assert_eq!(notes::status(id), Some(notes::JobState::Queued));
         assert!(state.pending_notes_submissions.contains_key(alpha));
-        assert!(state.hex.notes_error.is_none());
+        assert!(state.hex.notes_error.is_empty());
     }
 }
 
@@ -1669,7 +1669,7 @@ fn refused_summary_preserves_another_meetings_error() {
     capture_summary(&mut state, beta)();
     state.apply_event(receive_summary_failure(&state, beta));
     let failure = "Notes could not start. Check the notes engine and try Generate notes again.";
-    let expected = Some((beta.into(), failure));
+    let expected = std::collections::HashMap::from([(beta.into(), failure)]);
     assert_eq!(state.hex.notes_error, expected);
 
     state.select(alpha, &mut Tx::default());
@@ -2266,6 +2266,7 @@ fn finished_refresh_view(view: &str) {
     let apply = |state: &mut State| {
         let options = state.refresh_options();
         state.apply_event(Event::Refreshed(refresh::Result {
+            transcript: None,
             generation: core::mutation_generation(),
             options,
             data: Some(Box::new(refresh::Data::read(options))),

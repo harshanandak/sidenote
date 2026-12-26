@@ -252,6 +252,7 @@ fn refreshed_handler_defers_relay_reads_and_applies_worker_snapshot() {
     let relay_reads = crate::ui::relay::relay_refresh_calls();
     state.apply_event(Event::Refreshed(Result {
         generation,
+        transcript: None,
         options,
         data: Some(Box::new(data)),
     }));
@@ -516,5 +517,166 @@ fn startup_first_refresh_snapshot_applies_on_first_scan() {
         "Startup snapshot title",
         "the first startup snapshot was rejected instead of applied"
     );
+    super::super::isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn unchanged_refresh_keeps_catalog_without_raw_comparisons() {
+    if super::super::isolated_process::run(
+        "SIDENOTE_REFRESH_STAMPS_TEST",
+        std::thread::current().name().unwrap(),
+        |_| {},
+    ) {
+        return;
+    }
+    crate::test_paths::isolate();
+    let folder = core::meetings_dir().join("1800000000000-1");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("english-summary.json"),
+        r#"{"title":"Workshop"}"#,
+    )
+    .unwrap();
+    fs::write(
+        folder.join("english-transcript.md"),
+        "Workshop notes".repeat(1024),
+    )
+    .unwrap();
+    let mut state = State::new();
+    let options = state.refresh_options();
+    let scan = || Result {
+        transcript: None,
+        generation: core::mutation_generation(),
+        options,
+        data: Some(Box::new(Data::read(options))),
+    };
+    state.apply_event(Event::Refreshed(scan()));
+    let transcript = state.meetings[0].transcript_raw.as_ptr();
+    assert!(!state.meetings[0].transcript_raw.is_empty());
+    RAW_COMPARISONS.with(|count| count.set(0));
+    state.apply_event(Event::Refreshed(scan()));
+    assert_eq!(RAW_COMPARISONS.with(std::cell::Cell::get), 0);
+    assert_eq!(state.meetings[0].transcript_raw.as_ptr(), transcript);
+    state.meetings[0].lines = core::parse_transcript("Local edit").into();
+    state.meetings[0].transcript_raw = "Local edit".into();
+    state.apply_event(Event::Refreshed(scan()));
+    assert_eq!(RAW_COMPARISONS.with(std::cell::Cell::get), 1);
+    assert_ne!(state.meetings[0].transcript_raw, "Local edit");
+    fs::write(
+        folder.join("english-transcript.md"),
+        "Revised workshop notes",
+    )
+    .unwrap();
+    state.apply_event(Event::Refreshed(scan()));
+    assert!(
+        state.meetings[0]
+            .transcript_raw
+            .contains("Revised workshop notes")
+    );
+    super::super::isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn transcript_refresh_rejects_old_recordings_and_closes_during_read() {
+    if super::super::isolated_process::run(
+        "SIDENOTE_TRANSCRIPT_REFRESH_TEST",
+        std::thread::current().name().unwrap(),
+        |_| {},
+    ) {
+        return;
+    }
+    crate::test_paths::isolate();
+    let id = "1700000000000-1";
+    let folder = core::meetings_dir().join(id);
+    fs::create_dir_all(&folder).unwrap();
+    let manifest = folder.join("manifest.json");
+    fs::write(&manifest, b"{").unwrap();
+    let mut state = State::new();
+    state.meetings = vec![super::super::perf_meeting(
+        id.into(),
+        "Orchid".into(),
+        chrono::Local::now(),
+        Default::default(),
+    )];
+    state.selected = Some(id.into());
+    let options = state.refresh_options();
+    let (start, started) = mpsc::channel();
+    let (enter, entered) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let (send, wake) = mpsc::channel();
+    let timeout = Duration::from_secs(2);
+    let handle = start_worker_with_reader(
+        Arc::new(move || {
+            let _ = send.send(());
+        }),
+        options,
+        || true,
+        watch::Roots::current(),
+        WatcherSource::Native,
+        move || started.recv_timeout(timeout).unwrap(),
+        move |meeting| {
+            let status = core::retranscribe::recording_status(meeting);
+            if enter.send(()).is_ok() {
+                released.recv_timeout(timeout).unwrap();
+            }
+            status
+        },
+    );
+    state.scan_tx = Some(handle.clone());
+    handle.watch([Some(id), None]);
+    start.send(()).unwrap();
+    entered.recv_timeout(timeout).unwrap();
+    fs::write(
+        &manifest,
+        br#"{"sidenote_live_only":true,"status":"interrupted"}"#,
+    )
+    .unwrap();
+    release.send(()).unwrap();
+    let slot = handle.slot.clone();
+    let delivered = || {
+        let deadline = Instant::now() + timeout;
+        loop {
+            wake.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            if let Some(result) = slot.lock().unwrap().take() {
+                return result;
+            }
+        }
+    };
+    let mut failed = delivered();
+    failed.data = None;
+    state.apply_event(Event::Refreshed(failed));
+    assert_eq!(
+        state.transcribe.status,
+        Some((id.into(), Default::default()))
+    );
+    handle.invalidate();
+    handle.request(options);
+    entered.recv_timeout(timeout).unwrap();
+    handle.watch([Some(id), Some("1700000000000-2")]);
+    handle.watch([Some(id), None]);
+    release.send(()).unwrap();
+    let mut stale = delivered();
+    assert_eq!(
+        stale.transcript.as_ref().unwrap().status.live_only,
+        Some(false)
+    );
+    assert_eq!(
+        stale.transcript.as_ref().unwrap().status.interruption,
+        Some(core::notes::queue::MISSING_AUDIO)
+    );
+    stale.data = None;
+    state.apply_event(Event::Refreshed(stale));
+    assert_eq!(
+        state.transcribe.status,
+        Some((id.into(), Default::default()))
+    );
+    handle.invalidate();
+    handle.request(options);
+    entered.recv_timeout(timeout).unwrap();
+    drop(handle);
+    drop(state);
+    release.send(()).unwrap();
+    assert_eq!(delivered().transcript.unwrap().meeting, id);
     super::super::isolated_process::acknowledge_pass();
 }

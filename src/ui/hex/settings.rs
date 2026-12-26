@@ -158,19 +158,20 @@ impl Page {
         Self::Meetings,
         Self::People,
         Self::Prompts,
-        Self::Experimental,
         Self::Tasks,
         Self::Helpers,
         Self::ConnectedApps,
         Self::Hex,
-        Self::Appearance,
         Self::Sync,
+        Self::Appearance,
         Self::Privacy,
         Self::Updates,
         Self::Diagnostics,
+        Self::Experimental,
     ];
     fn subtitle(self) -> Option<&'static str> {
         match self {
+            Self::Helpers => Some("The agents Sidenote uses to answer and write your notes"),
             Self::Appearance => Some("Changes show straight away. Ctrl+Z takes back the last one."),
             Self::Hex => Some("How Sidenote records and transcribes meetings on this PC"),
             Self::People => Some("How Sidenote tells our team from everyone else"),
@@ -179,13 +180,13 @@ impl Page {
     }
     fn group(self) -> &'static str {
         match self {
-            Self::General | Self::Meetings | Self::Prompts | Self::Experimental | Self::People => {
-                "You and meetings"
-            }
+            Self::General | Self::Meetings | Self::Prompts | Self::People => "You and meetings",
             Self::Tasks => "Your work",
             Self::Helpers | Self::ConnectedApps => "Ask and agents",
             Self::Hex | Self::Appearance | Self::Sync => "This PC",
-            Self::Privacy | Self::Updates | Self::Diagnostics => "Data and maintenance",
+            Self::Privacy | Self::Updates | Self::Diagnostics | Self::Experimental => {
+                "Data and maintenance"
+            }
         }
     }
     fn name(self) -> &'static str {
@@ -396,7 +397,7 @@ fn remember_tab(s: &mut State, page: Page, tab: usize) {
     s.hex.shell.last_tabs.insert(page.name().into(), tab);
     if rune::tooling::headless_run().is_none() {
         let mut prefs = UiPrefs::load(&s.store.root);
-        prefs.settings_tabs = s.hex.shell.last_tabs.clone();
+        prefs.settings_tabs.insert(page.name().into(), tab);
         let _ = prefs.save(&s.store.root);
     }
 }
@@ -595,7 +596,13 @@ pub(crate) fn short_select_width(s: &State, wide: f32) -> f32 {
 }
 
 /// A menu as wide as its chosen value, for settings with short answers.
-fn fit_select(s: &State, select: Select, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
+pub(in crate::ui) fn fit_select(
+    s: &State,
+    select: Select,
+    k: &Kit,
+    p: Palette,
+    layer: &mut Vec<El>,
+) -> El {
     let kit = crate::ui::theme::short_menu_kit(row_field_kit(k, p));
     select
         .appearance(SelectAppearance::Inline)
@@ -990,6 +997,54 @@ fn app_index() -> Vec<Destination> {
             false,
         ),
         entry(
+            "engine-model-en",
+            "English model",
+            "meeting engine transcription speech model english",
+            Page::Hex,
+            0,
+            false,
+        ),
+        entry(
+            "engine-model-hi",
+            "Hindi model",
+            "meeting engine transcription speech model hindi",
+            Page::Hex,
+            0,
+            false,
+        ),
+        entry(
+            "engine-model-te",
+            "Telugu model",
+            "meeting engine transcription speech model telugu",
+            Page::Hex,
+            0,
+            false,
+        ),
+        entry(
+            "engine-worker-threads",
+            "Parallel transcription jobs",
+            "meeting engine transcription worker threads parallel",
+            Page::Hex,
+            0,
+            false,
+        ),
+        entry(
+            "engine-transcription-deadline",
+            "Time limit for a full transcript",
+            "meeting engine transcription deadline timeout seconds",
+            Page::Hex,
+            0,
+            false,
+        ),
+        entry(
+            "engine-request-deadline",
+            "Time limit for one transcription request",
+            "meeting engine transcription request deadline timeout seconds",
+            Page::Hex,
+            0,
+            false,
+        ),
+        entry(
             "engine-translation-model",
             "Translation model",
             "meeting engine translate english model",
@@ -1065,54 +1120,6 @@ fn app_index() -> Vec<Destination> {
             "engine-import",
             "Import from scripts",
             "meeting engine import migrate script settings",
-            Page::Hex,
-            0,
-            false,
-        ),
-        entry(
-            "engine-model-en",
-            "English model",
-            "meeting engine transcription speech model english",
-            Page::Hex,
-            0,
-            false,
-        ),
-        entry(
-            "engine-model-hi",
-            "Hindi model",
-            "meeting engine transcription speech model hindi",
-            Page::Hex,
-            0,
-            false,
-        ),
-        entry(
-            "engine-model-te",
-            "Telugu model",
-            "meeting engine transcription speech model telugu",
-            Page::Hex,
-            0,
-            false,
-        ),
-        entry(
-            "engine-worker-threads",
-            "Parallel transcription jobs",
-            "meeting engine transcription worker threads parallel",
-            Page::Hex,
-            0,
-            false,
-        ),
-        entry(
-            "engine-transcription-deadline",
-            "Time limit for a full transcript",
-            "meeting engine transcription deadline timeout seconds",
-            Page::Hex,
-            0,
-            false,
-        ),
-        entry(
-            "engine-request-deadline",
-            "Time limit for one transcription request",
-            "meeting engine transcription request deadline timeout seconds",
             Page::Hex,
             0,
             false,
@@ -1643,6 +1650,7 @@ fn index_for_channel(s: &State, channel: Channel) -> Vec<Destination> {
             dest.words.push_str(&alias.words);
         }
     }
+    entries.sort_by_key(|dest| Page::ALL.iter().position(|page| *page == dest.page));
     entries
 }
 struct LegacyAlias {
@@ -1724,6 +1732,9 @@ fn jump(s: &mut State, dest: Destination) {
     if (dest.page, dest.tab) == (Page::Appearance, 1) {
         colours::close_picker(s);
     }
+    if engine::advanced_target(&dest.key) {
+        s.hex.shell.engine.unused_open = true;
+    }
     if dest.key == "spoken-languages" {
         s.hex.open_groups.insert("languages");
     }
@@ -1767,6 +1778,9 @@ pub fn nav_open(s: &State) -> bool {
 pub fn toggle_nav(s: &mut State) {
     if s.app_w.get() >= DRAWER_AT {
         s.hex.shell.nav_hidden = !s.hex.shell.nav_hidden;
+        if rune::tooling::headless_run().is_none() {
+            let _ = UiPrefs::save_settings_nav_hidden(&s.store.root, s.hex.shell.nav_hidden);
+        }
     } else if drawer_open(s) {
         close_drawer(s);
     } else {
@@ -1884,13 +1898,18 @@ fn settings_list(s: &State, k: &Kit, p: Palette, width: f32, docked: bool) -> El
             let group = page.group();
             if previous_group != Some(group) {
                 let slug = group.to_ascii_lowercase().replace(' ', "-");
+                let heading = roles::Role {
+                    lh: 20.0,
+                    ..roles::SMALL
+                };
                 list = list.child(
                     row()
-                        .h(28.0)
+                        .h(heading.lh)
                         .px(ROW_PAD)
                         .items_center()
                         .mt(12.0)
-                        .child(roles::META.line(group, p.faint))
+                        .mb(2.0)
+                        .child(heading.line(group, p.soft))
                         .key(format!("settings-heading-{slug}")),
                 );
                 previous_group = Some(group);
@@ -1900,18 +1919,11 @@ fn settings_list(s: &State, k: &Kit, p: Palette, width: f32, docked: bool) -> El
                 .label(page.name())
                 .help(page.name())
                 .on_press(move |s: &mut State| {
-                    let tab = s
-                        .hex
-                        .shell
-                        .last_tabs
-                        .get(page.name())
-                        .or_else(|| {
-                            (page == Page::Helpers)
-                                .then(|| s.hex.shell.last_tabs.get("AI helpers"))
-                                .flatten()
-                        })
-                        .copied()
-                        .unwrap_or(0);
+                    let tab = if page == Page::Helpers {
+                        0
+                    } else {
+                        s.hex.shell.last_tabs.get(page.name()).copied().unwrap_or(0)
+                    };
                     navigate(s, page, tab);
                 });
             list = list.child(button);
@@ -3704,7 +3716,7 @@ fn body(
             .child(colours::tab(s, k, p, system_dark, layer)),
         (Page::Appearance, 2) => col()
             .w_full()
-            .child(look_shape::tab(s, k, p, system_dark)),
+            .child(look_shape::tab(s, k, p, layer)),
         (Page::Appearance, _) => col()
             .w_full()
             .child(appearance::mode_picker(s, k, p, system_dark))
@@ -4022,11 +4034,7 @@ pub fn pane(
                     }))
                     .child(
                         rune::text(page.name())
-                            .font(if narrow {
-                                crate::ui::theme::display(24.0)
-                            } else {
-                                crate::ui::theme::display(crate::ui::theme::PAGE_TITLE).lh(32.0)
-                            })
+                            .font(crate::ui::theme::display(crate::ui::theme::PAGE_TITLE).lh(32.0))
                             .color(p.ink)
                             .wrap()
                             .key("settings-title")
@@ -4711,6 +4719,10 @@ pub(in crate::ui) mod tests {
         let long_kids = direct_children(long);
         assert!(long_kids.len() >= 2);
         let long_label = long_kids[1];
+        assert_eq!(
+            long_label.text_style.as_ref().expect("settings label").size,
+            12.5
+        );
         assert_eq!(long_label.rect[0] - long.rect[0], 36.0);
         assert!(long_label.rect[3] <= roles::NAV.lh + 0.5);
         assert!(
@@ -4889,8 +4901,9 @@ pub(in crate::ui) mod tests {
         rt.frame(0.2);
         click(&mut rt, "find-setting-people-roster");
         assert_eq!(rt.state.people.tab, 1);
-        assert!(rt.find("people-companies").is_some());
-        click(&mut rt, "people-companies");
+        assert!(rt.find("people-grouping").is_some());
+        crate::ui::people::tap_menu_item(&mut rt, "people-companies");
+        assert!(rt.state.companies.open);
         rt.update(|s, tx| {
             assert!(crate::ui::on_key(
                 s,
@@ -4902,6 +4915,8 @@ pub(in crate::ui) mod tests {
             ));
         });
         rt.frame(0.2);
+        assert!(!rt.state.companies.open);
+        click(&mut rt, "people-grouping");
         assert!(rt.find("people-companies").is_some());
         assert!(!rt.state.on_hex());
     }
@@ -5339,6 +5354,29 @@ pub(in crate::ui) mod tests {
     }
 
     #[test]
+    fn settings_pages_follow_benchmark_before_app_only_pages() {
+        assert_eq!(
+            Page::ALL,
+            [
+                Page::General,
+                Page::Meetings,
+                Page::People,
+                Page::Prompts,
+                Page::Tasks,
+                Page::Helpers,
+                Page::ConnectedApps,
+                Page::Hex,
+                Page::Sync,
+                Page::Appearance,
+                Page::Privacy,
+                Page::Updates,
+                Page::Diagnostics,
+                Page::Experimental,
+            ]
+        );
+    }
+
+    #[test]
     fn groups_headings_follow_spec_order() {
         crate::test_paths::isolate();
         let mut state = State::new();
@@ -5373,13 +5411,7 @@ pub(in crate::ui) mod tests {
         let groups: [(&str, &[Page]); 5] = [
             (
                 "settings-heading-you-and-meetings",
-                &[
-                    Page::General,
-                    Page::Meetings,
-                    Page::People,
-                    Page::Prompts,
-                    Page::Experimental,
-                ],
+                &[Page::General, Page::Meetings, Page::People, Page::Prompts],
             ),
             ("settings-heading-your-work", &[Page::Tasks]),
             (
@@ -5388,11 +5420,16 @@ pub(in crate::ui) mod tests {
             ),
             (
                 "settings-heading-this-pc",
-                &[Page::Hex, Page::Appearance, Page::Sync],
+                &[Page::Hex, Page::Sync, Page::Appearance],
             ),
             (
                 "settings-heading-data-and-maintenance",
-                &[Page::Privacy, Page::Updates, Page::Diagnostics],
+                &[
+                    Page::Privacy,
+                    Page::Updates,
+                    Page::Diagnostics,
+                    Page::Experimental,
+                ],
             ),
         ];
         let mut expected: Vec<String> = Vec::new();
@@ -5559,6 +5596,58 @@ pub(in crate::ui) mod tests {
     }
 
     #[test]
+    fn group_heading_spacing_and_sidebar_colour() {
+        fn list<const DARK: bool>(s: &State, _: &mut rune::Cx<State>) -> El {
+            let p = crate::ui::theme::sidebar_palette(DARK, crate::ui::theme::palette(DARK));
+            settings_list(
+                s,
+                &crate::ui::theme::kit(&p),
+                p,
+                nav::open_width(s),
+                s.app_w.get() >= DRAWER_AT,
+            )
+            .h_full()
+        }
+
+        for width in [1320.0, 360.0] {
+            for dark in [false, true] {
+                let state = work_tasks_state(None);
+                state.app_w.set(width);
+                let mut rt = rune::Runtime::new(
+                    state,
+                    if dark { list::<true> } else { list::<false> },
+                    (width, 900.0),
+                    rune::Env::default(),
+                );
+                rt.frame(0.0);
+                let elements: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).collect();
+                let heading = element_rect(&elements, "settings-heading-your-work");
+                let page = element_rect(&elements, "settings-page-Tasks");
+                let next = element_rect(&elements, "settings-heading-ask-and-agents");
+                assert_eq!(heading[3], 20.0);
+                assert_eq!(page[1] - heading[1], 22.0);
+                assert_eq!(page[3], 32.0);
+                assert_eq!(next[1] - page[1] - page[3], 12.0);
+                let label = elements
+                    .iter()
+                    .find(|e| e.text.as_deref() == Some("Your work"))
+                    .unwrap();
+                assert_eq!(label.rect[0] - heading[0], 10.0);
+                let p = crate::ui::theme::sidebar_palette(dark, crate::ui::theme::palette(dark));
+                assert_eq!(label.text_color, Some(p.soft));
+
+                rt.update(|s, _| s.hex.filter = TextEdit::new("sound"));
+                rt.frame(0.0);
+                assert!(rt.elements().iter().filter(|e| !e.exiting).all(|e| {
+                    !e.key
+                        .as_deref()
+                        .is_some_and(|key| key.starts_with("settings-heading-"))
+                }));
+            }
+        }
+    }
+
+    #[test]
     fn groups_search_hides_headings() {
         crate::test_paths::isolate();
         let mut state = State::new();
@@ -5688,6 +5777,18 @@ pub(in crate::ui) mod tests {
         state.hex_open = true;
         state.hex.section = Section::Identity;
         state
+    }
+
+    #[test]
+    fn settings_nav_collapse_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        for hidden in [true, false] {
+            let mut state = appearance_state(dir.path());
+            state.app_w.set(DRAWER_AT);
+            assert_eq!(state.hex.shell.nav_hidden, !hidden);
+            toggle_nav(&mut state);
+            assert_eq!(appearance_state(dir.path()).hex.shell.nav_hidden, hidden);
+        }
     }
 
     fn appearance_runtime(root: &std::path::Path, size: (f32, f32)) -> rune::Runtime<State> {
@@ -6042,7 +6143,7 @@ pub(in crate::ui) mod tests {
                                 && item.text.as_deref() == Some(label)
                         })
                         .unwrap();
-                    let expected = text.measure(label, roles::CONTROL.style(), 1.0).0;
+                    let expected = text.measure(label, roles::SMALL.medium().style(), 1.0).0;
                     assert!(
                         item.visible[2] + 0.5 >= expected,
                         "{label} clips at {size:?}, dark={dark}"
@@ -6091,7 +6192,7 @@ pub(in crate::ui) mod tests {
                                     && item.text.as_deref() == Some(label)
                             })
                             .unwrap();
-                        let expected = text.measure(label, roles::CONTROL.style(), 1.0).0;
+                        let expected = text.measure(label, roles::SMALL.medium().style(), 1.0).0;
                         assert!(
                             item.rect[2] + 0.5 >= expected,
                             "{group_key} {label} clips at {size:?}, dark={dark}: {} < {expected}",
@@ -6245,6 +6346,14 @@ pub(in crate::ui) mod tests {
     }
 
     #[test]
+    fn models_and_agents_frame_subtitle() {
+        assert_eq!(
+            Page::Helpers.subtitle(),
+            Some("The agents Sidenote uses to answer and write your notes")
+        );
+    }
+
+    #[test]
     fn theme_file_row_lays_out_at_390_and_1280_in_light_and_dark() {
         for (width, height) in [(390.0, 900.0), (1280.0, 900.0)] {
             for dark in [false, true] {
@@ -6264,6 +6373,10 @@ pub(in crate::ui) mod tests {
                         .unwrap_or_else(|| panic!("missing {key} at {width} dark={dark}"))
                 };
                 let row = find("theme-file-row");
+                let own = find("theme-customise-row");
+                assert!(own.rect[1] < row.rect[1]);
+                assert_eq!(own.rect[0], row.rect[0]);
+                assert_eq!(own.rect[2], row.rect[2]);
                 assert!(
                     row.rect[0] + row.rect[2] <= width + 1.0,
                     "theme-file-row overflow at {width} dark={dark}: {:?}",
@@ -8126,6 +8239,87 @@ pub(in crate::ui) mod tests {
                 .unwrap_or_else(|| panic!("missing destination {key}"));
             assert_eq!((dest.page, dest.tab), (page, tab), "{key}");
             assert!(matches(dest, query), "{key} did not match {query}");
+        }
+    }
+
+    #[test]
+    fn helpers_sidebar_starts_on_agents_but_recording_restores_its_tab() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.open_hex();
+        navigate(&mut state, Page::Hex, 1);
+        let mut rt = settings_runtime(state, (1320.0, 900.0));
+        let key = "settings-page-Models and agents";
+        for keyboard in [false, true] {
+            rt.update(|s, _| navigate(s, Page::Helpers, 1));
+            settle_appearance(&mut rt);
+            assert_eq!(active(&rt.state), (Page::Helpers, 1));
+            tap_key(&mut rt, "settings-page-Recording");
+            assert_eq!(active(&rt.state), (Page::Hex, 1));
+            if keyboard {
+                rt.update(|_, tx| tx.focus(key, true));
+                rt.frame(0.0);
+                rt.key(rune::Key::Enter.into());
+            } else {
+                tap_key(&mut rt, key);
+            }
+            settle_appearance(&mut rt);
+            assert_eq!(active(&rt.state), (Page::Helpers, 0));
+        }
+    }
+
+    #[test]
+    fn helpers_links_back_and_search_keep_explicit_tabs() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.open_hex();
+        navigate(&mut state, Page::Helpers, 0);
+        let mut rt = settings_runtime(state, (1320.0, 900.0));
+        rt.update(|_, tx| follow_link(tx, Page::Helpers, 1));
+        settle_appearance(&mut rt);
+        assert_eq!(active(&rt.state), (Page::Helpers, 1));
+        rt.update(|_, tx| follow_link(tx, Page::General, 0));
+        settle_appearance(&mut rt);
+        assert_eq!(active(&rt.state), (Page::General, 0));
+        for tab in [1, 0] {
+            tap_key(&mut rt, "settings-back");
+            settle_appearance(&mut rt);
+            assert_eq!(active(&rt.state), (Page::Helpers, tab));
+        }
+        for (key, tab) in [("speech-models", 1), ("ask-agent-row", 0)] {
+            let dest = index(&rt.state).into_iter().find(|d| d.key == key).unwrap();
+            rt.update(|s, _| jump(s, dest));
+            assert_eq!(active(&rt.state), (Page::Helpers, tab));
+            assert_eq!(rt.state.hex.shell.highlighted.as_ref().unwrap().0, key);
+        }
+    }
+
+    #[test]
+    fn settings_entry_geometry_in_both_themes() {
+        crate::test_paths::isolate();
+        assert_eq!(crate::ui::theme::PAGE_TITLE, 26.0);
+        for width in [360.0, 1320.0] {
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                let mut state = State::new();
+                state.open_hex();
+                state.theme_mode = mode;
+                state.hex.settings = serde_json::from_str(include_str!(
+                    "../../../tools/ui-fixtures/settings-recording.json"
+                ))
+                .unwrap();
+                navigate(&mut state, Page::Hex, 1);
+                let rt = settings_runtime(state, (width, 900.0));
+                let elements = rt.elements();
+                let [x, _, w, h] = element_rect(&elements, "settings-title");
+                assert_eq!(h, 32.0);
+                assert_eq!(w, (width - 32.0).min(700.0));
+                assert!(x >= 0.0 && x + w <= width);
+                for key in ["recorder-microphone-row", "recorder-system-audio-row"] {
+                    let [left, _, row_w, row_h] = element_rect(&elements, key);
+                    assert!(row_h >= 44.0, "{key}");
+                    assert!(left >= x && left + row_w <= x + w, "{key}");
+                }
+            }
         }
     }
 

@@ -5454,8 +5454,18 @@ mod tests {
                 let event = next_task_event(s, hang_guard);
                 let saved = saved_generation(&event);
                 s.apply_event(event);
-                if saved.is_some_and(|generation| generation != core::mutation_generation()) {
-                    s.tasks.overrides = s.tasks.store.load_overrides().unwrap();
+                if let Some((generation, meeting)) = saved
+                    && generation != core::mutation_generation()
+                {
+                    if let Some(id) = meeting {
+                        let saved = s.store.load(&id).unwrap();
+                        s.tasks.checked.insert(id.clone(), saved.checked.clone());
+                        if s.ask_key() == id {
+                            s.saved = saved;
+                        }
+                    } else {
+                        s.tasks.overrides = s.tasks.store.load_overrides().unwrap();
+                    }
                     s.rebuild_tasks();
                 }
             }
@@ -5465,18 +5475,22 @@ mod tests {
 
     /// A save in a parallel test outdates this one's view. The app then rescans; tests have no
     /// scanner, so `drain_task_updates` reloads instead.
-    fn saved_generation(event: &super::super::Event) -> Option<u64> {
+    fn saved_generation(event: &super::super::Event) -> Option<(u64, Option<String>)> {
         use super::super::{Event, edit_worker::Completion};
         let Event::Edited(completion) = event else {
             return None;
         };
-        match completion {
+        let generation = match completion {
+            Completion::Tick { id, result } => {
+                return Some((result.as_ref().ok()?.generation, Some(id.clone())));
+            }
             Completion::V2 { result, .. }
             | Completion::ManualTick(result)
             | Completion::Task { result, .. } => result.as_ref().ok().map(|view| view.generation),
             Completion::Move { moved, .. } => moved.overrides.as_ref().map(|view| view.generation),
             _ => None,
-        }
+        }?;
+        Some((generation, None))
     }
 
     fn next_task_event(s: &State, hang_guard: Instant) -> super::super::Event {
@@ -6210,7 +6224,7 @@ mod tests {
     }
 
     #[test]
-    fn tasks_board_shows_shared_empty_column_copy_in_both_layouts() {
+    fn tasks_board_shows_compact_drop_targets_and_narrow_move_help() {
         let mut rt = tasks_page();
         rt.update(|s, _| {
             seed_manual_tasks(&mut s.tasks, &[("open", false)]);
@@ -6218,17 +6232,38 @@ mod tests {
             s.tasks.board_tab = core::BoardColumn::Waiting;
         });
         for (width, hint) in [
-            (1320.0, "Drag a card here, or use Move on a card."),
+            (1320.0, "Drop a card here"),
             (360.0, "Use Move on a card to bring it here."),
         ] {
             rt.set_viewport((width, 900.0), 1.0);
             rt.settle_all();
             rt.frame(0.0);
             let elements = rt.elements();
-            for copy in ["Nothing here", hint] {
+            if width == 1320.0 {
                 assert!(
-                    elements.iter().any(|el| el.text.as_deref() == Some(copy)),
-                    "{copy} missing at {width}px",
+                    task_element(&rt, "tasks-board-column-1").rect[2]
+                        < task_element(&rt, "tasks-board-column-0").rect[2]
+                );
+                assert_eq!(
+                    task_element(&rt, "tasks-board-heading-1").label.as_deref(),
+                    Some("Waiting on, 0 tasks")
+                );
+                assert!(
+                    !elements
+                        .iter()
+                        .any(|el| el.text.as_deref() == Some("Nothing here"))
+                );
+            } else {
+                assert!(
+                    elements
+                        .iter()
+                        .any(|el| el.text.as_deref() == Some("Nothing here"))
+                );
+            }
+            {
+                assert!(
+                    elements.iter().any(|el| el.text.as_deref() == Some(hint)),
+                    "{hint} missing at {width}px",
                 );
             }
         }

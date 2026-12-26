@@ -563,28 +563,40 @@ impl Meeting {
         Ok(out)
     }
     pub fn live_lines(&self, hex: &Path, manifests: &[Value]) -> Vec<super::super::live::LiveLine> {
+        self.live_transcript(hex, manifests).0
+    }
+
+    pub fn live_transcript(
+        &self,
+        hex: &Path,
+        manifests: &[Value],
+    ) -> (Vec<super::super::live::LiveLine>, io::Result<String>) {
+        let mut saved = Ok(String::new());
         let mut out = Vec::new();
         let mut offset = 0u64;
         for (i, part) in self.parts.iter().enumerate() {
             if i > 0 {
                 out.push(super::super::live::LiveLine {
                     seconds: offset / 1000,
+                    subsec_ms: None,
                     you: false,
                     speaker: None,
                     text: "Recording resumed".into(),
                 });
             }
-            if let Ok(text) = part_text(
+            let text = part_text(
                 &hex.join(&part.id),
                 self.phase == Phase::Recording && i + 1 == self.parts.len(),
                 manifests.get(i).unwrap_or(&Value::Null),
                 self.parts.len() == 1,
-            ) {
+            );
+            if let Ok(text) = text.as_ref() {
                 out.extend(
-                    super::super::parse_transcript(&text)
+                    super::super::meetings::parse_transcript_with_ms(text)
                         .into_iter()
-                        .map(|line| super::super::live::LiveLine {
+                        .map(|(line, subsec_ms)| super::super::live::LiveLine {
                             seconds: line.seconds.unwrap_or(0).saturating_add(offset / 1000),
+                            subsec_ms,
                             you: line.who.eq_ignore_ascii_case("You"),
                             speaker: (!matches!(line.who.as_str(), "You" | "Them"))
                                 .then_some(line.who),
@@ -592,9 +604,16 @@ impl Meeting {
                         }),
                 );
             }
+            saved = saved.and_then(|mut raw| {
+                raw.push_str(&super::super::notes::shift_transcript(&text?, offset)?);
+                if raw.len() as u64 > super::super::live::ROLLING_MAX_BYTES {
+                    return Err(store_io::invalid("Meeting transcript is too large"));
+                }
+                Ok(raw)
+            });
             offset = offset.saturating_add(part.duration_ms);
         }
-        out
+        (out, saved)
     }
 }
 fn part_text(folder: &Path, active: bool, manifest: &Value, only: bool) -> io::Result<String> {
@@ -644,4 +663,41 @@ fn paused_part_keeps_transcribing_names_only_for_rolling_rows() {
     assert_eq!(speaker(), "Alice");
     std::fs::write(folder.path().join("transcript.ndjson"), row).unwrap();
     assert_eq!(speaker(), "Them");
+}
+
+#[test]
+fn live_transcript_keeps_subsec_ms_from_ndjson_only() {
+    let hex = tempfile::tempdir().unwrap();
+    let part_id = "1800000000000-1";
+    let folder = hex.path().join(part_id);
+    std::fs::create_dir_all(&folder).unwrap();
+    let meeting = Meeting {
+        id: part_id.into(),
+        phase: Phase::Paused,
+        parts: vec![Part {
+            id: part_id.into(),
+            started_ms: 1_800_000_000_000,
+            duration_ms: 5_000,
+        }],
+        ..Default::default()
+    };
+    std::fs::write(
+        folder.join("transcript.rolling.ndjson"),
+        "{\"source\":\"microphone\",\"start_ms\":3100,\"text\":\"First\"}\n\
+         {\"source\":\"microphone\",\"start_ms\":3800,\"text\":\"Second\"}\n",
+    )
+    .unwrap();
+    let times = |m: &Meeting| -> Vec<(u64, Option<u16>)> {
+        m.live_lines(hex.path(), &[])
+            .into_iter()
+            .map(|line| (line.seconds, line.subsec_ms))
+            .collect()
+    };
+    assert_eq!(times(&meeting), [(3, Some(100)), (3, Some(800))]);
+    std::fs::write(
+        folder.join("english-transcript.md"),
+        "[00:00:03] You (en): First\n[00:00:03] You (en): Second\n",
+    )
+    .unwrap();
+    assert_eq!(times(&meeting), [(3, None), (3, None)]);
 }

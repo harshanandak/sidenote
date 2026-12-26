@@ -14,9 +14,9 @@ use super::{
         state::{empty_state, error_state, loading_state},
     },
 };
-use crate::ui::kit::line_input::LineInput;
+use crate::ui::kit::line_input::{LineInput, line_break};
 use rune::{El, TextEdit, Tx, col, row};
-use rune_kit::{Kit, TextInput};
+use rune_kit::{Kit, TextArea, TextInput};
 use sidenote::core::{
     self,
     companies::{Companies, Company, LinkIntent},
@@ -128,6 +128,10 @@ impl CompanyUi {
 
     fn form_edited(&self) -> bool {
         self.editing && self.form_text() != self.opened_with
+    }
+
+    fn archived_draft_open(&self) -> bool {
+        self.selected.is_none() && self.edit_org.is_some() && self.form_edited()
     }
 
     fn show_form(&mut self, form: FormText) {
@@ -310,7 +314,7 @@ fn new_company_id() -> String {
 }
 
 /// Live organizations: not merged away, not archived, newest name order.
-fn live_orgs(orgs: &OrgsSnapshot) -> Vec<(&str, &Organization)> {
+pub(super) fn live_orgs(orgs: &OrgsSnapshot) -> Vec<(&str, &Organization)> {
     let mut out: Vec<_> = orgs
         .orgs
         .iter()
@@ -320,8 +324,6 @@ fn live_orgs(orgs: &OrgsSnapshot) -> Vec<(&str, &Organization)> {
     out.sort_by_key(|(_, o)| o.name.to_lowercase());
     out
 }
-/// Forms such as PT and OOO are listed because they come first: "PT Contoso" and "IBM India" look
-/// alike, so only this list tells a legal form from a company's own abbreviation.
 fn is_company_suffix(part: &str) -> bool {
     let trimmed = part.trim();
     if trimmed.is_empty()
@@ -414,152 +416,64 @@ fn is_company_suffix(part: &str) -> bool {
     )
 }
 
-fn is_dotted_abbrev_token(token: &str) -> Option<usize> {
-    let body = token.strip_suffix('.')?;
-    if body.is_empty() {
-        return None;
-    }
-    let mut dots = 0;
-    for seg in body.split('.') {
-        let len = seg.chars().count();
-        if !(1..=4).contains(&len) || !seg.chars().all(char::is_alphabetic) {
-            return None;
-        }
-        dots += 1;
-    }
-    Some(dots)
-}
-
-fn is_suffix_joiner(token: &str) -> bool {
-    ["de", "y", "e", "z", "&"]
-        .iter()
-        .any(|word| token.eq_ignore_ascii_case(word))
-}
-
-fn is_dotted_suffix(part: &str) -> bool {
-    let mut tokens = part.split_whitespace();
-    let Some(first) = tokens.next() else {
-        return false;
-    };
-    let mut total_dots = 0usize;
-    let mut last_was_joiner = false;
-    for (idx, token) in std::iter::once(first).chain(tokens).enumerate() {
-        if let Some(dots) = is_dotted_abbrev_token(token) {
-            total_dots += dots;
-            last_was_joiner = false;
-        } else if is_suffix_joiner(token) && (idx > 0 || token == "&") && !last_was_joiner {
-            last_was_joiner = true;
-        } else {
-            return false;
-        }
-    }
-    total_dots >= 2 && !last_was_joiner
-}
-
-fn dotted_letters(part: &str) -> String {
-    part.chars()
-        .filter(|ch| ch.is_alphabetic())
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
-fn word_initials(words: &[&str]) -> String {
-    words
-        .iter()
-        .filter_map(|word| word.chars().find(|ch| ch.is_alphabetic()))
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
-/// The words of `name`, with and without a leading "The", and with hyphens kept or split.
-fn name_readings(name: &str) -> impl Iterator<Item = Vec<&str>> {
-    let bare = match name.trim().split_once(char::is_whitespace) {
-        Some((first, rest)) if first.eq_ignore_ascii_case("the") => rest,
-        _ => name,
-    };
-    [name, bare].into_iter().flat_map(|text| {
-        [
-            text.split_whitespace().collect::<Vec<_>>(),
-            text.split(|ch: char| ch.is_whitespace() || ch == '-')
-                .filter(|word| !word.is_empty())
-                .collect(),
-        ]
-    })
-}
-
-/// How many of `words` come before the legal ending.
-fn legal_ending_start(words: &[&str]) -> usize {
-    (1..words.len())
-        .find(|&i| is_company_suffix(&words[i..].join(" ")))
-        .unwrap_or(words.len())
-}
-
-fn has_initials(name: &str, letters: &str) -> bool {
-    !is_company_suffix(name)
-        && !is_dotted_suffix(name)
-        && name_readings(name).any(|words| {
-            word_initials(&words) == letters
-                || word_initials(&words[..legal_ending_start(&words)]) == letters
-        })
-}
-
-/// The last of several words never counts: it can be a legal ending that is not listed.
-fn has_abbreviated_word(name: &str, letters: &str) -> bool {
-    name_readings(name).any(|words| {
-        let end = legal_ending_start(&words);
-        let counted = end.min(words.len().saturating_sub(1).max(1));
-        words[..counted].iter().any(|word| {
-            dotted_letters(word) == letters && (end == 1 || !word.chars().any(char::is_lowercase))
-        })
-    })
-}
-
-fn matches_initials(part: &str, company_name: &str, parts: &[&str], index: usize) -> bool {
-    let letters = dotted_letters(part);
-    if letters.chars().count() < 2 {
+/// Older forms left stray "Inc." entries even when the name omitted the ending.
+/// Other legal forms must occur in the owner's name. A matching word alone would
+/// also exempt genuine aliases such as "I.B.M." on "IBM India".
+fn bare_legal_form(name: &str, alias: &str) -> bool {
+    if !is_company_suffix(alias) {
         return false;
     }
-    let own_name = company_name.split(',').next().unwrap_or_default();
-    has_abbreviated_word(own_name, &letters)
-        || std::iter::once(company_name)
-            .chain(company_name.split(','))
-            .any(|name| has_initials(name, &letters))
-        || parts.iter().enumerate().any(|(i, other)| {
-            i != index
-                && !is_dotted_suffix(other)
-                && (has_abbreviated_word(other, &letters) || has_initials(other, &letters))
-        })
+    let words = |text: &str| {
+        text.replace('.', "")
+            .to_lowercase()
+            .split(|c: char| c.is_whitespace() || ",;:()[]-".contains(c))
+            .filter(|word| !word.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let form = words(alias);
+    form == ["inc"] || !form.is_empty() && words(name).windows(form.len()).any(|run| run == form)
 }
 
-fn is_alias_suffix(part: &str, company_name: &str, parts: &[&str], index: usize) -> bool {
-    is_company_suffix(part)
-        || (is_dotted_suffix(part) && !matches_initials(part, company_name, parts, index))
-}
-
-/// `stored` aliases that only look like a legal ending stay separate; a listed ending still joins.
-fn parse_aliases(text: &str, company_name: &str, stored: &[String]) -> Vec<String> {
-    let parts: Vec<&str> = text
-        .split(',')
+fn parse_aliases(text: &str) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    text.split(line_break)
         .map(str::trim)
-        .filter(|a| !a.is_empty())
-        .collect();
-    let mut aliases: Vec<String> = Vec::new();
-    let mut prev_bare_suffix = false;
-    for (index, &part) in parts.iter().enumerate() {
-        let kept = !is_company_suffix(part) && stored.iter().any(|alias| alias == part);
-        let suffix = !kept && is_alias_suffix(part, company_name, &parts, index);
-        if suffix
-            && !prev_bare_suffix
-            && let Some(prev) = aliases.last_mut()
-        {
-            prev.push_str(", ");
-            prev.push_str(part);
-            continue;
-        }
-        prev_bare_suffix = suffix;
-        aliases.push(part.to_string());
+        .filter(|line| !line.is_empty() && seen.insert(*line))
+        .map(str::to_owned)
+        .collect()
+}
+
+impl CompanyUi {
+    /// The alias line holding the caret, when it is new and has a comma to split at.
+    fn splittable_alias_line(&self) -> Option<std::ops::Range<usize>> {
+        let text = &self.aliases.text;
+        let (first, last) = self.aliases.range();
+        let backward = self.aliases.focus < self.aliases.anchor;
+        let at = if backward { first } else { last };
+        let start = at - text[..at].rsplit(line_break).next().map_or(0, str::len);
+        let end = text[at..].find(line_break).map_or(text.len(), |i| at + i);
+        let line = text[start..end].trim();
+        let stored = self
+            .saved_aliases
+            .as_ref()
+            .is_some_and(|(_, stored)| stored.iter().any(|alias| alias.trim() == line));
+        (line.contains(',') && !stored).then_some(start..end)
     }
-    aliases
+
+    fn split_alias_line(&mut self) {
+        let Some(line) = self.splittable_alias_line() else {
+            return;
+        };
+        let pieces = self.aliases.text[line.clone()]
+            .split(',')
+            .map(str::trim)
+            .filter(|piece| !piece.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.aliases.set_selection(line.start, line.end);
+        self.aliases.paste(&pieces);
+    }
 }
 
 fn org_name_collision(
@@ -577,19 +491,22 @@ fn org_name_collision(
         }
     }
     let current = current.map(|id| orgs.resolve_org_id(id).0);
-    for (id, other) in &orgs.orgs {
-        let id = id.as_str();
-        if orgs.resolve_org_id(id).0.as_str() != id || current.as_deref() == Some(id) {
+    for (id, own) in &orgs.orgs {
+        let canon = orgs.resolve_org_id(id).0;
+        if current.as_deref() == Some(canon.as_str()) {
             continue;
         }
-        if let Some(clash) = proposed.get(&core::people::key(&other.data.name)) {
-            return Some((clash.clone(), other.data.name.clone()));
-        }
-        for alias in orgs.effective_aliases(id) {
-            if !is_company_suffix(&alias)
-                && let Some(clash) = proposed.get(&core::people::key(&alias))
-            {
-                return Some((clash.clone(), other.data.name.clone()));
+        let Some(owner) = orgs.orgs.get(&canon) else {
+            continue;
+        };
+        let aliases = own
+            .data
+            .aliases
+            .iter()
+            .filter(|alias| !bare_legal_form(&own.data.name, alias));
+        for name in std::iter::once(&own.data.name).chain(aliases) {
+            if let Some(clash) = proposed.get(&core::people::key(name)) {
+                return Some((clash.clone(), owner.data.name.clone()));
             }
         }
     }
@@ -815,13 +732,22 @@ impl State {
             Err(_) => self.companies.org_read_error = true,
         }
     }
+    pub(super) fn company_read_status(&self) -> Option<&'static str> {
+        if self.companies.read_error || self.companies.org_read_error {
+            Some("Could not read companies.")
+        } else if self.companies.reading || self.orgs_unread() || self.companies.migrating {
+            Some("Reading companies...")
+        } else {
+            None
+        }
+    }
     pub(super) fn load_missing_orgs(&mut self) {
         if !self.companies.read_error && self.orgs.orgs.is_empty() {
             self.reload_orgs();
         }
     }
     pub fn open_company(&mut self, id: Option<String>) {
-        if !self.config.features.people {
+        if !self.config.features.people || self.companies.archived_draft_open() {
             return;
         }
         self.go_home();
@@ -872,6 +798,7 @@ impl State {
             }
         }
         if let Some(id) = &self.companies.selected
+            && self.orgs.problems.is_empty()
             && !self.orgs.orgs.contains_key(&self.orgs.resolve_org_id(id).0)
         {
             self.show_company(None);
@@ -963,16 +890,28 @@ impl State {
         self.nav_done();
     }
     pub(super) fn resolve_selected_org(&mut self) {
-        let resolved = self
-            .companies
-            .selected
-            .as_deref()
-            .map(|id| self.orgs.resolve_org_id(id).0);
-        if let Some(id) = resolved
-            && self.orgs.orgs.contains_key(&id)
-        {
-            self.companies.selected = Some(id);
+        let Some(selected) = self.companies.selected.as_deref() else {
+            return;
+        };
+        let id = self.orgs.resolve_org_id(selected).0;
+        let Some(org) = self.orgs.orgs.get(&id) else {
+            return;
+        };
+        if !org.data.archived && id == selected {
+            return;
         }
+        let from = self.question_owner();
+        self.companies.selected = (!org.data.archived).then_some(id);
+        if self.companies.selected.is_none() {
+            self.companies.merging = false;
+            self.companies.merge_into = None;
+            if self.companies.form_edited() {
+                self.companies.notice = Some("This company was archived while you were editing. Copy your changes before closing the editor.".into());
+            } else {
+                self.companies.editing = false;
+            }
+        }
+        self.switch_question_draft(from, self.question_owner());
     }
     pub fn edit_company(&mut self) {
         self.resolve_selected_org();
@@ -983,7 +922,7 @@ impl State {
             .map(|r| r.data.clone())
             .unwrap_or_default();
         let c = &mut self.companies;
-        let aliases_text = org.aliases.join(", ");
+        let aliases_text = org.aliases.join("\n");
         c.edit_org = id;
         c.saved_aliases = Some((aliases_text.clone(), org.aliases));
         c.opened_with = FormText {
@@ -1000,7 +939,7 @@ impl State {
     fn resume_company_form(&mut self) -> bool {
         self.resolve_selected_org();
         let c = &mut self.companies;
-        (c.edit_org == c.selected && c.form_edited()) || c.restore_form()
+        c.form_edited() || c.restore_form()
     }
     /// The unsaved form to ask about before closing: the one on screen, else one kept for a
     /// company that can still be opened. Leaves out a form that is being saved.
@@ -1082,13 +1021,7 @@ impl State {
         let (name, notes, kind) = (c.name.text.clone(), c.notes.text.clone(), c.kind.clone());
         let aliases = match &c.saved_aliases {
             Some((initial, saved)) if c.aliases.text == *initial => saved.clone(),
-            saved => {
-                let stored = saved
-                    .as_ref()
-                    .map(|(_, a)| a.as_slice())
-                    .unwrap_or_default();
-                parse_aliases(&c.aliases.text, &name, stored)
-            }
+            _ => parse_aliases(&c.aliases.text),
         };
         let instructions = c.instructions.text.clone();
         let selected = c.selected.clone();
@@ -1355,20 +1288,37 @@ fn editor(s: &State, k: &Kit, p: Palette) -> El {
                 s.companies.notes.focused,
                 p,
             ))
-            .child(roles::META.wrap("Other names, separated by commas", p.faint))
             .child(native_field(
-                TextInput::new(&s.companies.aliases)
+                TextArea::new(&s.companies.aliases)
                     .plain()
                     .label("Company aliases")
                     .placeholder("Other names")
-                    .on_list_edit(|s: &mut State| &mut s.companies.aliases)
+                    .auto_grow(2, 4)
+                    .return_inserts_newline(true)
+                    .on_edit(|s: &mut State| &mut s.companies.aliases)
+                    .on_submit(|s: &mut State, _| {
+                        if !s.org_save_blocked() && !s.updates.applying {
+                            s.save_org();
+                        }
+                    })
                     .disabled(s.edit_busy)
-                    .height(Size::ROW)
                     .build(k)
                     .key("company-aliases"),
                 s.companies.aliases.focused,
                 p,
             ))
+            .child(roles::META.wrap("One alias per line.", p.faint))
+            .children(s.companies.splittable_alias_line().is_some().then(|| {
+                row().child(
+                    kit_button("Split at commas", ButtonVariant::Ghost, p)
+                        .key("company-split-aliases")
+                        .button_disabled(s.edit_busy || s.updates.applying)
+                        .on_press(|s: &mut State, tx: &mut Tx| {
+                            s.companies.split_alias_line();
+                            tx.focus("company-aliases", true);
+                        }),
+                )
+            }))
             .child(
                 row()
                     .pt(Space::X4)
@@ -1893,7 +1843,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             None,
             vec![
                 button("Add company", "company-add", p)
-                    .button_disabled(s.org_save_blocked())
+                    .button_disabled(s.org_save_blocked() || s.companies.archived_draft_open())
                     .on_press(State::press_add_company),
             ],
             p,
@@ -1970,7 +1920,10 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                         cards::row_shell()
                             .child(cards::icon_tile(&icons::BUILDING_2, p))
                             .child(cards::copy(
-                                roles::NAME.wrap(&org.name, p.ink).max_lines(2),
+                                roles::NAME
+                                    .wrap(&org.name, p.ink)
+                                    .max_lines(2)
+                                    .help_when_truncated(&org.name),
                                 &sub,
                                 p,
                             )),
@@ -2001,7 +1954,10 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     ));
     let data = org_query(s, cid, &s.meetings, &s.tasks.all);
     doc = doc.child(screen_header(
-        rune::text(&c.name).key("company-title").max_lines(2),
+        rune::text(&c.name)
+            .key("company-title")
+            .max_lines(2)
+            .help_when_truncated(&c.name),
         Some(roles::META.wrap(
             format!(
                     "{} people \u{b7} {} meetings \u{b7} Last seen {} \u{b7} {} open",
@@ -2342,18 +2298,23 @@ mod tests {
     use std::{fs, time::Duration};
 
     fn directory(root: &Path) -> Runtime<State> {
+        directory_at(root, 360.0)
+    }
+
+    fn directory_at(root: &Path, width: f32) -> Runtime<State> {
         crate::test_paths::isolate();
         let mut state = State::new();
         state.config.features.people = true;
         state.sidebar_open.set(false);
         state.store.root = root.into();
         state.companies = CompanyUi::default();
+        state.app_w.set(width);
         state.open_company(None);
         state.scan_tx = Some(refresh::observing_handle().0);
         let mut rt = Runtime::with_text(
             state,
             crate::ui::view,
-            (360.0, 900.0),
+            (width, 900.0),
             Env::default(),
             TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
@@ -2372,6 +2333,13 @@ mod tests {
         rt.frame(0.25);
         rt.settle_all();
         rt.frame(0.0);
+    }
+
+    fn tap_save(rt: &mut Runtime<State>) {
+        rt.update(|_, tx| tx.scroll_into_view("company-save"));
+        rt.settle_all();
+        rt.frame(0.0);
+        tap(rt, "company-save");
     }
 
     fn shows(rt: &Runtime<State>, text: &str) -> bool {
@@ -2547,6 +2515,7 @@ mod tests {
             let mut data = refresh::Data::read(options);
             data.companies = companies;
             s.apply_event(Event::Refreshed(refresh::Result {
+                transcript: None,
                 generation: if stale {
                     generation.wrapping_sub(1)
                 } else {
@@ -2681,6 +2650,7 @@ mod tests {
             let options = s.refresh_options();
             let data = refresh::Data::read(options);
             s.apply_event(Event::Refreshed(refresh::Result {
+                transcript: None,
                 generation: mutation_generation().wrapping_sub(1),
                 options,
                 data: Some(Box::new(data)),
@@ -3075,6 +3045,147 @@ mod tests {
     }
 
     #[test]
+    fn legal_forms_of_several_words_are_not_owned_aliases() {
+        for (name, alias, expected) in [
+            ("Contoso Pvt. Ltd.", "Pvt. Ltd.", true),
+            ("Contoso, Pvt Ltd", "Pvt. Ltd.", true),
+            ("Contoso Ltd.", "Pvt. Ltd.", false),
+            ("Contoso", "Inc.", true),
+            ("Contoso", "Ltd.", false),
+            ("IBM India", "I.B.M.", false),
+            ("Contoso (PT)", "P.T.", true),
+            ("Contoso (Pvt. Ltd.)", "Pvt. Ltd.", true),
+            ("Contoso PTX", "P.T.", false),
+        ] {
+            assert_eq!(bare_legal_form(name, alias), expected, "{name}: {alias}");
+        }
+    }
+
+    #[test]
+    fn reload_drops_archived_selection_but_keeps_an_unsaved_editor() {
+        for editing in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let store = core::TaskStore::new(root.path().to_path_buf());
+            store.update_org("elm", |o| o.name = "Elm".into()).unwrap();
+            store
+                .update_org("contoso", |o| o.name = "Contoso".into())
+                .unwrap();
+            let mut rt = directory(root.path());
+            rt.update(|s, _| {
+                s.show_company(Some("elm".into()));
+                assert_eq!(s.companies.selected.as_deref(), Some("elm"));
+                if editing {
+                    s.edit_company();
+                    s.companies.notes = TextEdit::new("Unsent notes");
+                }
+            });
+            store.update_org("elm", |o| o.archived = true).unwrap();
+            rt.update(|s, _| s.reload_orgs());
+            rt.frame(0.0);
+            assert!(rt.state.companies.selected.is_none());
+            assert!(rt.find("company-title").is_none());
+            assert_eq!(rt.state.companies.editing, editing);
+            if editing {
+                assert_eq!(rt.state.companies.notes.text, "Unsent notes");
+                assert!(
+                    rt.state
+                        .companies
+                        .notice
+                        .as_deref()
+                        .unwrap()
+                        .contains("archived")
+                );
+                tap(&mut rt, "company-add");
+                assert!(rt.state.companies.editing);
+                assert_eq!(rt.state.companies.notes.text, "Unsent notes");
+                rt.update(|s, _| s.open_company(Some("contoso".into())));
+                assert!(rt.state.companies.editing);
+                assert_eq!(rt.state.companies.edit_org.as_deref(), Some("elm"));
+                assert_eq!(rt.state.companies.notes.text, "Unsent notes");
+                rt.update(|s, _| s.save_org());
+                assert_eq!(rt.state.companies.notice.as_deref(), Some(COMPANY_CHANGED));
+                assert_eq!(rt.state.companies.notes.text, "Unsent notes");
+            }
+        }
+    }
+
+    #[test]
+    fn a_merged_company_keeps_its_stray_legal_form_free() {
+        let mut gone = org("PT Contoso", &[]);
+        gone.aliases = vec!["P.T.".into(), "Contoso Asia".into()];
+        let mut orgs = OrgsSnapshot::default();
+        orgs.orgs.insert("keep".into(), reg(org("Contoso", &[])));
+        orgs.orgs.insert("gone".into(), reg(gone));
+        orgs.merges.insert(
+            "gone".into(),
+            reg(OrgMerge {
+                into_org_id: "keep".into(),
+                op_id: "op".into(),
+                active: true,
+                updated_at: String::new(),
+            }),
+        );
+        let mut new = org("PT Fabrikam", &[]);
+        new.aliases = vec!["P.T.".into()];
+        assert_eq!(org_name_collision(&orgs, None, &new), None);
+        for taken in ["Contoso Asia", "PT Contoso"] {
+            new.aliases = vec![taken.into()];
+            assert_eq!(
+                org_name_collision(&orgs, None, &new),
+                Some((taken.to_string(), "Contoso".to_string()))
+            );
+        }
+    }
+
+    #[test]
+    fn a_backward_selection_splits_the_line_holding_the_caret() {
+        let mut form = CompanyUi {
+            aliases: TextEdit::new("Oak, Ash\nElm, Pine"),
+            ..Default::default()
+        };
+        form.aliases.set_selection(14, 2);
+        form.split_alias_line();
+        assert_eq!(form.aliases.text, "Oak\nAsh\nElm, Pine");
+    }
+
+    #[test]
+    fn alias_line_split_handles_every_line_break() {
+        for separator in ["\n", "\u{85}", "\u{2028}", "\u{2029}"] {
+            let mut form = CompanyUi {
+                aliases: TextEdit::new(format!("Elm{separator}Oak, Ash")),
+                ..Default::default()
+            };
+            let end = form.aliases.text.len();
+            form.aliases.set_selection(end, end);
+            let line = form.splittable_alias_line().unwrap();
+            assert_eq!(&form.aliases.text[line], "Oak, Ash", "{separator:?}");
+            form.split_alias_line();
+            assert_eq!(parse_aliases(&form.aliases.text), ["Elm", "Oak", "Ash"]);
+        }
+    }
+
+    #[test]
+    fn retry_after_failed_catalog_read_preserves_open_drafts() {
+        let root = tempfile::tempdir().unwrap();
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        store.update_org("elm", |o| o.name = "Elm".into()).unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            s.show_company(Some("elm".into()));
+            s.edit_company();
+            s.companies.notes = TextEdit::new("Unsent notes");
+            s.question = TextEdit::new("Unsent question");
+        });
+        refresh_catalog(&mut rt, None);
+        tap(&mut rt, "company-read-retry");
+        deliver_company_read(&mut rt, root.path());
+        assert!(!rt.state.companies.read_error);
+        assert!(rt.state.companies.editing);
+        assert_eq!(rt.state.companies.notes.text, "Unsent notes");
+        assert_eq!(rt.state.question.text, "Unsent question");
+    }
+
+    #[test]
     fn retry_company_read_reconciles_selected_company_after_on_disk_merge() {
         let root = tempfile::tempdir().unwrap();
         let store = core::TaskStore::new(root.path().to_path_buf());
@@ -3091,7 +3202,10 @@ mod tests {
         rt.update(|s, _| {
             s.orgs = store.orgs_snapshot().unwrap();
             s.companies.open = true;
-            s.companies.selected = Some("gone".into());
+            s.show_company(Some("keep".into()));
+            s.question = TextEdit::new("Keep question");
+            s.show_company(Some("gone".into()));
+            s.question = TextEdit::new("Gone question");
         });
         store.merge_orgs("gone", "keep").unwrap();
         rt.update(|s, _| s.retry_company_read());
@@ -3104,6 +3218,7 @@ mod tests {
             });
             assert_eq!(s.companies.selected.as_deref(), Some("keep"));
             assert_eq!(s.ask_key(), core::company_ask_key("keep"));
+            assert_eq!(s.question.text, "Keep question");
             s.companies.merging = true;
         });
         rt.frame(0.0);
@@ -4712,6 +4827,184 @@ mod tests {
     }
 
     #[test]
+    fn alias_lines_round_trip_and_append_without_reinterpreting_saved_names() {
+        for (name, first, second, extra) in [
+            ("Cloud Vision", "CloudVision", "CV", "CloudVis"),
+            ("Pacific Trading", "PacTrade", "PT", "Pacific T"),
+            ("Pacific Trading", "Pacific", "P.T.", "Pacific T"),
+            ("IBM", "Big Blue", "I.B.M.", "IBM Labs"),
+            (
+                "PT Contoso",
+                "Contoso Jakarta, P.T.",
+                "Contoso",
+                "Contoso Bali",
+            ),
+            (
+                "Fabrikam Global",
+                "Fabrikam Spain",
+                "F.I.T.",
+                "Fabrikam UK, S.L.",
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut rt = directory(root.path());
+            let text = format!("{first}\n{second}");
+            tap(&mut rt, "company-add");
+            rt.update(|s, _| {
+                s.companies.name = TextEdit::new(name);
+                s.companies.aliases = TextEdit::new(&text);
+                s.save_org();
+            });
+            drain(&mut rt);
+            let id = rt.state.companies.new_company_id.clone().unwrap();
+            for append in [false, true] {
+                rt.update(|s, _| {
+                    s.companies.selected = Some(id.clone());
+                    s.edit_company();
+                    assert_eq!(s.companies.aliases.text, text);
+                    if append {
+                        s.companies.aliases = TextEdit::new(format!("{text}\n{extra}"));
+                    }
+                    s.save_org();
+                });
+                drain(&mut rt);
+                assert_eq!(rt.state.companies.notice, None);
+                let mut expected = vec![first, second];
+                if append {
+                    expected.push(extra);
+                }
+                let disk = core::TaskStore::new(root.path().to_path_buf())
+                    .orgs_snapshot()
+                    .unwrap();
+                assert_eq!(disk.orgs[&id].data.aliases, expected);
+            }
+        }
+        assert_eq!(
+            parse_aliases("  CloudVision, CV \r\n\n CV\nCV \ncv"),
+            ["CloudVision, CV", "CV", "cv"]
+        );
+    }
+
+    #[test]
+    fn split_only_the_new_alias_line_at_the_caret_and_undo_in_one_step() {
+        for width in [360.0, 1320.0] {
+            let root = tempfile::tempdir().unwrap();
+            let store = core::TaskStore::new(root.path().to_path_buf());
+            store
+                .update_org("pt", |o| {
+                    o.name = "PT Contoso".into();
+                    o.aliases = vec!["Contoso Jakarta, P.T.".into()];
+                })
+                .unwrap();
+            let mut rt = directory_at(root.path(), width);
+            rt.update(|s, _| {
+                s.companies.selected = Some("pt".into());
+                s.edit_company();
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            assert!(shows(&rt, "One alias per line."));
+            assert!(rt.find("company-split-aliases").is_none());
+            let [x, _, w, h] = rt
+                .elements()
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("company-aliases"))
+                .unwrap()
+                .rect;
+            assert!(x >= 0.0 && w > 0.0 && x + w <= width + 0.5 && h > Size::ROW);
+            rt.update(|s, tx| {
+                let edit = &mut s.companies.aliases;
+                edit.set_caret(edit.text.len());
+                tx.focus("company-aliases", true);
+            });
+            rt.frame(0.0);
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Enter,
+                mods: Default::default(),
+            });
+            rt.paste("Bali, West\nEast, South");
+            rt.settle_all();
+            rt.frame(0.0);
+            let original = "Contoso Jakarta, P.T.\nBali, West\nEast, South";
+            assert_eq!(rt.state.companies.aliases.text, original);
+            for (at, offered) in [(3, false), ("Contoso Jakarta, P.T.\nBali".len(), true)] {
+                rt.update(|s, _| s.companies.aliases.set_caret(at));
+                rt.settle_all();
+                rt.frame(0.0);
+                assert_eq!(rt.find("company-split-aliases").is_some(), offered, "{at}");
+            }
+            rt.update(|s, _| s.companies.aliases.set_caret(original.len()));
+            rt.settle_all();
+            rt.frame(0.0);
+            tap(&mut rt, "company-split-aliases");
+            assert_eq!(
+                rt.state.companies.aliases.text,
+                "Contoso Jakarta, P.T.\nBali, West\nEast\nSouth"
+            );
+            assert!(rt.find("company-split-aliases").is_none());
+            let mods = rune::Mods {
+                cmd: true,
+                ctrl: !cfg!(target_os = "macos"),
+                logo: cfg!(target_os = "macos"),
+                ..Default::default()
+            };
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Text("z".into()),
+                mods,
+            });
+            rt.frame(0.0);
+            assert_eq!(rt.state.companies.aliases.text, original);
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Enter,
+                mods,
+            });
+            rt.frame(0.0);
+            drain(&mut rt);
+            assert_eq!(
+                store.orgs_snapshot().unwrap().orgs["pt"].data.aliases,
+                ["Contoso Jakarta, P.T.", "Bali, West", "East, South"]
+            );
+        }
+    }
+
+    #[test]
+    fn short_aliases_collide_unless_the_owner_uses_the_legal_form_as_a_word() {
+        for (owner, name, alias, clash) in [
+            ("Cloud Vision", "Curie Ventures", "CV", true),
+            ("Pacific Trading", "Pine Trading", "P.T.", true),
+            ("PTX Contoso", "PT Fabrikam", "P.T.", true),
+            ("PT Contoso", "PT Fabrikam", "P.T.", false),
+            ("Contoso PT", "PT Fabrikam", "P.T.", false),
+            ("CV Contoso", "CV Fabrikam", "CV", false),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let store = core::TaskStore::new(root.path().to_path_buf());
+            store
+                .update_org("owner", |o| {
+                    o.name = owner.into();
+                    o.aliases = vec![alias.into()];
+                })
+                .unwrap();
+            let mut rt = directory(root.path());
+            tap(&mut rt, "company-add");
+            rt.update(|s, _| {
+                s.companies.name = TextEdit::new(name);
+                s.companies.aliases = TextEdit::new(alias);
+                s.save_org();
+            });
+            drain(&mut rt);
+            assert_eq!(
+                rt.state.companies.notice,
+                clash.then(|| format!("\"{alias}\" belongs to {owner}. Merge them instead."))
+            );
+            assert_eq!(
+                store.orgs_snapshot().unwrap().orgs.len(),
+                if clash { 1 } else { 2 }
+            );
+        }
+    }
+
+    #[test]
     fn pasted_company_domains_and_aliases_save_as_separate_entries() {
         for newline in ["\n", "\r\n"] {
             let root = tempfile::tempdir().unwrap();
@@ -4737,7 +5030,7 @@ mod tests {
             rt.frame(0.0);
             assert_eq!(
                 rt.state.companies.aliases.text,
-                "Northwind, NW Trading, NWT"
+                "Northwind\nNW Trading\nNWT"
             );
 
             tap(&mut rt, "company-save");
@@ -4795,17 +5088,17 @@ mod tests {
         for (input, expected) in [
             ("Northwind Traders, Inc.", vec!["Northwind Traders, Inc."]),
             (
-                "Northwind Traders, Inc., Northwind Holdings, LLC",
+                "Northwind Traders, Inc.\nNorthwind Holdings, LLC",
                 vec!["Northwind Traders, Inc.", "Northwind Holdings, LLC"],
             ),
             (
-                "Northwind, NW Trading, NWT",
+                "Northwind\nNW Trading\nNWT",
                 vec!["Northwind", "NW Trading", "NWT"],
             ),
-            ("Inc., Northwind", vec!["Inc.", "Northwind"]),
-            ("Inc., Ltd.", vec!["Inc.", "Ltd."]),
+            ("Inc.\nNorthwind", vec!["Inc.", "Northwind"]),
+            ("Inc.\nLtd.", vec!["Inc.", "Ltd."]),
             (
-                "Alpine Systems, pvt. ltd., Beacon Works, GMBH, Cedar Group, L.L.C., Harbor, Corp, Summit, Co.",
+                "Alpine Systems, pvt. ltd.\nBeacon Works, GMBH\nCedar Group, L.L.C.\nHarbor, Corp\nSummit, Co.",
                 vec![
                     "Alpine Systems, pvt. ltd.",
                     "Beacon Works, GMBH",
@@ -4815,13 +5108,9 @@ mod tests {
                 ],
             ),
         ] {
-            let parsed = parse_aliases(input, "", &[]);
+            let parsed = parse_aliases(input);
             assert_eq!(parsed, expected, "{input}");
-            assert_eq!(
-                parse_aliases(&parsed.join(", "), "", &[]),
-                parsed,
-                "{input}"
-            );
+            assert_eq!(parse_aliases(&parsed.join("\n")), parsed, "{input}");
         }
     }
 
@@ -4835,12 +5124,12 @@ mod tests {
             ),
             (
                 "Contoso",
-                "Contoso Iberia, S.L.U., Contoso Sur, S.A.U.",
+                "Contoso Iberia, S.L.U.\nContoso Sur, S.A.U.",
                 vec!["Contoso Iberia, S.L.U.", "Contoso Sur, S.A.U."],
             ),
             (
                 "Contoso",
-                "Contoso Mexico, S.A.  de  C.V., Contoso Norte, S. de R.L. de C.V.",
+                "Contoso Mexico, S.A.  de  C.V.\nContoso Norte, S. de R.L. de C.V.",
                 vec![
                     "Contoso Mexico, S.A.  de  C.V.",
                     "Contoso Norte, S. de R.L. de C.V.",
@@ -4848,7 +5137,7 @@ mod tests {
             ),
             (
                 "Contoso",
-                "Contoso Poland, Sp. z o.o., Contoso Czech, s.r.o., Contoso Nord, a.s.",
+                "Contoso Poland, Sp. z o.o.\nContoso Czech, s.r.o.\nContoso Nord, a.s.",
                 vec![
                     "Contoso Poland, Sp. z o.o.",
                     "Contoso Czech, s.r.o.",
@@ -4857,7 +5146,7 @@ mod tests {
             ),
             (
                 "Nordic",
-                "Nordic Freight, A/S, Nordic Rail, ApS, Nordic Tech, K.K., Nordic South, Ltda.",
+                "Nordic Freight, A/S\nNordic Rail, ApS\nNordic Tech, K.K.\nNordic South, Ltda.",
                 vec![
                     "Nordic Freight, A/S",
                     "Nordic Rail, ApS",
@@ -4867,7 +5156,7 @@ mod tests {
             ),
             (
                 "Contoso",
-                "Contoso Andes, E.I.R.L., Contoso Labs, Xy. Z., Contoso Trade, X.Y. de Z.",
+                "Contoso Andes, E.I.R.L.\nContoso Labs, Xy. Z.\nContoso Trade, X.Y. de Z.",
                 vec![
                     "Contoso Andes, E.I.R.L.",
                     "Contoso Labs, Xy. Z.",
@@ -4876,24 +5165,24 @@ mod tests {
             ),
             (
                 "Fabrikam",
-                "Fabrikam Iberia Trading, F.I.T.",
+                "Fabrikam Iberia Trading\nF.I.T.",
                 vec!["Fabrikam Iberia Trading", "F.I.T."],
             ),
             (
                 "Fabrikam Iberia Trading",
-                "Fabrikam Spain, F.I.T.",
+                "Fabrikam Spain\nF.I.T.",
                 vec!["Fabrikam Spain", "F.I.T."],
             ),
             (
                 "Fabrikam",
-                "Fabrikam Iberia, FIT, Northwind, West",
+                "Fabrikam Iberia\nFIT\nNorthwind\nWest",
                 vec!["Fabrikam Iberia", "FIT", "Northwind", "West"],
             ),
         ] {
-            let parsed = parse_aliases(input, company_name, &[]);
+            let parsed = parse_aliases(input);
             assert_eq!(parsed, expected, "{company_name} / {input}");
             assert_eq!(
-                parse_aliases(&parsed.join(", "), company_name, &[]),
+                parse_aliases(&parsed.join("\n")),
                 parsed,
                 "{company_name} / {input}"
             );
@@ -4901,33 +5190,33 @@ mod tests {
     }
 
     const OWN_ABBREVIATIONS: [(&str, &str, [&str; 2]); 9] = [
-        ("IBM", "Big Blue, I.B.M.", ["Big Blue", "I.B.M."]),
+        ("IBM", "Big Blue\nI.B.M.", ["Big Blue", "I.B.M."]),
         (
             "International Business Machines Corporation",
-            "Big Blue, I.B.M.",
+            "Big Blue\nI.B.M.",
             ["Big Blue", "I.B.M."],
         ),
         (
             "IBM",
-            "International Business Machines Corp, I.B.M.",
+            "International Business Machines Corp\nI.B.M.",
             ["International Business Machines Corp", "I.B.M."],
         ),
         (
             "KPMG",
-            "Klynveld Peat, K.P.M.G.",
+            "Klynveld Peat\nK.P.M.G.",
             ["Klynveld Peat", "K.P.M.G."],
         ),
         (
             "International Business Machines",
-            "Big Blue, I.B.M.",
+            "Big Blue\nI.B.M.",
             ["Big Blue", "I.B.M."],
         ),
-        ("Big Blue", "IBM, I.B.M.", ["IBM", "I.B.M."]),
-        ("IBM India", "Big Blue, I.B.M.", ["Big Blue", "I.B.M."]),
-        ("Hewlett-Packard", "Big HP, H.P.", ["Big HP", "H.P."]),
+        ("Big Blue", "IBM\nI.B.M.", ["IBM", "I.B.M."]),
+        ("IBM India", "Big Blue\nI.B.M.", ["Big Blue", "I.B.M."]),
+        ("Hewlett-Packard", "Big HP\nH.P.", ["Big HP", "H.P."]),
         (
             "The Northwind Trading Company",
-            "Northwind, N.T.C.",
+            "Northwind\nN.T.C.",
             ["Northwind", "N.T.C."],
         ),
     ];
@@ -4935,35 +5224,35 @@ mod tests {
     #[test]
     fn a_companys_own_dotted_initials_are_a_separate_alias() {
         for (name, input, expected) in OWN_ABBREVIATIONS.into_iter().chain([
-            ("NWT Ltd", "Northwind, N.W.T.", ["Northwind", "N.W.T."]),
-            ("NWT, Inc.", "Northwind, N.W.T.", ["Northwind", "N.W.T."]),
-            ("N.W.T.", "Northwind, N.W.T.", ["Northwind", "N.W.T."]),
+            ("NWT Ltd", "Northwind\nN.W.T.", ["Northwind", "N.W.T."]),
+            ("NWT, Inc.", "Northwind\nN.W.T.", ["Northwind", "N.W.T."]),
+            ("N.W.T.", "Northwind\nN.W.T.", ["Northwind", "N.W.T."]),
             (
                 "Fabrikam",
-                "Northwind Wide Trading Pvt. Ltd., N.W.T.",
+                "Northwind Wide Trading Pvt. Ltd.\nN.W.T.",
                 ["Northwind Wide Trading Pvt. Ltd.", "N.W.T."],
             ),
             (
                 "Northwind Trading Company",
-                "Northwind, N.T.C.",
+                "Northwind\nN.T.C.",
                 ["Northwind", "N.T.C."],
             ),
             (
                 "The Northwind Trading Company",
-                "Northwind, N.T.",
+                "Northwind\nN.T.",
                 ["Northwind", "N.T."],
             ),
             (
                 "North-West Trading",
-                "Northwind, N.T.",
+                "Northwind\nN.T.",
                 ["Northwind", "N.T."],
             ),
-            ("Fabrikam", "NWT India, N.W.T.", ["NWT India", "N.W.T."]),
+            ("Fabrikam", "NWT India\nN.W.T.", ["NWT India", "N.W.T."]),
         ]) {
-            let parsed = parse_aliases(input, name, &[]);
+            let parsed = parse_aliases(input);
             assert_eq!(parsed, expected, "{name} / {input}");
             assert_eq!(
-                parse_aliases(&parsed.join(", "), name, &[]),
+                parse_aliases(&parsed.join("\n")),
                 parsed,
                 "{name} / {input}"
             );
@@ -4981,7 +5270,7 @@ mod tests {
             ("Contoso", "Sol Levante, S.L."),
             ("Fit Foods", "Contoso Andes, F.I.T."),
         ] {
-            assert_eq!(parse_aliases(input, name, &[]), [input], "{name}");
+            assert_eq!(parse_aliases(input), [input], "{name}");
         }
     }
 
@@ -5041,6 +5330,11 @@ mod tests {
     fn a_legal_form_in_front_of_the_name_stays_with_its_alias() {
         for (name, input, expected) in [
             (
+                "AB Contoso",
+                "Contoso Sweden, A.B.",
+                &["Contoso Sweden, A.B."][..],
+            ),
+            (
                 "PT Contoso",
                 "Contoso Jakarta, P.T.",
                 &["Contoso Jakarta, P.T."][..],
@@ -5057,28 +5351,42 @@ mod tests {
             ),
             (
                 "Contoso",
-                "PT Contoso Indonesia, Contoso Jakarta, P.T.",
+                "PT Contoso Indonesia\nContoso Jakarta, P.T.",
                 &["PT Contoso Indonesia", "Contoso Jakarta, P.T."][..],
             ),
         ] {
-            assert_eq!(parse_aliases(input, name, &[]), expected, "{name}");
+            assert_eq!(parse_aliases(input), expected, "{name}");
         }
-        let stored = ["Contoso Jakarta, P.T.".to_string()];
+
         assert_eq!(
-            parse_aliases("Contoso Jakarta, P.T., Contoso Bali", "PT Contoso", &stored),
+            parse_aliases("Contoso Jakarta, P.T.\nContoso Bali"),
             ["Contoso Jakarta, P.T.", "Contoso Bali"]
         );
     }
 
     #[test]
     fn stored_dotted_alias_stays_separate_when_other_aliases_change() {
-        let stored = ["Fabrikam Spain", "F.I.T.", "S.L."].map(String::from);
+        let root = tempfile::tempdir().unwrap();
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        store
+            .update_org("fit", |o| {
+                o.name = "Fabrikam Global".into();
+                o.aliases = ["Fabrikam Spain", "F.I.T.", "S.L."]
+                    .map(String::from)
+                    .to_vec();
+            })
+            .unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            s.companies.selected = Some("fit".into());
+            s.edit_company();
+            assert_eq!(s.companies.aliases.text, "Fabrikam Spain\nF.I.T.\nS.L.");
+            s.companies.aliases = TextEdit::new("Fabrikam Spain\nF.I.T.\nFabrikam UK, S.L.");
+            s.save_org();
+        });
+        drain(&mut rt);
         assert_eq!(
-            parse_aliases(
-                "Fabrikam Spain, F.I.T., Fabrikam UK, S.L.",
-                "Fabrikam Global",
-                &stored
-            ),
+            store.orgs_snapshot().unwrap().orgs["fit"].data.aliases,
             ["Fabrikam Spain", "F.I.T.", "Fabrikam UK, S.L."]
         );
     }
@@ -5095,7 +5403,7 @@ mod tests {
                 s.companies.aliases = TextEdit::new(aliases);
             });
             rt.frame(0.0);
-            tap(rt, "company-save");
+            tap_save(rt);
             drain(rt);
             assert!(
                 rt.state.companies.notice.is_none(),
@@ -5105,11 +5413,10 @@ mod tests {
             rt.state.companies.new_company_id.clone().unwrap()
         };
 
-        save_new(&mut rt, "PT Contoso", "Contoso Jakarta, P.T.");
-        save_new(&mut rt, "PT Fabrikam", "Fabrikam Jakarta, P.T.");
-
         let mut saved = Vec::new();
         for (name, alias) in [
+            ("PT Contoso", "Contoso Jakarta, P.T."),
+            ("PT Fabrikam", "Fabrikam Jakarta, P.T."),
             ("Contoso Iberia", "Contoso Iberia, S.L."),
             ("Fabrikam Iberia", "Fabrikam Iberia, S.L."),
             ("Contoso Mexico", "Contoso Mexico, S.A. de C.V."),
@@ -5127,14 +5434,14 @@ mod tests {
         let fit_id = save_new(
             &mut rt,
             "Fabrikam Trading",
-            "Fabrikam Iberia Trading, F.I.T.",
+            "Fabrikam Iberia Trading\nF.I.T.",
         );
         let fit_aliases = vec!["Fabrikam Iberia Trading".to_string(), "F.I.T.".to_string()];
         assert_eq!(rt.state.orgs.orgs[&fit_id].data.aliases, fit_aliases);
         saved.push((
             fit_id,
             fit_aliases,
-            "Fabrikam Iberia Trading, F.I.T.".to_string(),
+            "Fabrikam Iberia Trading\nF.I.T.".to_string(),
         ));
 
         tap(&mut rt, "company-add");
@@ -5143,7 +5450,7 @@ mod tests {
             s.companies.aliases = TextEdit::new("F.I.T.");
         });
         rt.frame(0.0);
-        tap(&mut rt, "company-save");
+        tap_save(&mut rt);
         assert!(!rt.state.edit_busy);
         assert!(rt.state.companies.editing);
         assert_eq!(
@@ -5188,7 +5495,7 @@ mod tests {
         rt.update(|s, _| {
             s.companies.selected = Some(fit_id.clone());
             s.edit_company();
-            s.companies.aliases = TextEdit::new("Fabrikam Spain, F.I.T.");
+            s.companies.aliases = TextEdit::new("Fabrikam Spain\nF.I.T.");
             s.save_org();
         });
         drain(&mut rt);
@@ -5309,7 +5616,7 @@ mod tests {
             s.companies.aliases = TextEdit::new("Northwind Traders, Inc.");
         });
         rt.frame(0.0);
-        tap(&mut rt, "company-save");
+        tap_save(&mut rt);
         drain(&mut rt);
         let northwind_id = rt.state.companies.new_company_id.clone().unwrap();
         assert!(rt.state.companies.notice.is_none());
@@ -5324,7 +5631,7 @@ mod tests {
             s.companies.aliases = TextEdit::new("Contoso Pharma, Inc.");
         });
         rt.frame(0.0);
-        tap(&mut rt, "company-save");
+        tap_save(&mut rt);
         drain(&mut rt);
         let contoso_id = rt.state.companies.new_company_id.clone().unwrap();
         assert_ne!(contoso_id, northwind_id);
@@ -5341,7 +5648,7 @@ mod tests {
         rt.paste("Fabrikam Retail, Inc.\nFabrikam Logistics, LLC");
         rt.settle_all();
         rt.frame(0.0);
-        tap(&mut rt, "company-save");
+        tap_save(&mut rt);
         drain(&mut rt);
         let fabrikam_id = rt.state.companies.new_company_id.clone().unwrap();
         assert_eq!(
@@ -5355,7 +5662,7 @@ mod tests {
             s.companies.aliases = TextEdit::new("Northwind Traders, Inc.");
         });
         rt.frame(0.0);
-        tap(&mut rt, "company-save");
+        tap_save(&mut rt);
         assert!(!rt.state.edit_busy);
         assert!(rt.state.companies.editing);
         assert_eq!(
@@ -5381,7 +5688,7 @@ mod tests {
             s.edit_company();
             assert_eq!(
                 s.companies.aliases.text,
-                "Fabrikam Retail, Inc., Fabrikam Logistics, LLC"
+                "Fabrikam Retail, Inc.\nFabrikam Logistics, LLC"
             );
             s.save_org();
         });
@@ -5439,7 +5746,7 @@ mod tests {
         tap(&mut rt, "company-add");
         rt.update(|s, _| {
             s.companies.name = TextEdit::new("Fabrikam");
-            s.companies.aliases = TextEdit::new("Inc., Fabrikam Labs");
+            s.companies.aliases = TextEdit::new("Inc.\nFabrikam Labs");
         });
         rt.frame(0.0);
         tap(&mut rt, "company-save");
@@ -5462,7 +5769,7 @@ mod tests {
         rt.update(|s, _| {
             s.companies.selected = Some("northwind".into());
             s.edit_company();
-            assert_eq!(s.companies.aliases.text, "Northwind Traders, Inc.");
+            assert_eq!(s.companies.aliases.text, "Northwind Traders\nInc.");
             s.companies.notes = TextEdit::new("Called today");
             s.save_org();
         });
@@ -5485,7 +5792,7 @@ mod tests {
             s.companies.new_company_id = None;
             s.edit_company();
             s.companies.name = TextEdit::new("Harbor");
-            s.companies.aliases = TextEdit::new("Inc., Harbor Labs");
+            s.companies.aliases = TextEdit::new("Inc.\nHarbor Labs");
             s.save_org();
             assert!(!s.edit_busy);
             assert_eq!(

@@ -567,7 +567,7 @@ impl State {
                 self.ai_notes.test_results.insert(index, text);
             }
             Ok(Completion::MissingTranscript(id, message)) => {
-                self.hex.notes_error = Some((id, message));
+                self.hex.notes_error.insert(id, message);
             }
             Ok(Completion::Requested(id, submission)) => {
                 self.apply_notes_admission(&id, submission);
@@ -582,25 +582,26 @@ impl State {
                 if self.selected.is_none() {
                     self.notice = Some(SUMMARY_NOT_QUEUED.into());
                 }
-                self.hex.notes_error = Some((id.into(), SUMMARY_NOT_QUEUED));
+                self.hex.notes_error.insert(id.into(), SUMMARY_NOT_QUEUED);
                 return;
             }
         };
         if let Some(job) = notes::status_record(&self.store.root, id)
             && job.generation.as_ref() == expected
         {
-            self.hex.notes_error.take_if(|(meeting, message)| {
-                meeting.as_str() == id
-                    && matches!(
-                        *message,
-                        SUMMARY_NOT_QUEUED
-                            | SUMMARY_WAKE_FAILED
-                            | notes::queue::MISSING_AUDIO
-                            | notes::queue::MISSING_TEXT
-                    )
-            });
+            if self.hex.notes_error.get(id).is_some_and(|message| {
+                matches!(
+                    *message,
+                    SUMMARY_NOT_QUEUED
+                        | SUMMARY_WAKE_FAILED
+                        | notes::queue::MISSING_AUDIO
+                        | notes::queue::MISSING_TEXT
+                )
+            }) {
+                self.hex.notes_error.remove(id);
+            }
             if submission.wake.is_err() && job.state == notes::JobState::Queued {
-                self.hex.notes_error = Some((id.into(), SUMMARY_WAKE_FAILED));
+                self.hex.notes_error.insert(id.into(), SUMMARY_WAKE_FAILED);
             }
             self.ai_notes.jobs.insert(id.into(), job);
             self.ai_notes.dismissed.remove(id);

@@ -1331,7 +1331,7 @@ fn meeting_meta_facts_and_popover_work_by_keyboard() {
         (more.as_str(), "More actions", 28.0),
         ("meeting-facts", facts.as_str(), 20.0),
         (&project, "Suggested project: Atlas 2. Change it", 20.0),
-        ("segment0", "Summary", 24.0),
+        ("segment0", "Summary", 22.0),
         ("meeting-status", "Transcript status: English only", 0.0),
     ]
     .into_iter()
@@ -3554,10 +3554,14 @@ fn assert_short_meeting_ask_clearance(rt: &Runtime<State>, transcript_tab: &str)
         20.0
     );
 
-    let controls: &[_] = if rt.state.meeting_tab == meeting::Tab::Transcript {
-        &[transcript_tab, "transcript-toolbar", "transcript-footer"]
-    } else {
-        &[transcript_tab]
+    let controls: &[_] = match (rt.state.meeting_tab, rt.state.meeting_ui.tabs) {
+        (meeting::Tab::Transcript, true) => {
+            &[transcript_tab, "transcript-toolbar", "transcript-footer"]
+        }
+        (meeting::Tab::Transcript, false) => {
+            &[transcript_tab, "transcript-counts", "transcript-footer"]
+        }
+        _ => &[transcript_tab],
     };
     for key in controls {
         let control = element(rt, key);
@@ -6027,6 +6031,13 @@ const CITED_MEETING: &str = "1800000000002-2";
 
 fn citation_return_fixture() -> Runtime<State> {
     page_with(DEFAULT_SIZE, || {
+        std::fs::write(
+            core::meetings_dir()
+                .join(MEETING)
+                .join("english-transcript.md"),
+            "[00:00:27.000] Maya (English): Ready?",
+        )
+        .unwrap();
         let folder = core::meetings_dir().join(CITED_MEETING);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(
@@ -6088,6 +6099,71 @@ fn citation_back_unwinds_two_citations_one_page_at_a_time() {
         s.go_back(tx);
         assert!(s.page() == nav::Page::Home);
         assert!(s.selected.is_none());
+    });
+}
+
+#[test]
+fn citation_back_keeps_unsent_questions_with_their_owner() {
+    if in_parent("citation_back_keeps_unsent_questions_with_their_owner") {
+        return;
+    }
+    let mut rt = citation_return_fixture();
+    rt.update(|s, tx| {
+        s.go_home();
+        s.question.text = "Which workshop?".into();
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        assert!(s.question.text.is_empty());
+        s.question.text = "When?".into();
+        s.go_back(tx);
+        assert_eq!(s.question.text, "Which workshop?");
+        s.clear_question_draft();
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        assert_eq!(s.question.text, "When?");
+        s.go_back(tx);
+        assert!(s.question.text.is_empty());
+    });
+}
+
+fn check_summary_return(s: &mut State, tx: &mut rune::Tx) {
+    let answer = s.msg_key(1);
+    s.open_citation(MEETING, answer.clone(), tx);
+    s.jump("00:27", "pt-0-0".into(), tx);
+    assert!(s.meeting_tab == meeting::Tab::Transcript);
+    assert!(!s.returns_to_answer());
+    s.go_back(tx);
+    assert_eq!(s.selected.as_deref(), Some(MEETING));
+    assert!(s.meeting_tab == meeting::Tab::Summary);
+    assert_eq!(s.back.as_deref(), Some(answer.as_str()));
+    assert!(s.returns_to_answer());
+    s.go_back(tx);
+}
+
+#[test]
+fn citation_back_returns_to_summary_before_home() {
+    if in_parent("citation_back_returns_to_summary_before_home") {
+        return;
+    }
+    let mut rt = page_with_cited_point();
+    rt.update(|s, tx| {
+        s.go_home();
+        check_summary_return(s, tx);
+        assert!(s.page() == nav::Page::Home);
+    });
+}
+
+#[test]
+fn citation_back_unwinds_a_jump_then_two_citations() {
+    if in_parent("citation_back_unwinds_a_jump_then_two_citations") {
+        return;
+    }
+    let mut rt = citation_return_fixture();
+    rt.update(|s, tx| {
+        s.go_home();
+        s.open_citation(CITED_MEETING, s.msg_key(1), tx);
+        check_summary_return(s, tx);
+        assert_eq!(s.selected.as_deref(), Some(CITED_MEETING));
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Home);
     });
 }
 
@@ -6223,15 +6299,250 @@ fn citation_back_keeps_the_area_inactive_toggle() {
     if in_parent("citation_back_keeps_the_area_inactive_toggle") {
         return;
     }
-    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    let mut rt = citation_return_fixture();
     let area = nav::Filter::Area("studio".into());
-    rt.update(|s, _| {
+    rt.update(|s, tx| {
+        s.reset_navigation();
         s.filter = area.clone();
         s.areas.show_all = true;
-        s.restore_citation_origin(nav::Page::Meetings);
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        assert_eq!(s.selected.as_deref(), Some(MEETING));
+        s.go_back(tx);
+        assert!(s.selected.is_none());
     });
     assert!(rt.state.filter == area);
     assert!(rt.state.areas.show_all);
+}
+
+#[test]
+fn citation_back_restores_the_open_annotation_notebook() {
+    if in_parent("citation_back_restores_the_open_annotation_notebook") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    let book = core::annotations::notebook::Notebook::new("Northwind notes");
+    let book_id = book.id.clone();
+    rt.update(|s, tx| {
+        core::annotations::notebook::save(&s.store.root, &book).unwrap();
+        s.open_annotations();
+        s.open_notebook(&book_id);
+        assert_eq!(s.annotations.selected_notebook(), Some(book_id.as_str()));
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        assert_eq!(s.selected.as_deref(), Some(MEETING));
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Annotations);
+        assert_eq!(s.annotations.selected_notebook(), Some(book_id.as_str()));
+        s.open_annotations();
+        assert!(s.annotations.selected_notebook().is_none());
+    });
+}
+
+#[test]
+fn citation_back_loads_notebook_frame_images() {
+    if in_parent("citation_back_loads_notebook_frame_images") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    let mut book_id = String::new();
+    let mut expected_keys = Vec::new();
+    let mut want_seq = 0;
+    rt.update(|s, tx| {
+        let (mut book, inputs, _) =
+            core::annotations::notebook::synthetic(&s.store.root, 1).unwrap();
+        let doc = core::annotations::notebook::synthetic_document(&book, &inputs).unwrap();
+        expected_keys = doc
+            .assets
+            .iter()
+            .flat_map(|asset| {
+                asset
+                    .approved
+                    .approval
+                    .frames
+                    .iter()
+                    .map(move |frame| format!("{}:{}", asset.key, frame.index))
+            })
+            .collect();
+        assert!(!expected_keys.is_empty());
+        book_id = book.id.clone();
+        book.note = Some(doc);
+        book.note_revision = book.revision;
+        core::annotations::notebook::save(&s.store.root, &book).unwrap();
+        s.open_annotations();
+        s.open_notebook(&book_id);
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Annotations);
+        assert_eq!(s.annotations.selected_notebook(), Some(book_id.as_str()));
+        assert!(s.annotations.notebook_images().is_empty());
+        want_seq = s.annotations.notebook_images_seq();
+    });
+    loop {
+        let event = rt.state.events_rx.recv().unwrap();
+        let done = matches!(
+            &event,
+            Event::Annotations(annotations::Msg::NotebookImages { book_id: id, seq, .. })
+                if id == &book_id && *seq == want_seq
+        );
+        rt.update(|s, _| s.apply_event(event));
+        if done {
+            break;
+        }
+    }
+    for key in &expected_keys {
+        let image = rt
+            .state
+            .annotations
+            .notebook_images()
+            .get(key)
+            .unwrap_or_else(|| panic!("missing notebook image {key}"));
+        image.wait().unwrap();
+    }
+}
+
+#[test]
+fn late_notebook_images_for_another_notebook_are_dropped() {
+    if in_parent("late_notebook_images_for_another_notebook_are_dropped") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    let first = core::annotations::notebook::Notebook::new("Northwind first");
+    let second = core::annotations::notebook::Notebook::new("Contoso second");
+    let first_id = first.id.clone();
+    let second_id = second.id.clone();
+    rt.update(|s, _| {
+        core::annotations::notebook::save(&s.store.root, &first).unwrap();
+        core::annotations::notebook::save(&s.store.root, &second).unwrap();
+        s.open_annotations();
+        s.open_notebook(&first_id);
+        let stale_seq = s.annotations.notebook_images_seq();
+        s.open_notebook(&second_id);
+        let img = rune::ImageCache::new(std::sync::Arc::new(|| {})).rgba(1, 1, vec![0, 0, 0, 255]);
+        img.wait().unwrap();
+        let mut stale = std::collections::BTreeMap::new();
+        stale.insert("stale:1".to_owned(), img);
+        s.apply_event(Event::Annotations(annotations::Msg::NotebookImages {
+            book_id: first_id.clone(),
+            seq: stale_seq,
+            result: Ok(stale),
+        }));
+        assert!(s.annotations.notebook_images().is_empty());
+
+        let old_second_seq = s.annotations.notebook_images_seq();
+        s.open_notebook(&second_id);
+        let img2 = rune::ImageCache::new(std::sync::Arc::new(|| {})).rgba(1, 1, vec![0, 0, 0, 255]);
+        img2.wait().unwrap();
+        let mut stale_same = std::collections::BTreeMap::new();
+        stale_same.insert("stale:2".to_owned(), img2);
+        s.apply_event(Event::Annotations(annotations::Msg::NotebookImages {
+            book_id: second_id.clone(),
+            seq: old_second_seq,
+            result: Ok(stale_same),
+        }));
+        assert!(s.annotations.notebook_images().is_empty());
+    });
+}
+
+#[test]
+fn citation_back_opens_annotations_normally_when_notebook_is_deleted() {
+    if in_parent("citation_back_opens_annotations_normally_when_notebook_is_deleted") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    let book = core::annotations::notebook::Notebook::new("Contoso notes");
+    let book_id = book.id.clone();
+    rt.update(|s, tx| {
+        core::annotations::notebook::save(&s.store.root, &book).unwrap();
+        s.open_annotations();
+        s.open_notebook(&book_id);
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        let file = s
+            .store
+            .root
+            .join("annotations/notebooks")
+            .join(format!("{book_id}.json"));
+        std::fs::remove_file(file).unwrap();
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Annotations);
+        assert!(s.annotations.selected_notebook().is_none());
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("notebooks-list").is_some());
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some("Notebook unavailable"))
+    );
+}
+
+#[test]
+fn citation_back_restores_diary_days_and_open_panels() {
+    if in_parent("citation_back_restores_diary_days_and_open_panels") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, tx| {
+        s.open_check();
+        let part = diary::part_key(s.check.today, diary::Part::Outcomes);
+        s.check.shown = diary::PAGE * 3;
+        s.check.open_parts.insert(part.clone());
+        s.check.diary_review_open = true;
+        s.check.diary_week_open = true;
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        assert_eq!(s.selected.as_deref(), Some(MEETING));
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Check);
+        assert_eq!(s.check.shown, diary::PAGE * 3);
+        assert!(s.check.open_parts.contains(&part));
+        assert!(s.check.diary_review_open);
+        assert!(s.check.diary_week_open);
+        s.open_check();
+        assert_eq!(s.check.shown, diary::PAGE);
+        assert!(!s.check.open_parts.contains(&part));
+        assert!(!s.check.diary_review_open);
+        assert!(!s.check.diary_week_open);
+
+        s.check.report_open = true;
+        s.check.date = chrono::NaiveDate::from_ymd_opt(2020, 1, 1);
+        s.check.panel = true;
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Check);
+        assert!(!s.check.report_open);
+        assert!(!s.check.panel);
+    });
+}
+
+#[test]
+fn citation_back_restores_memory_meeting_view() {
+    if in_parent("citation_back_restores_memory_meeting_view") {
+        return;
+    }
+    let mut rt = citation_return_fixture();
+    rt.update(|s, tx| {
+        s.config.features.memory = true;
+        s.open_memory();
+        s.memory.settle_all = true;
+        s.memory.settle_meeting = Some(MEETING.into());
+        s.open_citation(CITED_MEETING, s.msg_key(1), tx);
+        assert_eq!(s.selected.as_deref(), Some(CITED_MEETING));
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Memory);
+        assert!(s.memory.settle_all);
+        assert_eq!(s.memory.settle_meeting.as_deref(), Some(MEETING));
+        s.open_memory();
+        assert!(!s.memory.settle_all);
+        assert!(s.memory.settle_meeting.is_none());
+
+        s.memory.settle_all = true;
+        s.memory.settle_meeting = Some(MEETING.into());
+        s.open_citation(CITED_MEETING, s.msg_key(1), tx);
+        s.meetings.retain(|m| m.id != MEETING);
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Memory);
+        assert!(!s.memory.settle_all);
+        assert!(s.memory.settle_meeting.is_none());
+    });
 }
 
 #[test]
@@ -6881,16 +7192,16 @@ fn the_meta_facts_show_date_and_duration_as_separate_items() {
 }
 
 #[test]
-fn a_desktop_meeting_title_is_26_on_a_32_line() {
-    if in_parent("a_desktop_meeting_title_is_26_on_a_32_line") {
+fn a_desktop_meeting_title_is_26_on_a_31_line() {
+    if in_parent("a_desktop_meeting_title_is_26_on_a_31_line") {
         return;
     }
-    assert_eq!(rect_of(&page(), "meeting-title")[3], 32.0);
+    assert_eq!(rect_of(&page(), "meeting-title")[3], 31.0);
 }
 
 #[test]
-fn a_phone_page_has_a_32_line_title_then_facts_then_the_view_switch() {
-    if in_parent("a_phone_page_has_a_32_line_title_then_facts_then_the_view_switch") {
+fn a_phone_page_has_a_31_line_title_then_facts_then_the_view_switch() {
+    if in_parent("a_phone_page_has_a_31_line_title_then_facts_then_the_view_switch") {
         return;
     }
     let rt = page_with_every_meta_item((390.0, 900.0));
@@ -6900,7 +7211,7 @@ fn a_phone_page_has_a_32_line_title_then_facts_then_the_view_switch() {
     // The page starts at the sidebar's 1 point divider; the gutter is 16 from there.
     let left = r("meeting-pane")[0] + 16.0;
     let title = r("meeting-title");
-    assert_eq!((title[0], title[3]), (left + 38.0, 32.0), "title {title:?}");
+    assert_eq!((title[0], title[3]), (left + 38.0, 31.0), "title {title:?}");
     // S4 header order change: facts were below the controls; they now sit between title and controls.
     let (menu, facts_row, facts, view) = (
         r(&more),
@@ -7678,6 +7989,7 @@ fn assert_destination(rt: &Runtime<State>, destination: &str) {
 fn navigation_snapshot(s: &State) -> Event {
     let options = s.refresh_options();
     Event::Refreshed(refresh::Result {
+        transcript: None,
         generation: core::mutation_generation(),
         options,
         data: Some(Box::new(refresh::Data::read(options))),
@@ -7690,7 +8002,10 @@ fn refresh_navigation(rt: &mut Runtime<State>) {
 }
 
 fn return_to_source(rt: &mut Runtime<State>) {
-    rt.update(|s, tx| s.select(MEETING, tx));
+    rt.update(|s, tx| {
+        s.select(MEETING, tx);
+        s.finish_meeting_switch();
+    });
     rt.settle_all();
     rt.frame(0.0);
     assert_eq!(rt.state.current().unwrap().id, MEETING);
@@ -8150,6 +8465,7 @@ fn suppression_failure_during_ui_apply_retries_unchanged_catalog() {
     let options = state.refresh_options();
     let snapshot = || {
         Event::Refreshed(refresh::Result {
+            transcript: None,
             generation: core::mutation_generation(),
             options,
             data: Some(Box::new(refresh::Data::read(options))),
@@ -8224,7 +8540,7 @@ fn live_resting_ask_bar_orders_controls_and_sizes_the_options_chip() {
     assert!(rt.find("ask-scope").is_none());
     assert!(rt.find("ask-options-chevron").is_none());
     let provider = rect_of(&rt, "ask-options-provider");
-    assert_eq!(provider[2..], [14.0, 14.0]);
+    assert_eq!(provider[2..], [16.0, 16.0]);
     let close = |actual: f32, want: f32| (actual - want).abs() <= 0.5;
     assert!(
         close(
@@ -8567,19 +8883,22 @@ fn meeting_header_matches_design_spacing() {
         element(&rt, "meeting-people-toggle").label.as_deref(),
         Some("People")
     );
-    assert_eq!(date[3], 16.0);
-    assert_eq!(project[0] - (date[0] + date[2]), 14.0);
+    assert_eq!(date[3], 20.0);
+    let divider = rect("meeting-project-divider");
+    assert_eq!(divider[0] - (date[0] + date[2]), 4.0);
+    assert_eq!(project[0] - (divider[0] + divider[2]), 4.0);
+    assert_eq!(project[1], date[1]);
     let view = element(&rt, "meeting-view");
     let facts = rect("meeting-facts-row");
     assert_eq!(view.rect[1] - (facts[1] + facts[3]), 14.0);
-    assert_eq!((view.rect[3], view.radius), (28.0, 9.0));
+    assert_eq!((view.rect[3], view.radius), (26.0, 8.0));
     for (i, key) in [(0, "segment0"), (2, "meeting-transcript")] {
         let label = rect(&format!("meeting-view-label-{i}"));
-        assert!((rect(key)[2] - label[2] - 24.0).abs() < 0.01, "{key}");
+        assert!((rect(key)[2] - label[2] - 20.0).abs() < 0.01, "{key}");
     }
     assert!(rt.find("segment1").is_none());
     let more = format!("more-meeting-{MEETING}-button");
-    assert_eq!(rect(&more)[1] - rect("meeting-title")[1], 2.0);
+    assert_eq!(rect(&more)[1] - rect("meeting-title")[1], 1.5);
     let controls = rect("meeting-controls");
     let header = rect("meeting-header");
     assert_eq!(header[1] + header[3] - (controls[1] + controls[3]), 16.0);
@@ -9955,4 +10274,79 @@ fn palette_ask_your_agent_puts_its_question_in_the_bar() {
         assert_eq!(rt.state.question.text, "zebra plans");
         assert!(rt.state.question.focused);
     }
+}
+
+#[test]
+fn meeting_switch_reads_off_thread_and_keeps_each_draft() {
+    if in_parent("meeting_switch_reads_off_thread_and_keeps_each_draft") {
+        return;
+    }
+    const OTHER: &str = "1800000000001-1";
+    let mut rt = page();
+    let mut other = rt.state.current().unwrap().clone();
+    other.id = OTHER.into();
+    other.folder = core::meetings_dir().join(OTHER);
+    rt.state.meetings.push(other);
+    let saved = Saved {
+        messages: vec![core::Message {
+            role: "assistant".into(),
+            text: "Second meeting answer".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    rt.state.store.save(OTHER, &saved).unwrap();
+    rt.state.question = TextEdit::new("First draft");
+    let wake = runner_refresh_wake(&mut rt);
+    rt.update(|s, tx| {
+        let reads = core::file_reads::Scope::begin();
+        s.select(OTHER, tx);
+        assert_eq!(reads.stats().reads, 0);
+        assert!(s.saved.messages.is_empty());
+        assert!(s.question.text.is_empty());
+        s.question = TextEdit::new("Second draft");
+    });
+    wake.recv_timeout(Duration::from_secs(5)).unwrap();
+    let refreshed = core::retranscribe::TranscriptStatus {
+        live_only: Some(true),
+        ..Default::default()
+    };
+    rt.state.transcribe.status = Some((OTHER.into(), refreshed));
+    assert!(rt.state.poll_meeting_switch());
+    assert_eq!(rt.state.transcribe.status, Some((OTHER.into(), refreshed)));
+    assert_eq!(rt.state.saved.messages[0].text, "Second meeting answer");
+    assert_eq!(rt.state.question.text, "Second draft");
+    rt.update(|s, tx| s.select(MEETING, tx));
+    assert_eq!(rt.state.question.text, "First draft");
+    assert!(rt.state.saved.messages.is_empty());
+    wake.recv_timeout(Duration::from_secs(5)).unwrap();
+    rt.state.poll_meeting_switch();
+    assert_eq!(rt.state.question.text, "First draft");
+}
+
+#[test]
+fn meeting_switch_drops_late_answer_for_closed_meeting() {
+    if in_parent("meeting_switch_drops_late_answer_for_closed_meeting") {
+        return;
+    }
+    let mut rt = page();
+    let wake = runner_refresh_wake(&mut rt);
+    rt.state
+        .store
+        .save(
+            MEETING,
+            &Saved {
+                checked: ["Previous task".to_owned()].into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    rt.state.begin_meeting_switch(MEETING);
+    rt.state.selected = None;
+    rt.state.question = TextEdit::new("Home draft");
+    wake.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(!rt.state.poll_meeting_switch());
+    assert!(rt.state.transcribe.status.is_none());
+    assert!(rt.state.saved.checked.is_empty());
+    assert_eq!(rt.state.question.text, "Home draft");
 }

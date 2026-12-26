@@ -486,16 +486,7 @@ fn row_project(s: &State, id: &str, p: Palette) -> Option<El> {
         .meeting_project(id)?
         .name
         .filter(|n| !n.trim().is_empty())?;
-    let token = s
-        .areas
-        .catalog
-        .projects
-        .values()
-        .find(|pr| pr.name.eq_ignore_ascii_case(&name))
-        .and_then(|pr| s.areas.catalog.project_meta.get(&pr.id))
-        .and_then(|meta| meta.core.as_ref())
-        .and_then(|core| core.data.color_token.as_deref());
-    let dot_color = super::projects_page::project_dot_color(token, true, p);
+    let dot_color = super::projects_page::named_project_dot_color(s, &name, p);
     Some(
         row()
             .items_center()
@@ -1818,6 +1809,44 @@ mod tests {
         rt.on_key = Some(super::super::on_key);
         rt.frame(0.0);
         rt
+    }
+
+    #[test]
+    fn notes_search_keeps_its_quiet_fill_and_accent_focus_border() {
+        use crate::ui::theme;
+
+        crate::test_paths::isolate();
+        for (dark, rgb) in [(false, [0xec, 0xe4, 0xd3]), (true, [0x35, 0x39, 0x30])] {
+            let p = theme::palette(dark);
+            assert_eq!(theme::color_to_rgb(p.chip), rgb);
+            let view: fn(&State, &mut rune::Cx<State>) -> rune::El = if dark {
+                |s, _| search_box(s, &theme::kit(&theme::palette(true)), theme::palette(true))
+            } else {
+                |s, _| {
+                    search_box(
+                        s,
+                        &theme::kit(&theme::palette(false)),
+                        theme::palette(false),
+                    )
+                }
+            };
+            for focused in [false, true] {
+                let mut state = home_state(Vec::new());
+                state.search.focused = focused;
+                let mut rt = rune::Runtime::new(state, view, (320.0, 60.0), rune::Env::default());
+                rt.frame(0.0);
+                let elements = rt.elements();
+                let field = elements
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some("search"))
+                    .unwrap();
+                assert_eq!(field.fill, p.chip);
+                if focused {
+                    assert_eq!(field.border_color, Some(p.accent));
+                    assert!(theme::contrast_ratio(p.accent, field.fill) >= 3.0);
+                }
+            }
+        }
     }
 
     #[test]
@@ -3193,14 +3222,10 @@ mod tests {
     }
 
     fn company_list_through_home(rt: &mut rune::Runtime<State>) {
-        for key in [
-            "nav-home",
-            "nav-people",
-            "settings-tab-1",
-            "people-companies",
-        ] {
+        for key in ["nav-home", "nav-people", "settings-tab-1"] {
             tap(rt, key);
         }
+        crate::ui::people::tap_menu_item(rt, "people-companies");
         assert!(rt.find("companies-title").is_some());
     }
 
