@@ -763,7 +763,7 @@ impl State {
             theme_mode,
             Some(!self.sidebar_open.get()),
         );
-        self.launch_writer.submit(snapshot);
+        self.launch_writer.submit(snapshot, &self.store.root);
     }
 
     fn load_deferred_init(
