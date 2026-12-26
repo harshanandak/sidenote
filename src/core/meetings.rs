@@ -77,6 +77,8 @@ pub struct Summary {
     /// Full JSON including generator metadata, present only when an edit applied.
     #[serde(skip)]
     pub edited_raw: Option<Arc<str>>,
+    #[serde(skip)]
+    pub edit_changed: Option<chrono::DateTime<chrono::Utc>>,
     pub schema: u32,
     pub title: String,
     pub kind: String,
@@ -645,6 +647,23 @@ impl Meeting {
             Some("complete" | "interrupted")
         ))
     }
+    pub fn summary_version(&self) -> super::summary_edits::SummaryVersion {
+        use super::summary_edits::SummaryVersion;
+        if self.summary.edited_raw.is_some() {
+            SummaryVersion::UserEdited
+        } else {
+            SummaryVersion::AiOriginal
+        }
+    }
+
+    pub(super) fn summary_prompt_label(&self) -> &'static str {
+        if self.summary.edited_raw.is_some() {
+            "Summary version: user_edited\n"
+        } else {
+            ""
+        }
+    }
+
     pub fn selected_summary_raw(&self) -> &str {
         self.summary
             .edited_raw
@@ -693,6 +712,7 @@ impl Meeting {
                 let mut summary: Summary = serde_json::from_str(edited.as_deref().unwrap_or(raw))
                     .map_err(|e| InvalidSummary(e.into()))?;
                 summary.edited_raw = edited;
+                summary.edit_changed = edits.last_change(&id);
                 summary
                     .people
                     .retain(|name| !super::speakers::is_number_label(name));

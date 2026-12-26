@@ -47,7 +47,7 @@ fn mcp_tool_catalog_matches_golden() {
     assert_eq!(actual, expected);
 }
 
-/// Compare every legacy field after applying only the conditional read contract.
+/// Compare every legacy field after applying the conditional read and summary version contracts.
 #[test]
 fn legacy_entries_match_except_for_conditional_reads() {
     let actual = catalog_tools();
@@ -60,6 +60,18 @@ fn legacy_entries_match_except_for_conditional_reads() {
     assert!(current.len() > legacy.len());
     for (frozen, now) in legacy.iter().zip(current.iter()) {
         let mut expected = frozen.clone();
+        if matches!(
+            frozen["name"].as_str(),
+            Some("list_meetings" | "search_meetings" | "get_meeting")
+        ) {
+            let description = frozen["description"].as_str().unwrap();
+            let label = " Meeting results include summary_version (ai_original or user_edited).";
+            expected["description"] = format!("{description}{label}").into();
+            if frozen["name"] == "get_meeting" {
+                expected["outputSchema"]["properties"]["data"]["properties"]["summary_version"] =
+                    serde_json::json!({"type":"string","enum":["ai_original","user_edited"]});
+            }
+        }
         if frozen["name"] != "propose_memory" {
             let props = &mut expected["inputSchema"]["properties"];
             props["if_revision"] = serde_json::json!({"type":"string","description":"Conditional retrieval token from an earlier identical call; returns notModified when unchanged."});

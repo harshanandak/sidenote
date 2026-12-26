@@ -399,7 +399,48 @@ fn canary_scoped_context_builder_bounds_prompts_and_materialized_views() {
     }
 }
 
+#[test]
+fn summary_versions_follow_the_selected_meeting_in_both_scopes() {
+    let mut meeting = mk_meeting("1700000000022-1", "Planning", "Northwind", "Transcript");
+    let contexts = |m: &Meeting| {
+        let meetings = std::slice::from_ref(m);
+        [
+            all_meetings_context(meetings).text,
+            context_for_scope(meetings, AskScope::Meeting(m.id.clone())).text,
+            crate::core::ask::prompt("", m, &[]),
+            crate::core::companies::CompanyData {
+                people: vec![],
+                meetings: vec![m],
+                open: vec![],
+                ours: vec![],
+                decisions: vec![],
+            }
+            .ask_context(&[], &Pipeline::default(), &Projects::default())
+            .text,
+        ]
+    };
+    let original = contexts(&meeting);
+    for text in &original {
+        assert!(text.contains("Northwind"));
+        assert!(!text.contains("Summary version:"));
+    }
+    meeting.summary.edited_raw = Some("Contoso".into());
+    meeting.summary.context[0] = "Contoso".into();
+    for text in contexts(&meeting) {
+        assert!(text.contains("Contoso"));
+        assert!(!text.contains("Northwind"));
+        assert!(text.contains("Summary version: user_edited"));
+    }
+    meeting.summary.edited_raw = None;
+    meeting.summary.context[0] = "Northwind".into();
+    assert_eq!(contexts(&meeting), original);
+}
+
 fn all_meetings_context(meetings: &[Meeting]) -> ScopedContext {
+    context_for_scope(meetings, AskScope::AllMeetings)
+}
+
+fn context_for_scope(meetings: &[Meeting], scope: AskScope) -> ScopedContext {
     let suppressed = BTreeSet::new();
     let pipeline = Pipeline::default();
     let projects = Projects::default();
@@ -408,7 +449,7 @@ fn all_meetings_context(meetings: &[Meeting]) -> ScopedContext {
             &ScopeRequest {
                 workspace_id: PERSONAL_WORKSPACE_ID,
                 thread_id: "thread-endpoint-locality".into(),
-                scope: AskScope::AllMeetings,
+                scope,
             },
             &ScopeInputs {
                 active_workspace_id: PERSONAL_WORKSPACE_ID,

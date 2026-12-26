@@ -241,7 +241,7 @@ impl Catalog {
                 json!("Original AI list. Read the tasks part for current tasks, edits and status.");
             let payload = json!({
                 "metadata": self.metadata(m), "changed": meeting_changed_reporting(m, &mut warnings),
-                "summary": summary,
+                "summary": summary, "summary_version": m.summary_version(),
                 "participants": m.summary.people,
                 "decisions": m.points().filter(|p| p.kind == "decided")
                     .map(|p| json!({"text":p.text,"who":p.who,"at":p.at})).collect::<Vec<_>>(),
@@ -811,6 +811,7 @@ fn meeting_changed_reporting(
     ]
     .iter()
     .filter_map(|file| checked_changed(&m.folder.join(file), warnings))
+    .chain(m.summary.edit_changed)
     .max()
 }
 
@@ -1197,7 +1198,7 @@ fn project_card(catalog: &Catalog, authorized: Option<&Authorized>, id: &str) ->
 
 fn meeting_card(catalog: &Catalog, m: &Meeting) -> Value {
     let people: Vec<&String> = m.summary.people.iter().take(10).collect();
-    json!({"kind": "meeting", "id": m.id, "title": m.title,
+    json!({"kind": "meeting", "id": m.id, "summary_version": m.summary_version(), "title": m.title,
         "date": m.started.map(|d| d.to_rfc3339()), "project": catalog.project(m),
         "minutes": m.minutes, "uri": format!("meeting://{}", m.id),
         "counts": {"tasks": catalog.tasks.iter().filter(|t| t.meeting_id == m.id).count(),
@@ -1441,6 +1442,7 @@ fn search_rows_indexed(
             rows.push((
                 format!("meeting:{}", meeting.row.key),
                 json!({"id": format!("meeting:{}", meeting.row.key), "kind": "meeting",
+                    "summary_version": meeting.payload["summary_version"],
                     "title": meeting.row.title, "date": date,
                     "uri": format!("meeting://{}", meeting.row.key)}),
             ));
@@ -1642,6 +1644,7 @@ fn search_rows_catalog(
             rows.push((
                 format!("meeting:{}", m.id),
                 json!({"id": format!("meeting:{}", m.id), "kind": "meeting", "title": m.title,
+                    "summary_version": m.summary_version(),
                     "date": m.started.map(|d| d.to_rfc3339()), "uri": format!("meeting://{}", m.id)}),
             ));
         }
@@ -1819,6 +1822,7 @@ fn fetch_data(a: &meetings_tools::Fetch, access: &Access) -> ToolResult<BackendR
             };
             Ok(BackendResponse::Data {
                 data: json!({"id": format!("meeting:{}", row.key), "kind": "meeting",
+                    "summary_version": payload["summary_version"],
                     "title": row.title, "uri": format!("meeting://{}", row.key), "text": text}),
                 warnings: view.warnings,
             })
@@ -1857,6 +1861,7 @@ fn fetch_data(a: &meetings_tools::Fetch, access: &Access) -> ToolResult<BackendR
         };
         return Ok(BackendResponse::Data {
             data: json!({"id": format!("meeting:{}", m.id), "kind": "meeting", "title": m.title,
+                    "summary_version": m.summary_version(),
                 "uri": format!("meeting://{}", m.id), "text": text}),
             warnings,
         });
@@ -2187,6 +2192,7 @@ fn meetings_rows(a: &meetings_tools::Filter, access: &Access) -> ToolResult<Back
                     return Ok(());
                 }
                 let mut value = metadata.clone();
+                value["summary_version"] = payload["summary_version"].clone();
                 if let Some((body, q)) = snippet {
                     value["snippet"] = json!(super::search::make_snippet(body, q).text);
                 }
@@ -2306,6 +2312,7 @@ fn meetings_rows(a: &meetings_tools::Filter, access: &Access) -> ToolResult<Back
         }
         newest = newest.max(changed);
         let mut value = catalog.metadata(m);
+        value["summary_version"] = json!(m.summary_version());
         if let Some(s) = snippet {
             value["snippet"] = json!(s);
         }
@@ -2360,7 +2367,7 @@ fn meeting_data(a: &meetings_tools::GetMeeting, access: &Access) -> ToolResult<B
                     .map_err(sql)?
                     .unwrap_or_default())
             };
-            let mut value = json!({"id": row.key, "uri": format!("meeting://{}", row.key)});
+            let mut value = json!({"id": row.key, "summary_version": payload["summary_version"], "uri": format!("meeting://{}", row.key)});
             for part in &parts {
                 value[part] = match part.as_str() {
                         "metadata" | "participants" | "summary" | "decisions" => payload[part.as_str()].clone(),
@@ -2397,7 +2404,7 @@ fn meeting_data(a: &meetings_tools::GetMeeting, access: &Access) -> ToolResult<B
         .find(|m| m.id == a.id)
         .filter(|m| authorized.as_ref().is_none_or(|auth| auth.meeting(&m.id)))
         .ok_or("Meeting not found. Use search_meetings or list_meetings to obtain an id.")?;
-    let mut value = json!({"id": m.id, "uri": format!("meeting://{}", m.id)});
+    let mut value = json!({"id": m.id, "summary_version": m.summary_version(), "uri": format!("meeting://{}", m.id)});
     for part in parts {
         value[&part] = match part.as_str() {
             "metadata" => catalog.metadata(m),
@@ -3476,6 +3483,70 @@ mod tests {
         );
         write_fixture(&folder.join("english-transcript.md"), "");
         write_fixture(&folder.join("notes.md"), "Synthetic typed notes\n");
+    }
+
+    #[test]
+    fn summary_readers_follow_edits_and_reverts_in_one_process() {
+        use crate::core::{
+            export,
+            summary_edits::{Field, Store},
+        };
+        let _scoped = ScopedState::new();
+        let state = state_dir();
+        let folder = meetings_dir().join("300-1");
+        write_meeting(&folder, "Northwind", &[]);
+        write_fixture(
+            &state.join("config.json"),
+            r#"{"version":1,"features":{"tasks":true},"notes":{}}"#,
+        );
+        let store = Store::new(&state, &folder, "300-1");
+        let check = |wanted: &str, removed: &str, version: &str| {
+            for access in [
+                Access::local_all(),
+                Access::scoped(ToolScope::Meeting("300-1".into())),
+            ] {
+                let read =
+                    |name, args| call_with_access(name, args, &access).unwrap()["data"].take();
+                for (name, args) in [
+                    ("get_meeting", json!({"id":"300-1","parts":["summary"]})),
+                    ("fetch", json!({"id":"meeting:300-1"})),
+                    ("list_meetings", json!({})),
+                    ("search", json!({"query":wanted,"kinds":["meeting"]})),
+                    ("search_meetings", json!({"query":wanted})),
+                ] {
+                    let data = read(name, args);
+                    let row = data.get("items").map_or(&data, |items| &items[0]);
+                    assert_eq!(row["summary_version"], version, "{name}: {row}");
+                    assert!(row.to_string().contains(wanted), "{name}: {row}");
+                    assert!(!row.to_string().contains(removed), "{name}: {row}");
+                }
+                for name in ["search", "search_meetings"] {
+                    assert_eq!(read(name, json!({"query":removed}))["items"], json!([]));
+                }
+            }
+            let m = Meeting::load(&folder).unwrap();
+            assert!(m.search_hit(wanted).is_some());
+            assert!(m.search_hit(removed).is_none());
+            let copy = export::notes_markdown(&m);
+            let file = export::export_markdown(&m);
+            for text in [&copy, &file] {
+                assert!(text.contains(wanted));
+                assert!(!text.contains(removed));
+                assert_eq!(
+                    text.contains("Summary edited by you"),
+                    version == "user_edited"
+                );
+            }
+            (copy, file)
+        };
+        let original = check("Northwind", "Contoso", "ai_original");
+        let title = || store.current(Field::Title).unwrap();
+        store.save(Field::Title, &title(), "Contoso").unwrap();
+        check("Contoso", "Northwind", "user_edited");
+        store
+            .revert_to_original(&[(Field::Title, title())])
+            .unwrap();
+        assert_eq!(check("Northwind", "Contoso", "ai_original"), original);
     }
 
     #[test]
