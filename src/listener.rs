@@ -348,6 +348,14 @@ fn run_pipeline(
         Err(e) if matches!(e.raw_os_error(), Some(32 | 33)) => return mode.skipped(),
         Err(e) => return Err(Stage::CatchUpScriptLock.error(e)),
     };
+    if folders.is_empty()
+        && matches!(mode, Pipeline::Generate { short: false })
+        && let Some(id) = meeting_id
+        && crate::core::recording_guard::eligibility(state, meetings, id)?
+            == crate::core::recording_guard::Eligibility::Short
+    {
+        return Ok(());
+    }
     let (mut command, filtered) =
         script_command(&script, &folders, log).at(Stage::CatchUpScriptCommand)?;
     if !filtered && mode.short() {
@@ -402,8 +410,12 @@ fn dispatch_script(
         return mode.skipped();
     }
     start()?;
-    if let Some(id) = meeting_id.filter(|_| mode.short()) {
-        crate::core::recording_guard::keep_in(state, id)?;
+    if let Some(id) = meeting_id.filter(|_| mode.short())
+        && let Err(error) = crate::core::recording_guard::keep_in(state, id)
+    {
+        log(&format!(
+            "notes script started but could not keep recording {id}: {error}"
+        ));
     }
     Ok(())
 }
@@ -1261,6 +1273,79 @@ mod pipeline_tests {
         crate::core::restore_test_scoped_paths(previous);
     }
 
+    fn configure_script(root: &std::path::Path) {
+        let config = serde_json::json!({
+            "version": 1,
+            "features": {},
+            "notes": crate::core::notes::NotesSettings {
+                engine: "scripts".into(),
+                script: Some(root.join("notes.ps1")),
+                ..Default::default()
+            }
+        });
+        fs::write(
+            root.join("config.json"),
+            serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn ordinary_script_skips_short_meeting_and_leaves_it_ended() {
+        use crate::core::{meeting_parts, recording_guard};
+        isolate(|root| {
+            configure_script(root);
+            fs::write(root.join("notes.ps1"), "param([string[]]$MeetingFolders)").unwrap();
+            let hex = root.join("meetings");
+            let part = hex.join("100-1");
+            fs::create_dir_all(&part).unwrap();
+            fs::write(
+                part.join("manifest.json"),
+                r#"{"status":"complete","created_at_ms":100,"duration_ms":10000}"#,
+            )
+            .unwrap();
+            fs::write(part.join("transcript.ndjson"), r#"{"start_ms":0,"end_ms":1000,"text":"Synthetic transcript","source":"microphone"}"#).unwrap();
+            let mut meeting = meeting_parts::Meeting::pending(root, 100).unwrap();
+            meeting.resume(root, "100-1", 100).unwrap();
+            meeting.pause(root).unwrap();
+            meeting.prepare_notes(root, &hex).unwrap();
+            let id = &meeting.id;
+            assert_eq!(
+                recording_guard::eligibility(root, &meeting_parts::inputs(root), id).unwrap(),
+                recording_guard::Eligibility::Short
+            );
+            assert!(matches!(generate_meeting(id), Ok(None)));
+            assert_eq!(
+                meeting_parts::read(root, id).unwrap().unwrap().phase,
+                meeting_parts::Phase::Ended
+            );
+            assert!(!recording_guard::is_kept(root, id));
+        });
+    }
+
+    #[test]
+    fn started_script_stays_accepted_when_keep_fails() {
+        isolate(|root| {
+            let id = "1793946600000-2";
+            fs::create_dir_all(root.join("local")).unwrap();
+            fs::write(root.join("local/recording-guard"), b"blocked").unwrap();
+            let mut started = false;
+            dispatch_script(
+                root,
+                Some(id),
+                Pipeline::Generate { short: true },
+                false,
+                || {
+                    started = true;
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert!(started);
+            assert!(!crate::core::recording_guard::is_kept(root, id));
+        });
+    }
+
     #[test]
     fn short_script_keeps_only_after_dispatch() {
         isolate(|root| {
@@ -1284,20 +1369,7 @@ mod pipeline_tests {
     fn missing_script_refuses_short_override_without_keeping_recording() {
         isolate(|root| {
             let id = "1793946600000-2";
-            let config = serde_json::json!({
-                "version": 1,
-                "features": {},
-                "notes": crate::core::notes::NotesSettings {
-                    engine: "scripts".into(),
-                    script: Some(root.join("notes.ps1")),
-                    ..Default::default()
-                }
-            });
-            fs::write(
-                root.join("config.json"),
-                serde_json::to_vec(&config).unwrap(),
-            )
-            .unwrap();
+            configure_script(root);
             let result = generate_short_meeting(id);
             assert_eq!(
                 result.err().unwrap().to_string(),
