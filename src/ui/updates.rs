@@ -357,12 +357,17 @@ impl State {
         })
     }
     pub fn update_status(&mut self, status: Status) {
-        if status
-            .channel
-            .as_deref()
-            .is_some_and(|name| !name.eq_ignore_ascii_case(channel_label(self.updates.channel)))
+        self.update_status_with_channel(status, updates::channel);
+    }
+    fn update_status_with_channel(&mut self, status: Status, selected: impl FnOnce() -> Channel) {
+        if let Some(name) = status.channel.as_deref()
+            && !name.eq_ignore_ascii_case(channel_label(self.updates.channel))
         {
-            return;
+            let current = selected();
+            if !name.eq_ignore_ascii_case(channel_label(current)) {
+                return;
+            }
+            self.updates.channel = current;
         }
         let preparing = applying_phase(&status.phase);
         if self.updates.applying && !preparing {
@@ -1608,6 +1613,34 @@ mod listener_tests {
             assert_eq!(updates.listener.error.as_deref(), Some("mismatched task"));
         }
     }
+    #[test]
+    fn lost_channel_finishes_check_but_a_previous_channels_reply_is_ignored() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        let fallback = Channel::DEFAULT_UPDATE;
+        let choice = if fallback == Channel::Dev {
+            Channel::Stable
+        } else {
+            Channel::Dev
+        };
+        state.updates.channel = choice;
+        state.updates.status.phase = Phase::Checking;
+        let reply = || Status {
+            channel: Some(channel_label(fallback).to_ascii_lowercase()),
+            phase: Phase::Idle,
+            ..Status::default()
+        };
+
+        state.update_status_with_channel(reply(), || choice);
+        assert_eq!(state.updates.channel, choice);
+        assert_eq!(state.updates.status.phase, Phase::Checking);
+
+        state.update_status_with_channel(reply(), || fallback);
+        assert_eq!(state.updates.channel, fallback);
+        assert_eq!(state.updates.status.phase, Phase::Idle);
+        assert!(!busy(&state.updates.status));
+    }
+
     #[test]
     fn channel_row_names_the_local_feed_override() {
         let folder = std::path::Path::new("E:/Sidenote updates");

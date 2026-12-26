@@ -755,9 +755,7 @@ impl State {
         self.rebuild_nav();
         self.refresh_list();
         self.rebuild_tasks();
-        if self.finder.is_some() {
-            self.finder_changed();
-        }
+        self.finder_refresh();
         self.request_refresh();
     }
 

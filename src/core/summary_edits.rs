@@ -11,7 +11,7 @@ use std::{
 };
 
 pub(super) const FILE: &str = "summary-edits.json";
-pub(super) const STALE: &str = "This note line changed. Your changes are kept.";
+pub const STALE: &str = "This note line changed. Your changes are kept.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,7 +44,7 @@ impl Field {
         }
     }
 
-    pub(super) fn read(self, summary: &Value) -> Option<String> {
+    pub fn read(self, summary: &Value) -> Option<String> {
         let value = summary.pointer(&self.pointer())?;
         if self == Self::Context {
             let parts = value.as_array()?;
