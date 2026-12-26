@@ -45,7 +45,13 @@ impl TextStamps {
                 .iter()
                 .map(|m| {
                     let mut hash = blake3::Hasher::new();
-                    for text in [&m.summary_raw, &m.draft_raw, &m.transcript_raw, &m.notes] {
+                    for text in [
+                        m.summary_raw.as_str(),
+                        m.summary.edited_raw.as_deref().unwrap_or_default(),
+                        &m.draft_raw,
+                        &m.transcript_raw,
+                        &m.notes,
+                    ] {
                         hash.update(&text.len().to_le_bytes());
                         hash.update(text.as_bytes());
                     }
@@ -82,6 +88,7 @@ impl TextStamps {
                             #[cfg(test)]
                             RAW_COMPARISONS.with(|count| count.set(count.get() + 1));
                             x.summary_raw == y.summary_raw
+                                && x.summary.edited_raw == y.summary.edited_raw
                                 && x.draft_raw == y.draft_raw
                                 && x.transcript_raw == y.transcript_raw
                                 && x.notes == y.notes
@@ -924,6 +931,52 @@ fn walk_checked(path: &Path, out: &mut Metadata, depth: usize, watched: Option<&
         walk_checked(&folder, out, depth + 1, None);
     }
 }
+#[test]
+fn point_edit_changes_background_metadata_and_only_its_meeting_stamp() {
+    use core::summary_edits::{Field, Store};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let local = root.join("meetings");
+    let peers = root.join("peers");
+    for id in ["100-200", "101-200"] {
+        let folder = local.join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("english-summary.json"),
+            br#"{"title":"Northwind","topics":[{"points":[{"text":"Original"}]}]}"#,
+        )
+        .unwrap();
+    }
+    let read = || {
+        let _scope = core::file_reads::Scope::begin();
+        let (meetings, errors) = core::scan_catalog(root, &local, &peers);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(meetings.len(), 2);
+        let stamps = TextStamps::read(&meetings);
+        (
+            meetings,
+            stamps,
+            background_metadata_in(root, &local, &peers, &[]),
+        )
+    };
+    let (before, stamps, metadata) = read();
+    let folder = local.join("100-200");
+    let store = Store::new(root, &folder, "100-200");
+    let point = Field::Point(0, 0);
+    store
+        .save(point, &store.current(point).unwrap(), "Updated")
+        .unwrap();
+    let (after, mut incoming, updated) = read();
+    assert!(metadata != updated);
+    for (a, b) in before.iter().zip(&after) {
+        assert_eq!(a.id, b.id);
+        assert_eq!(a.summary_raw, b.summary_raw);
+        assert_eq!(stamps.get(a) != incoming.get(b), a.id == "100-200");
+    }
+    assert!(!stamps.same(&before, &mut incoming, &after));
+    assert!(!TextStamps::default().same(&before, &mut incoming, &after));
+}
+
 #[cfg(test)]
 fn meeting_metadata(watched: &Watched) -> Metadata {
     meeting_metadata_in(&core::state_dir(), &core::meetings_dir(), watched)
