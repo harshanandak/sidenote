@@ -305,11 +305,12 @@ pub(super) fn status_chip(
                 .key("meeting-missing-transcript"),
         );
     }
-    let live_only = m
-        .device
-        .is_none()
-        .then(|| core::retranscribe::live_only_audio(&m.id))
-        .flatten();
+    let live_only = s
+        .transcribe
+        .live_only
+        .as_ref()
+        .filter(|(id, _)| id == &m.id && m.device.is_none())
+        .map(|(_, audio)| *audio);
     let limited = m.interrupted || live_only.is_some();
     let warning = || {
         if let Some(audio) = live_only {
@@ -3696,29 +3697,41 @@ mod tests {
         if reading_test_in_parent("live_only_notice_tracks_saved_audio_and_replacement") {
             return;
         }
+        let refresh = |rt: &mut Runtime<State>| {
+            rt.update(|s, _| {
+                let options = s.refresh_options();
+                s.apply_event(crate::ui::Event::Refreshed(crate::ui::refresh::Result {
+                    generation: core::mutation_generation(),
+                    options,
+                    data: Some(Box::new(crate::ui::refresh::Data::read(options))),
+                }));
+            });
+            settle_reading(rt);
+        };
         let id = header_fixture(1893, false, true, None);
         let folder = core::meetings_dir().join(&id);
         let path = folder.join("manifest.json");
-        let original = serde_json::json!({"status": "complete"});
+        let original: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
         section_absent(&rt, "meeting-live-only");
         let mut manifest = original.clone();
         manifest[core::retranscribe::LIVE_ONLY] = true.into();
         std::fs::write(&path, manifest.to_string()).unwrap();
         std::fs::write(folder.join("system.wav"), b"audio").unwrap();
-        settle_reading(&mut rt);
+        refresh(&mut rt);
         assert_eq!(
             element(&rt, "meeting-live-only").text.as_deref(),
             Some("This transcript uses live text only. Some words may be missing.")
         );
         std::fs::remove_file(folder.join("system.wav")).unwrap();
-        settle_reading(&mut rt);
+        refresh(&mut rt);
         assert_eq!(
             element(&rt, "meeting-live-only").text.as_deref(),
             Some("Only the live transcript was saved. Some words may be missing.")
         );
         std::fs::write(path, original.to_string()).unwrap();
-        settle_reading(&mut rt);
+        refresh(&mut rt);
         section_absent(&rt, "meeting-live-only");
         isolated_process::acknowledge_pass();
     }
