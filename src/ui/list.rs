@@ -3137,9 +3137,7 @@ mod tests {
     }
 
     fn company_form_open(rt: &rune::Runtime<State>) -> bool {
-        rt.elements()
-            .iter()
-            .any(|e| !e.exiting && e.key.as_deref() == Some("company-editor"))
+        element_shown(rt, "company-editor")
     }
 
     #[test]
@@ -3427,14 +3425,14 @@ mod tests {
         closed
     }
 
-    fn prompt_shown(rt: &rune::Runtime<State>, key: &str) -> bool {
+    fn element_shown(rt: &rune::Runtime<State>, key: &str) -> bool {
         rt.elements()
             .iter()
             .any(|e| !e.exiting && e.key.as_deref() == Some(key))
     }
 
     fn company_prompt(rt: &rune::Runtime<State>) -> bool {
-        prompt_shown(rt, "company-close-dialog")
+        element_shown(rt, "company-close-dialog")
     }
 
     #[test]
@@ -3692,11 +3690,11 @@ mod tests {
         settle(&mut rt);
 
         ask_to_close(&mut rt);
-        assert!(prompt_shown(&rt, "personal-discard"));
+        assert!(element_shown(&rt, "personal-discard"));
         assert!(!company_prompt(&rt));
         tap(&mut rt, "personal-discard");
         assert!(company_prompt(&rt));
-        assert!(!prompt_shown(&rt, "add-close-dialog"));
+        assert!(!element_shown(&rt, "add-close-dialog"));
         tap(&mut rt, "company-close-keep");
         assert!(!app_closed());
         assert_eq!(rt.state.companies.notes.text, "Call on Monday");
@@ -3705,7 +3703,7 @@ mod tests {
         ask_to_close(&mut rt);
         tap(&mut rt, "company-close-discard");
         assert!(!company_prompt(&rt));
-        assert!(prompt_shown(&rt, "add-close-dialog"));
+        assert!(element_shown(&rt, "add-close-dialog"));
         assert!(!app_closed());
         tap(&mut rt, "add-close-keep");
         assert!(!app_closed());
