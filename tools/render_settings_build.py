@@ -341,6 +341,10 @@ CLOUD_ASK_JOBS=[('cloud-ask','settings-cloud-ask',1280,'dark',1400,None),('cloud
 # The legacy search proof keeps its original viewport and recorded interaction.
 SETTINGS_SEARCH_EVENTS=json.loads((ROOT/'tools/ui-scripts/settings-search.json').read_text())['events'][:-1]
 EXTRA_PICTURE_JOBS=[
+ ('project-overview','project-overview',1320,'light',900,None),
+ ('project-tasks','project-tasks',1320,'light',900,None),
+ ('project-meetings','project-meetings',1320,'light',900,None),
+ ('project-long-name','project-long-name',390,'light',900,None),
  ('people-suggestion','people-suggestion',1280,'dark',1800,None),
  ('search','settings-search',1280,'light',800,SETTINGS_SEARCH_EVENTS),
 ]
