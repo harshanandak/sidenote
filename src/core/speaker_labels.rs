@@ -13,6 +13,7 @@ use std::ops::{Range, RangeInclusive};
 use std::sync::{Arc, Mutex, Weak};
 use std::{borrow::Cow, collections::BTreeMap, io, path::Path};
 pub(crate) const FILE: &str = "speaker-labels.json";
+const FIRST_JOIN_BACKUP: &str = "speaker-labels.join-backup.json";
 const SCHEMA_SCOPED: u32 = 4;
 const SCHEMA: u32 = SCHEMA_SCOPED;
 type Fps = BTreeMap<String, String>;
@@ -121,6 +122,45 @@ pub(crate) struct Labels {
     #[serde(skip)]
     disk: Option<(Words, String, String, Box<Self>)>,
 }
+#[derive(Deserialize, Serialize)]
+struct FirstJoinBackup {
+    previous: String,
+    target_hash: String,
+}
+fn transcript_hash(folder: &Path) -> Option<String> {
+    file_reads::read(
+        &folder.join("english-transcript.md"),
+        super::live::ROLLING_MAX_BYTES,
+    )
+    .ok()
+    .map(|b| blake3::hash(&b).to_hex().to_string())
+}
+fn read_first_join_backup(folder: &Path) -> io::Result<Option<FirstJoinBackup>> {
+    let bytes = match file_reads::read(&folder.join(FIRST_JOIN_BACKUP), 4 * 1024 * 1024) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+fn remove_first_join_backup(folder: &Path) -> io::Result<()> {
+    match std::fs::remove_file(folder.join(FIRST_JOIN_BACKUP)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+fn recover_first_join(folder: &Path) -> io::Result<()> {
+    let Some(backup) = read_first_join_backup(folder)? else {
+        return Ok(());
+    };
+    if transcript_hash(folder).as_deref() != Some(backup.target_hash.as_str()) {
+        store_io::atomic_write(&folder.join(FILE), backup.previous.as_bytes())?;
+    }
+    remove_first_join_backup(folder)
+}
 impl Labels {
     /// A missing or unreadable file leaves the recorded labels as they are.
     pub(crate) fn load(folder: &Path) -> Self {
@@ -130,14 +170,12 @@ impl Labels {
     pub(crate) fn load_in((st, hex): Dirs<'_>, folder: &Path) -> Self {
         let id = part_id(folder, st);
         let expected_uuid = id.and_then(|id| expected_meeting_uuid(st, None, id));
-        Self::read(folder).unwrap_or_default().with_loaded(
-            id.is_some(),
-            expected_uuid.as_deref(),
-            || {
+        Self::read_for_load(folder, id.is_some())
+            .unwrap_or_default()
+            .with_loaded(id.is_some(), expected_uuid.as_deref(), || {
                 let (pair, rows) = read_pair((st, hex), folder, id, None).ok()?;
                 Some((pair, rows.map(Arc::new)))
-            },
-        )
+            })
     }
     fn is_scoped(&self) -> bool {
         self.schema >= SCHEMA_SCOPED || !self.scopes.is_empty()
@@ -204,18 +242,33 @@ impl Labels {
     fn read(folder: &Path) -> io::Result<Self> {
         Self::read_supported(folder, SCHEMA)
     }
+    fn read_for_load(folder: &Path, joined: bool) -> io::Result<Self> {
+        if joined
+            && let Some(backup) = read_first_join_backup(folder)?
+            && transcript_hash(folder).as_deref() != Some(backup.target_hash.as_str())
+        {
+            return Self::read_bytes(backup.previous.as_bytes());
+        }
+        Self::read(folder)
+    }
+    fn read_bytes(bytes: &[u8]) -> io::Result<Self> {
+        Self::read_bytes_supported(bytes, SCHEMA)
+    }
+    fn read_bytes_supported(bytes: &[u8], max_schema: u32) -> io::Result<Self> {
+        if serde_json::from_slice::<SchemaHeader>(bytes)?.schema > max_schema {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "schema"));
+        }
+        let labels: Self = serde_json::from_slice(bytes)?;
+        validate_schema(&labels)?;
+        Ok(labels)
+    }
     fn read_supported(folder: &Path, max_schema: u32) -> io::Result<Self> {
         let bytes = match file_reads::read(&folder.join(FILE), 4 * 1024 * 1024) {
             Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(e),
         };
-        if serde_json::from_slice::<SchemaHeader>(&bytes)?.schema > max_schema {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "schema"));
-        }
-        let labels: Self = serde_json::from_slice(&bytes)?;
-        validate_schema(&labels)?;
-        Ok(labels)
+        Self::read_bytes_supported(&bytes, max_schema)
     }
     fn write_schema(&self) -> u32 {
         if self
@@ -1459,18 +1512,87 @@ fn bound(labels: &Labels) -> Vec<(String, String)> {
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
 }
+/// Runs a joined transcript write while migrating provable legacy names with crash recovery.
+pub(crate) fn write_joined<T>(
+    (state, hex): Dirs<'_>,
+    id: &str,
+    folder: &Path,
+    part_count: usize,
+    target_transcript: &[u8],
+    publish: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    if part_count <= 1 {
+        return publish();
+    }
+    let _lock = lock(state, id)?;
+    recover_first_join(folder)?;
+    if !folder.join(FILE).try_exists()? {
+        return publish();
+    }
+    let previous = file_reads::read(&folder.join(FILE), 4 * 1024 * 1024)?;
+    let current = Labels::read_bytes(&previous)?;
+    let expected = expected_meeting_uuid(state, None, id);
+    if !current.matches_meeting(expected.as_deref()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "meeting_uuid"));
+    }
+    if current.is_scoped() {
+        return publish();
+    }
+    let mut next = current;
+    next.scoped = true;
+    next.schema = SCHEMA_SCOPED;
+    match read_pair((state, hex), folder, Some(id), None).ok() {
+        Some(((raw, rec), Some(table)))
+            if !raw.is_empty() && next.check_legacy_tokens(|| Ok(&raw)).is_ok() =>
+        {
+            next.migrate_to_scopes(&raw, &rec, &table);
+            next.words_fingerprint = Some(Words::of(&rec).hex());
+            next.diarization_fingerprint = Some(Diarization::of(&raw).hex());
+        }
+        _ => {
+            next.clear_legacy();
+            next.scopes.clear();
+        }
+    }
+    let previous_text = String::from_utf8(previous.clone())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let backup = FirstJoinBackup {
+        previous: previous_text,
+        target_hash: blake3::hash(target_transcript).to_hex().to_string(),
+    };
+    store_io::write(&folder.join(FIRST_JOIN_BACKUP), &backup)?;
+    if let Err(err) = next.save(folder) {
+        let _ = remove_first_join_backup(folder);
+        return Err(err);
+    }
+    let result = publish();
+    if result.is_err() {
+        let _ = store_io::atomic_write(&folder.join(FILE), &previous);
+    }
+    let _ = remove_first_join_backup(folder);
+    result
+}
 /// Invalidates legacy flat speaker-label maps before joined transcript text is published.
+#[cfg(test)]
 pub(crate) fn guard_first_join(
     state: &Path,
     id: &str,
     folder: &Path,
     part_count: usize,
 ) -> io::Result<()> {
-    if part_count <= 1 || !folder.join(FILE).try_exists()? {
-        return Ok(());
-    }
-    let _lock = lock(state, id)?;
-    guard_first_join_locked(&_lock, folder, part_count)
+    let current_bytes = file_reads::read(
+        &folder.join("english-transcript.md"),
+        super::live::ROLLING_MAX_BYTES,
+    )
+    .unwrap_or_default();
+    write_joined(
+        (state, &super::meetings_dir()),
+        id,
+        folder,
+        part_count,
+        &current_bytes,
+        || Ok(()),
+    )
 }
 /// Same guard when the caller already holds [`lock`].
 pub(crate) fn guard_first_join_locked(
@@ -1558,6 +1680,9 @@ fn change_target_in((state, hex): Dirs<'_>, (m, t, c, p): TargetEdit<'_>) -> Res
     let _claim = claim.flatten().ok_or(FAILED)?;
     let _lock = lock(state, &m.id).map_err(|_| FAILED)?;
     err(swap_pending(&m.folder), RESTORE_FIRST)?;
+    if part_id(&m.folder, state).is_some() {
+        recover_first_join(&m.folder).map_err(|_| FAILED)?;
+    }
     let ((raw, recorded), current) = raw_and_recorded((state, hex), &m.folder, Some(&m.id))
         .map_err(|_| "Could not read the meeting transcript. Try again.")?;
     let (words, diar) = (Words::of(&recorded), Diarization::of(&raw));
@@ -4369,6 +4494,80 @@ mod tests {
         });
         let stignore = include_str!("../../docs/sync/meetings.stignore");
         assert!(!stignore.contains(FILE));
+    }
+
+    #[test]
+    fn write_joined_migrates_provable_entries_rolls_back_and_recovers_crash() {
+        let right = RIGHT.replace("s1", "s2");
+        joined_pair_fixture(LEFT, &right, &[LEFT.len(), LEFT.len() + right.len()], |m| {
+            let state = super::super::state_dir();
+            let hex = super::super::meetings_dir();
+            let folder = &m.folder;
+            let raw = format!("{LEFT}{right}");
+            let fps = cluster_fps(&raw, &raw);
+            let legacy = serde_json::json!({
+                "schema": 2,
+                "names": {"s1": "Priya"},
+                "people": {"s1": "person-priya"},
+                "words_fingerprint": Words::of(&raw).hex(),
+                "diarization_fingerprint": Diarization::of(&raw).hex(),
+                "cluster_fingerprints": fps
+            })
+            .to_string();
+            fs::write(folder.join(FILE), &legacy).unwrap();
+
+            let fail = write_joined((&state, &hex), &m.id, folder, 2, raw.as_bytes(), || {
+                Err::<(), _>(io::Error::other("publish failed"))
+            });
+            assert!(fail.is_err());
+            assert_eq!(fs::read_to_string(folder.join(FILE)).unwrap(), legacy);
+            assert!(!folder.join(FIRST_JOIN_BACKUP).exists());
+
+            let next_raw = format!("{raw}[00:00:03.000] s2 (English): Later\n");
+            let backup = FirstJoinBackup {
+                previous: legacy.clone(),
+                target_hash: blake3::hash(next_raw.as_bytes()).to_hex().to_string(),
+            };
+            store_io::write(&folder.join(FIRST_JOIN_BACKUP), &backup).unwrap();
+            let crashed = Labels {
+                schema: SCHEMA_SCOPED,
+                scoped: true,
+                ..Labels::default()
+            };
+            store_io::write(&folder.join(FILE), &crashed).unwrap();
+            assert_eq!(
+                Labels::load_in((&state, &hex), folder).shown_scoped(
+                    2,
+                    "100-1",
+                    &SpeakerKey::Cluster("s1".into()),
+                    "Them"
+                ),
+                "Priya"
+            );
+            recover_first_join(folder).unwrap();
+            assert_eq!(fs::read_to_string(folder.join(FILE)).unwrap(), legacy);
+            assert!(!folder.join(FIRST_JOIN_BACKUP).exists());
+
+            write_joined((&state, &hex), &m.id, folder, 2, raw.as_bytes(), || Ok(())).unwrap();
+            let migrated: Labels = Labels::read(folder).unwrap();
+            assert_eq!(migrated.schema, SCHEMA_SCOPED);
+            assert!(migrated.names.is_empty());
+            assert_eq!(migrated.scopes.len(), 1);
+            assert_eq!(migrated.scopes[0].part_id, "100-1");
+            assert_eq!(
+                Labels::load_in((&state, &hex), folder).shown_scoped(
+                    2,
+                    "100-1",
+                    &SpeakerKey::Cluster("s1".into()),
+                    "Them"
+                ),
+                "Priya"
+            );
+
+            let saved_v4 = fs::read_to_string(folder.join(FILE)).unwrap();
+            write_joined((&state, &hex), &m.id, folder, 2, raw.as_bytes(), || Ok(())).unwrap();
+            assert_eq!(fs::read_to_string(folder.join(FILE)).unwrap(), saved_v4);
+        });
     }
 
     fn write_part_manifest(hex: &Path, id: &str, name: &str) {

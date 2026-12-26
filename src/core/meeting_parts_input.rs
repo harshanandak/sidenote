@@ -488,6 +488,7 @@ impl Meeting {
         if !external {
             self.publish_prepared_with_lock(
                 root,
+                hex,
                 &folder,
                 &manifest,
                 &transcript,
@@ -501,6 +502,7 @@ impl Meeting {
         let result = store_io::atomic_write(&sidecar, &baselines).and_then(|()| {
             self.publish_prepared_with_lock(
                 root,
+                hex,
                 &folder,
                 &manifest,
                 &transcript,
@@ -528,50 +530,51 @@ impl Meeting {
         transcript: &str,
         record: &Path,
     ) -> io::Result<()> {
-        self.publish_prepared_with_lock(root, folder, manifest, transcript, record, None)
+        self.publish_prepared_with_lock(root, root, folder, manifest, transcript, record, None)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn publish_prepared_with_lock(
         &mut self,
         root: &Path,
+        hex: &Path,
         folder: &Path,
         manifest: &Value,
         transcript: &str,
         record: &Path,
         labels_lock: Option<&store_io::LockGuard>,
     ) -> io::Result<()> {
+        let id = self.id.clone();
+        let part_count = self.parts.len();
+        let rendered = super::super::notes::render_joined_transcript(transcript);
+        let write_files = || {
+            store_io::atomic_write(&folder.join("transcript.ndjson"), transcript.as_bytes())?;
+            store_io::write(&folder.join("manifest.json"), manifest)?;
+            store_io::write(&folder.join("sidenote-parts.json"), &self.parts)?;
+            store_io::atomic_write(&folder.join("english-transcript.md"), rendered.as_bytes())?;
+            #[cfg(test)]
+            if FAIL_PREPARE_COMMIT.replace(false) {
+                return Err(io::Error::other("Synthetic preparation commit failure"));
+            }
+            self.phase = Phase::Ended;
+            self.requested_parts = self.parts.len();
+            self.save_record_locked(record, None)?;
+            Ok(())
+        };
         match labels_lock {
             Some(guard) => {
-                crate::core::speaker_labels::guard_first_join_locked(
-                    guard,
-                    folder,
-                    self.parts.len(),
-                )?;
+                crate::core::speaker_labels::guard_first_join_locked(guard, folder, part_count)?;
+                write_files()
             }
-            None => {
-                crate::core::speaker_labels::guard_first_join(
-                    root,
-                    &self.id,
-                    folder,
-                    self.parts.len(),
-                )?;
-            }
+            None => crate::core::speaker_labels::write_joined(
+                (root, hex),
+                &id,
+                folder,
+                part_count,
+                rendered.as_bytes(),
+                write_files,
+            ),
         }
-        store_io::atomic_write(&folder.join("transcript.ndjson"), transcript.as_bytes())?;
-        store_io::write(&folder.join("manifest.json"), manifest)?;
-        store_io::write(&folder.join("sidenote-parts.json"), &self.parts)?;
-        store_io::atomic_write(
-            &folder.join("english-transcript.md"),
-            super::super::notes::render_joined_transcript(transcript).as_bytes(),
-        )?;
-        #[cfg(test)]
-        if FAIL_PREPARE_COMMIT.replace(false) {
-            return Err(io::Error::other("Synthetic preparation commit failure"));
-        }
-        self.phase = Phase::Ended;
-        self.requested_parts = self.parts.len();
-        self.save_record_locked(record, None)?;
-        Ok(())
     }
     pub fn prepared_text(&self, hex: &Path, raw: String) -> String {
         if !raw.contains("] s") {

@@ -117,20 +117,34 @@ fn waiting() -> io::Error {
         store_io::UserMessage("routing_pending".into()),
     )
 }
-fn publish(root: &Path, id: &str, folder: &Path, reading: Reading) -> io::Result<Chosen> {
-    core::speaker_labels::guard_first_join(root, id, folder, reading.parts.len())?;
+fn publish(
+    root: &Path,
+    hex: &Path,
+    id: &str,
+    folder: &Path,
+    reading: Reading,
+) -> io::Result<Chosen> {
     let bytes = serde_json::to_vec(&reading)?;
     let revision = blake3::hash(&bytes).to_hex().to_string();
-    store_io::atomic_write(
-        &root
-            .join("local/joined-transcripts")
-            .join(id)
-            .join(format!("{revision}.json")),
-        &bytes,
-    )?;
-    store_io::atomic_write(
-        &folder.join("english-transcript.md"),
+    core::speaker_labels::write_joined(
+        (root, hex),
+        id,
+        folder,
+        reading.parts.len(),
         reading.text.as_bytes(),
+        || {
+            store_io::atomic_write(
+                &root
+                    .join("local/joined-transcripts")
+                    .join(id)
+                    .join(format!("{revision}.json")),
+                &bytes,
+            )?;
+            store_io::atomic_write(
+                &folder.join("english-transcript.md"),
+                reading.text.as_bytes(),
+            )
+        },
     )?;
     Ok(Some(reading.stored(revision)))
 }
@@ -193,8 +207,19 @@ pub(super) fn chosen_with(
     };
     if let Some(pin) = chosen {
         if let Some(reading) = pinned(root, id, pin)? {
-            core::speaker_labels::guard_first_join(root, id, folder, reading.4.len())?;
-            store_io::atomic_write(&folder.join("english-transcript.md"), reading.1.as_bytes())?;
+            core::speaker_labels::write_joined(
+                (root, hex),
+                id,
+                folder,
+                reading.4.len(),
+                reading.1.as_bytes(),
+                || {
+                    store_io::atomic_write(
+                        &folder.join("english-transcript.md"),
+                        reading.1.as_bytes(),
+                    )
+                },
+            )?;
             return Ok(Some(reading));
         }
         let config = if retained.is_some() {
@@ -214,6 +239,7 @@ pub(super) fn chosen_with(
         }
         return publish(
             root,
+            hex,
             id,
             folder,
             Reading {
@@ -305,7 +331,7 @@ pub(super) fn chosen_with(
     } else {
         Language::EnglishOnly
     });
-    publish(root, id, folder, reading)
+    publish(root, hex, id, folder, reading)
 }
 
 #[cfg(test)]
@@ -331,7 +357,7 @@ mod tests {
             parts: vec![("100-1".into(), "r1".into()), ("200-2".into(), "r2".into())],
             language: Some(Language::EnglishOnly),
         };
-        let err = publish(root, id, &folder, reading).unwrap_err();
+        let err = publish(root, root, id, &folder, reading).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Unsupported);
         assert_eq!(
             std::fs::read(folder.join("english-transcript.md")).unwrap(),
