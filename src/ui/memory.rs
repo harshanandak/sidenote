@@ -137,6 +137,7 @@ pub struct MemState {
     ledger_cache: RefCell<Option<ledger::CachedLedger>>,
     teams: sidenote::core::Teams,
     affiliations: sidenote::core::people::Affiliations,
+    more_open: bool,
     pub filter_menu: bool,
     filters_loaded: bool,
     collapsed: Vec<RecordType>,
@@ -228,6 +229,7 @@ impl Default for MemState {
             ledger_cache: RefCell::new(None),
             teams: sidenote::core::Teams::default(),
             affiliations: sidenote::core::people::Affiliations::default(),
+            more_open: false,
             filter_menu: false,
             filters_loaded: false,
             collapsed: vec![],
@@ -940,7 +942,44 @@ impl State {
             && std::mem::take(&mut self.memory.prepare_after_refresh)
             && self.on_memory()
         {
+            self.select_initial_proposal();
             self.migration_prepare(false);
+        }
+    }
+
+    fn select_initial_proposal(&mut self) {
+        let (_, _, overlay) = split_geometry(self, true);
+        let m = &mut self.memory;
+        if overlay
+            || !m.migrated
+            || m.tab != Tab::Review
+            || m.layout() != layout::EffectiveLayout::List
+            || m.panel
+            || m.editing
+            || m.dirty_proposal().is_some()
+            || m.keyboard
+            || m.settle_all
+        {
+            return;
+        }
+        let selected = layout::proposals(m, m.kind)
+            .find(|pp| {
+                let pr = &pp.proposal;
+                if let Some(id) = &m.cursor {
+                    return &pr.id == id;
+                }
+                !unapplied_comment(pp)
+                    && (pr.op == ProposalOp::Add
+                        || pr
+                            .target_id
+                            .as_deref()
+                            .and_then(|id| m.record(id))
+                            .is_some_and(|r| pr.matches_target_version(r)))
+            })
+            .map(|pp| pp.proposal.id.clone());
+        if let Some(id) = selected {
+            m.cursor = Some(id);
+            m.panel = true;
         }
     }
 
@@ -980,11 +1019,15 @@ impl State {
             self.memory.meeting = prefs.memory_meeting;
             self.memory.filters_loaded = true;
         }
+        self.memory.more_open = false;
         self.memory.bulk_ask = None;
         self.memory.diary_claim_only = false;
         self.memory.settle_all = false;
         self.memory.settle_meeting = None;
-        self.memory.panel = self.memory.editing;
+        self.memory.panel = self.memory.editing || self.memory.dirty_proposal().is_some();
+        if self.memory.snapshot_loaded {
+            self.select_initial_proposal();
+        }
         self.memory.prepare_after_refresh = true;
         self.memory.warm_open = self.memory.snapshot_loaded;
         self.refresh_memory(true);
@@ -1521,11 +1564,12 @@ fn row_shell(
     id: String,
     p: Palette,
 ) -> El {
+    let proposal = key.starts_with("mprop-");
     let mut line = pressable(content)
         .key(key)
         .label(name)
         .w_full()
-        .px(Space::X8)
+        .px(if proposal { Space::X0 } else { Space::X8 })
         .radius(corner(Radius::ROW))
         .hover(p.chip)
         .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -1533,7 +1577,9 @@ fn row_shell(
                 super::ask::blur_other(tx);
             }
         });
-    if selected {
+    if selected && proposal {
+        line = line.fill(p.sel);
+    } else if selected {
         line = line
             .fill(p.sel)
             .child(el().w(Space::X2).h(18.0).radius(1.0).fill(p.ink).pin(
@@ -1652,29 +1698,64 @@ fn record_row(m: &MemState, r: &MemoryRecord, width: f32, edit_busy: bool, p: Pa
         .on_press(move |s: &mut State| s.open_memory_detail(&id, s.memory.diary_claim_only))
 }
 
+fn inbox_copy(claim: &str, day: Option<NaiveDate>) -> (Option<&str>, &str) {
+    let mut shown = claim.trim();
+    if let Some(day) = day {
+        for format in ["%Y-%m-%d", "%-d %b %Y", "%-d %b", "%B %-d, %Y"] {
+            let prefix = day.format(format).to_string();
+            if let Some(rest) = shown.strip_prefix(&prefix)
+                && rest.starts_with([' ', ':', '—', '–'])
+            {
+                if format == "%-d %b"
+                    && rest
+                        .trim_start()
+                        .bytes()
+                        .take_while(u8::is_ascii_digit)
+                        .count()
+                        == 4
+                {
+                    continue;
+                }
+                let rest = rest.trim_start_matches([' ', ':', '—', '–', '-']);
+                if !rest.is_empty() {
+                    shown = rest;
+                    break;
+                }
+            }
+        }
+    }
+    for separator in ["\n", ": ", " — ", " – "] {
+        if let Some((subject, question)) = shown.split_once(separator)
+            && !subject.trim().is_empty()
+            && question.trim().ends_with('?')
+        {
+            return (Some(subject.trim()), question.trim());
+        }
+    }
+    (None, shown)
+}
+
 fn proposal_row(s: &State, pp: &PendingProposal, p: Palette) -> El {
     let m = &s.memory;
     let pr = &pp.proposal;
     let selected = m.panel && m.cursor.as_deref() == Some(pr.id.as_str());
     let at_cursor = m.keyboard && m.cursor.as_deref() == Some(pr.id.as_str()) && !selected;
-    let claim = plain(pp.revision_text().unwrap_or(&pr.text));
-    let what = pr
-        .project
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| kind_one(pr.record_type));
-    let when = parse_day(&pp.created_at).map_or(String::new(), |d| d.format("%-d %b").to_string());
+    let claim = plain_multiline(pp.revision_text().unwrap_or(&pr.text));
+    let day = parse_day(&pp.created_at);
+    let (subject, question) = inbox_copy(&claim, day);
+    let when = day.map_or(String::new(), |d| d.format("%-d %b").to_string());
+    let copy = roles::Role {
+        weight: 400.0,
+        ..roles::COMPACT_SECTION
+    };
+    let time = roles::Role {
+        lh: copy.lh,
+        ..roles::SMALL
+    };
     let circle = el()
         .size(Space::X14, Space::X14)
         .radius(Radius::PILL)
-        .border(
-            1.4,
-            if pr.op == ProposalOp::Supersede {
-                p.warn
-            } else {
-                p.faint
-            },
-        )
+        .border(1.4, p.faint)
         .a11y_hidden();
     let content = row()
         .w_full()
@@ -1684,9 +1765,16 @@ fn proposal_row(s: &State, pp: &PendingProposal, p: Palette) -> El {
         .gap(Space::X10)
         .items_center()
         .child(circle)
-        .child(roles::SMALL.bold().line(what, p.ink).shrink())
-        .child(roles::SMALL.line(&claim, p.soft).grow(1.0).min_w(Space::X0))
-        .children((!when.is_empty()).then(|| roles::META.line(when, p.faint)));
+        .children(subject.map(|name| copy.bold().line(name, p.ink).shrink()))
+        .child(
+            copy.line(
+                question.replace('\n', " "),
+                if subject.is_some() { p.soft } else { p.ink },
+            )
+            .grow(1.0)
+            .min_w(Space::X0),
+        )
+        .children((!when.is_empty()).then(|| time.line(when, p.faint)));
     row_shell(
         content,
         format!("mprop-{}", pr.id),
@@ -2118,7 +2206,10 @@ fn proposal_list(s: &State, p: Palette) -> El {
             p,
         );
     }
-    let mut g = col().w_full().mt(Space::X6).gap(Space::X4);
+    let mut g = col().w_full().mt(Space::X6);
+    if m.tab == Tab::Review && m.panel && !split_geometry(s, true).2 {
+        g = g.max_w(560.0);
+    }
     for pp in proposals {
         g = g.child(super::ask::keep_caret(s, proposal_row(s, pp, p)));
     }
@@ -2260,7 +2351,7 @@ fn list_column(
                         .flex_wrap()
                         .gap(Space::X8)
                         .items_center()
-                        .child(layout::layout_control(s, narrow, p))
+                        .child(layout::layout_control(s, k, p, layer))
                         .child(landing::search(s, k, p).grow(1.0).min_w(Size::SEARCH_W)),
                 )
         } else {
@@ -2282,12 +2373,12 @@ fn list_column(
                         .flex_wrap()
                         .gap(Space::X8)
                         .items_center()
-                        .child(layout::layout_control(s, narrow, p))
+                        .child(layout::layout_control(s, k, p, layer))
                         .child(landing::search(s, k, p).w(Size::SEARCH_W)),
                 )
         };
         doc = doc.child(head.key("memory-head")).child(
-            layout::toolbar(s, k, p, layer, &counts, narrow)
+            layout::toolbar(s, p, &counts)
                 .key("memory-toolbar")
                 .mt(Space::X14)
                 .mb(Space::X6),
@@ -2307,9 +2398,13 @@ fn list_column(
             }
             layout::EffectiveLayout::Matrix => matrix::body(s, page_width, p),
             layout::EffectiveLayout::List => {
-                let mut list = col()
-                    .w_full()
-                    .child(proposal_list(s, p).key("memory-proposals-section"));
+                let list = col().w_full();
+                let list = if m.tab == Tab::Review {
+                    list.items_start()
+                } else {
+                    list
+                };
+                let mut list = list.child(proposal_list(s, p).key("memory-proposals-section"));
                 if !layout::pending_only(m.tab) {
                     list = list.child(
                         col()
@@ -3433,7 +3528,8 @@ fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Pa
     let target = pr.target_id.as_deref().and_then(|id| m.record(id));
     let target_text = target.and_then(|t| t.text.clone()).unwrap_or_default();
     let (action, selected_choice) = resolve_inbox_choice(m, pp);
-    let heading = plain(pp.revision_text().unwrap_or(&pr.text));
+    let claim = plain_multiline(pp.revision_text().unwrap_or(&pr.text));
+    let (_, heading) = inbox_copy(&claim, parse_day(&pp.created_at));
     let primary_effect = match pr.op {
         ProposalOp::Add => "Saves this to Memory",
         ProposalOp::Confirm => "Confirms with the new source",
@@ -4246,7 +4342,36 @@ mod refresh_tests {
         }
     }
 
-    /// The chosen layout's bolder name makes its button half a pixel wider, so a pixel is allowed.
+    #[test]
+    fn memory_overflow_keyboard_opens_each_view_and_picker() {
+        for width in [360.0, 1320.0] {
+            let state = memory_page_state(true);
+            state.sidebar_open.set(width > 1000.0);
+            let mut rt = render_memory_page(state, width);
+            for (suffix, choice) in [
+                ("Deck", layout::LayoutChoice::Deck),
+                ("Matrix", layout::LayoutChoice::Matrix),
+                ("Ledger", layout::LayoutChoice::Ledger),
+                ("List", layout::LayoutChoice::List),
+            ] {
+                press_memory_button(&mut rt, "memory-layout");
+                let key = format!("memory-layout-{suffix}");
+                let [x, _, w, _] = page_rect(&rt, &key);
+                assert!(x >= 0.0 && x + w <= width);
+                press_memory_button(&mut rt, &key);
+                assert_eq!(rt.state.memory.layout_choice, choice);
+                assert!(!rt.state.memory.more_open);
+            }
+            press_memory_button(&mut rt, "memory-layout");
+            press_memory_button(&mut rt, "memory-person-pill");
+            assert!(rt.find("memory-person-search").is_some());
+            select_memory_item(&mut rt, "All people");
+            press_memory_button(&mut rt, "memory-layout");
+            press_memory_button(&mut rt, "memory-filter");
+            assert!(has_text(&rt, "Type"));
+        }
+    }
+
     #[test]
     fn choosing_a_memory_layout_keeps_the_switcher_and_tabs_in_place() {
         for width in [1536.0, 900.0, 390.0] {
@@ -4263,8 +4388,8 @@ mod refresh_tests {
                 let mut rt = render_memory_page(state, width);
                 let place = |rt: &Runtime<State>| {
                     [
-                        "memory-layout-List",
-                        "memory-layout-Deck",
+                        "memory-layout",
+                        "memory-view-Accepted",
                         "memory-view-Pending",
                         "mem-search",
                     ]
@@ -4272,6 +4397,7 @@ mod refresh_tests {
                 };
                 let before = place(&rt);
                 for key in ["Deck", "Matrix", "Ledger", "List"] {
+                    click_memory_key(&mut rt, "memory-layout");
                     click_memory_key(&mut rt, &format!("memory-layout-{key}"));
                     let now = place(&rt);
                     assert!(
@@ -5101,6 +5227,7 @@ mod refresh_tests {
         state.store.root = root.path().to_owned();
         state.memory = memory;
         let mut rt = render_memory_page(state, 1320.0);
+        click_memory_key(&mut rt, "memory-layout");
         click_memory_key(&mut rt, "memory-filter");
         select_memory_item(&mut rt, "Decisions (2)");
         assert_eq!(rt.state.memory.kind, Some(RecordType::Decision));
@@ -5155,6 +5282,7 @@ mod refresh_tests {
             s.memory.edit = TextEdit::new("Synthetic draft");
         });
         click_memory_key(&mut rt, "memory-view-Pending");
+        click_memory_key(&mut rt, "memory-layout");
         click_memory_key(&mut rt, "memory-filter");
         select_memory_item(&mut rt, "Retired and superseded");
         assert_eq!(rt.state.memory.tab, Tab::All);
@@ -5169,6 +5297,7 @@ mod refresh_tests {
             ("Retired and superseded", "retired"),
         ] {
             click_memory_key(&mut rt, "memory-view-Pending");
+            click_memory_key(&mut rt, "memory-layout");
             click_memory_key(&mut rt, "memory-filter");
             assert_checked_state(&rt, None);
             select_memory_item(&mut rt, label);
@@ -5181,9 +5310,10 @@ mod refresh_tests {
             let prefs = sidenote::core::UiPrefs::load(root.path());
             assert!(!prefs.memory_pending);
             assert_eq!(prefs.memory_kind, Some(RecordType::Decision));
+            click_memory_key(&mut rt, "memory-layout");
             click_memory_key(&mut rt, "memory-filter");
             assert_checked_state(&rt, Some(label));
-            click_memory_key(&mut rt, "memory-filter");
+            click_memory_key(&mut rt, "memory-layout");
         }
         assert!(rt.find("memory-clear-state").is_some());
         click_memory_key(&mut rt, "memory-view-Pending");
@@ -5222,6 +5352,7 @@ mod refresh_tests {
         assert!(sidenote::core::UiPrefs::load(root.path()).memory_pending);
         assert_eq!(launch().state.memory.tab, Tab::Review);
         saved_all.save(root.path()).unwrap();
+        press_memory_button(&mut rt, "memory-layout");
         press_memory_button(&mut rt, "memory-filter");
         select_memory_item(&mut rt, "Decisions (2)");
         let prefs = sidenote::core::UiPrefs::load(root.path());
@@ -5238,9 +5369,11 @@ mod refresh_tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.find("mprop-sample").is_some() && rt.find("memory-deck-card").is_none());
+        press_memory_button(&mut rt, "memory-layout");
         assert!(rt.find("memory-layout-List").is_some());
         press_memory_button(&mut rt, "memory-layout-Matrix");
         assert!(rt.find("memory-matrix").is_some());
+        press_memory_button(&mut rt, "memory-layout");
         press_memory_button(&mut rt, "memory-layout-List");
         assert!(rt.find("mprop-sample").is_some());
     }
@@ -5328,6 +5461,7 @@ mod refresh_tests {
             assert_eq!(saved(), expected(false, "Contoso"));
             press_memory_button(&mut rt, "memory-view-Pending");
 
+            press_memory_button(&mut rt, "memory-layout");
             press_memory_button(&mut rt, "memory-filter");
             select_memory_item(&mut rt, "Northwind (1)");
             assert_eq!(saved(), expected(true, "Northwind"));
@@ -5733,15 +5867,18 @@ mod refresh_tests {
         rt.frame(0.0);
         rt.settle_all();
         rt.frame(0.0);
+        click_memory_key(&mut rt, "memory-layout");
         click_memory_key(&mut rt, "memory-filter");
         for section in ["Type", "State", "Project"] {
             assert!(has_text(&rt, section), "Missing section {section}");
         }
         select_memory_item(&mut rt, "Decisions (2)");
         assert_eq!(rt.state.memory.kind, Some(RecordType::Decision));
+        click_memory_key(&mut rt, "memory-layout");
         click_memory_key(&mut rt, "memory-filter");
         select_memory_item(&mut rt, "Not recently confirmed");
         assert_eq!(rt.state.memory.scope, Scope::NeedsReview);
+        click_memory_key(&mut rt, "memory-layout");
         click_memory_key(&mut rt, "memory-filter");
         select_memory_item(&mut rt, "Workshop (2)");
         assert_eq!(rt.state.memory.project.as_deref(), Some("Workshop"));
@@ -6036,6 +6173,20 @@ mod refresh_tests {
     }
 
     #[test]
+    fn fresh_memory_open_shows_the_first_proposal_without_deciding_it() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        file.proposals = vec![sample_proposal()];
+        seed_memory(root.path(), &file);
+        let rt = open_memory_fixture(root.path());
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("sample"));
+        assert_eq!(rt.state.memory.proposals, file.proposals);
+        assert_eq!(page_rect(&rt, "memory-panel")[2], 372.0);
+        assert_eq!(page_rect(&rt, "mprop-sample")[2], 560.0);
+        assert!(rt.find("prop-accept").is_some());
+    }
+
+    #[test]
     fn reopening_memory_with_a_warm_snapshot_renders_items_on_the_first_frame() {
         let root = tempfile::tempdir().unwrap();
         let mut file = migrated_snapshot().file.file;
@@ -6326,6 +6477,7 @@ mod refresh_tests {
             assert!(on_key(s, &Key::Up.into(), tx));
         });
         assert_eq!(rt.state.memory.cursor.as_deref(), Some("people-proposal"));
+        click_memory_key(&mut rt, "memory-layout");
         click_memory_key(&mut rt, "memory-filter");
         assert!(has_text(&rt, "People (1)") && has_text(&rt, "All types (2)"));
         select_memory_item(&mut rt, "Decisions (1)");
@@ -7156,6 +7308,42 @@ mod refresh_tests {
     }
 
     #[test]
+    fn initial_inbox_selection_respects_width_filters_links_and_drafts() {
+        let mut s = memory_page_state(true);
+        s.memory.tab = Tab::Review;
+        s.app_w.set(1320.0);
+        s.select_initial_proposal();
+        assert!(!s.memory.panel);
+        let mut other = sample_proposal();
+        other.proposal.id = "other".into();
+        other.proposal.project = Some("Other".into());
+        s.memory.proposals = vec![sample_proposal(), other];
+        s.memory.project = Some("Other".into());
+        s.app_w.set(360.0);
+        s.select_initial_proposal();
+        assert!(!s.memory.panel);
+        s.app_w.set(1320.0);
+        s.select_initial_proposal();
+        assert_eq!(s.memory.cursor.as_deref(), Some("other"));
+        assert!(s.memory.panel && !s.memory.keyboard);
+        s.memory.project = None;
+        s.memory.panel = false;
+        s.select_initial_proposal();
+        assert!(s.memory.panel);
+        assert_eq!(s.memory.cursor.as_deref(), Some("other"));
+        s.open_record("other");
+        s.select_initial_proposal();
+        assert_eq!(s.memory.cursor.as_deref(), Some("other"));
+        s.memory.panel = false;
+        s.memory.cursor = None;
+        s.memory.comment_for = Some("other".into());
+        s.memory.comment.text = "Draft".into();
+        s.select_initial_proposal();
+        assert!(s.memory.cursor.is_none());
+        assert_eq!(s.memory.comment.text, "Draft");
+    }
+
+    #[test]
     fn open_memory_lands_on_to_close_when_pending_else_kept() {
         let root = tempfile::tempdir().unwrap();
         let mut with_pending = memory_page_state(true);
@@ -7851,9 +8039,37 @@ mod refresh_tests {
     }
 
     #[test]
+    fn inbox_copy_only_uses_supplied_content_and_repeated_dates() {
+        let day = NaiveDate::from_ymd_opt(2026, 11, 1);
+        assert_eq!(
+            inbox_copy("2026-11-01 — Pilot: March or February?", day),
+            (Some("Pilot"), "March or February?")
+        );
+        assert_eq!(
+            inbox_copy("Pickup\nAt 09:00?", None),
+            (Some("Pickup"), "At 09:00?")
+        );
+        for claim in [
+            "",
+            "2026-11-01",
+            "2026-11-02: Workshop starts.",
+            "1 Nov 2025: Workshop starts",
+            "Pickup at 09:00.",
+            "Who owns it?",
+        ] {
+            assert_eq!(inbox_copy(claim, day), (None, claim));
+        }
+    }
+
+    #[test]
     fn to_close_row_stays_on_one_line_wide_and_narrow() {
         let long_question = "Should we keep the pilot discount fixed until March across every clinic in the northern region and extend the courier pickup schedule? ".repeat(4);
-        for (width, sidebar_open) in [(1280.0, true), (390.0, false)] {
+        for (width, sidebar_open) in [
+            (1320.0, true),
+            (1280.0, true),
+            (390.0, false),
+            (360.0, false),
+        ] {
             let mut state = memory_page_state(true);
             state.sidebar_open.set(sidebar_open);
             state.memory.tab = Tab::Review;
@@ -7879,7 +8095,7 @@ mod refresh_tests {
             assert!(!row_texts.is_empty(), "at {width}px");
             for el in row_texts {
                 assert!(
-                    el.rect[3] <= roles::SMALL.lh + 0.5,
+                    el.rect[3] <= roles::COMPACT_SECTION.lh + 0.5,
                     "text wrapped in mprop-long-row at {width}px: {:?} rect={:?}",
                     el.text,
                     el.rect

@@ -1031,7 +1031,12 @@ fn assert_no_bar_overlap(rt: &Runtime<State>, expected_w: f32, with_capsule: boo
 
 #[test]
 fn unified_ask_menu_keyboard_ticks_and_window_bounds() {
-    for (w, h) in [(390.0, 844.0), (1280.0, 900.0)] {
+    for (w, h) in [
+        (360.0, 844.0),
+        (390.0, 844.0),
+        (1280.0, 900.0),
+        (1320.0, 900.0),
+    ] {
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
             let mut rt = home((w, h));
             rt.update(|s, _| s.theme_mode = mode);
@@ -1163,7 +1168,12 @@ fn slash_menu_first_vs_later_filter_escape_backspace_enter_and_no_match() {
     ) {
         return;
     }
-    for (w, h) in [(390.0, 844.0), (1280.0, 900.0)] {
+    for (w, h) in [
+        (360.0, 844.0),
+        (390.0, 844.0),
+        (1280.0, 900.0),
+        (1320.0, 900.0),
+    ] {
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
             let mut rt = home((w, h));
             rt.update(|s, _| s.theme_mode = mode);
@@ -1418,7 +1428,12 @@ fn at_scope_agrees_with_the_unified_ask_menu_in_both_directions() {
 #[test]
 fn ask_scope_token_geometry_and_at_menu_bounds() {
     write_at_scope_meeting("1800000000013");
-    for (w, h) in [(390.0, 844.0), (1280.0, 900.0)] {
+    for (w, h) in [
+        (360.0, 844.0),
+        (390.0, 844.0),
+        (1280.0, 900.0),
+        (1320.0, 900.0),
+    ] {
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
             let mut rt = home((w, h));
             rt.update(|s, _| s.theme_mode = mode);
@@ -2168,5 +2183,47 @@ fn deleted_scoped_target_shows_placeholder_and_refuses_send() {
         );
         assert_eq!(rt.state.question.text, "Anything new?");
         assert!(rt.state.chats.running.is_none());
+    }
+}
+
+#[test]
+fn something_else_escape_keeps_unrelated_at_token() {
+    let mut rt = home((360.0, 844.0));
+    focus_question(&mut rt);
+    press(&mut rt, Key::Text("@bay draft".into()));
+    click(&mut rt, "ask-options");
+    click(&mut rt, "ask-options-something-else");
+    assert_eq!(rt.state.question.text, "@ @bay draft");
+    rt.update(|s, _| s.question.set_selection(6, 6));
+    settle(&mut rt);
+    assert!(rt.find("ask-at-menu").is_some());
+    press(&mut rt, Key::Escape);
+    assert_eq!(rt.state.question.text, "@ @bay draft");
+}
+
+#[test]
+fn something_else_search_preserves_draft_and_focus() {
+    for keyboard in [false, true] {
+        let mut rt = home((360.0, 844.0));
+        focus_question(&mut rt);
+        press(&mut rt, Key::Text("Keep this draft".into()));
+        click(&mut rt, "ask-options");
+        let key = "ask-options-something-else";
+        assert_eq!(element(&rt, key).rect[3], 32.0);
+        if keyboard {
+            rt.update(|_, tx| tx.focus("ask-options-something-else", true));
+            settle(&mut rt);
+            press(&mut rt, Key::Enter);
+        } else {
+            click(&mut rt, key);
+        }
+        assert!(rt.find("ask-options-menu").is_none());
+        assert!(rt.find("ask-at-menu").is_some());
+        assert!(rt.state.question.focused);
+        press(&mut rt, Key::Text("notes".into()));
+        press(&mut rt, Key::Escape);
+        assert!(rt.find("ask-at-menu").is_none());
+        assert!(rt.state.question.focused);
+        assert_eq!(rt.state.question.text, "Keep this draft");
     }
 }
