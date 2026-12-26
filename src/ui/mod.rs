@@ -2001,6 +2001,7 @@ impl State {
         self.refresh_speaker_suggestions();
         self.meeting_ui.rail = meeting::reading::RailVisit::default();
         self.meeting_ui.status_open = false;
+        self.meeting_ui.transcript_search_open = false;
         self.transcript_filter = TextEdit::new("");
         self.transcript_jump = TextEdit::new("");
         self.meeting_tab = if self
@@ -2136,6 +2137,7 @@ impl State {
         };
         self.transcript_original = false;
         self.meeting_tab = meeting::Tab::Transcript;
+        self.meeting_ui.transcript_search_open = false;
         self.transcript_filter = TextEdit::new("");
         self.highlight = Some(line);
         self.back = Some(origin);
