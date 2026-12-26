@@ -257,10 +257,10 @@ fn build_blocks<'a>(
         block.push_str(m.summary_prompt_label());
         block.push_str(m.freshness_prompt_label());
         block.push_str(&format!("Summary (JSON): {summary}\n"));
-        let n = block.chars().count() + 1;
-        if size + n > cap {
+        let remaining = cap.saturating_sub(ask_all::HEADER_RESERVE + size);
+        let Some(n) = ask_all::fit_block(&mut block, m, remaining) else {
             break;
-        }
+        };
         size += n;
         blocks.push(block);
         included.push(m);
@@ -304,6 +304,7 @@ fn context_rev(workspace_id: &str, scope_hash: &str, text: &str, meetings: &[&Me
         feed(m.id.as_bytes());
         feed(m.selected_summary_raw().as_bytes());
         feed(m.transcript_raw.as_bytes());
+        feed(m.notes.as_bytes());
     }
     h.finalize().to_hex().to_string()
 }

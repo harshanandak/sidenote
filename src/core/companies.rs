@@ -686,6 +686,16 @@ impl CompanyData<'_> {
         pipeline: &super::Pipeline,
         projects: &super::Projects,
     ) -> super::ask_all::AllContext {
+        self.ask_context_with_budget(tasks, pipeline, projects, super::ask_all::CONTEXT_CAP)
+    }
+
+    pub fn ask_context_with_budget(
+        &self,
+        tasks: &[TaskItem],
+        pipeline: &super::Pipeline,
+        projects: &super::Projects,
+        budget: usize,
+    ) -> super::ask_all::AllContext {
         let meetings: Vec<_> = self.meetings.iter().map(|m| (*m).clone()).collect();
         let tasks: Vec<_> = tasks
             .iter()
@@ -698,7 +708,7 @@ impl CompanyData<'_> {
             pipeline,
             projects,
             chrono::Local::now().date_naive(),
-            super::ask_all::CONTEXT_CAP,
+            budget,
         )
     }
 }

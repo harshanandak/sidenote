@@ -585,6 +585,37 @@ fn canary_context_revision_invalidates_sessions_and_local_threads_refuse_cloud()
             .unwrap()
     };
 
+    let empty = build_for(std::slice::from_ref(&m1), &BTreeSet::new());
+    assert!(!empty.text.contains("Your notes"));
+    m1.notes = "Northwind blue proof".into();
+    let mut hidden = m2.clone();
+    hidden.notes = "Contoso private proof".into();
+    let saved = build_for(&[m1.clone(), hidden], &BTreeSet::from([m2.id.clone()]));
+    for rendered in [
+        prompt("RULES", &saved, &[]),
+        super::builder::provider_prompt("RULES", &saved, &[]),
+    ] {
+        assert!(rendered.contains("Your notes"));
+        assert!(rendered.contains("Northwind blue proof"));
+        assert!(!rendered.contains("Contoso private proof"));
+    }
+    m1.notes = "Northwind green proof".into();
+    let edited = build_for(std::slice::from_ref(&m1), &BTreeSet::new());
+    assert_ne!(saved.context_revision, edited.context_revision);
+    assert!(!edited.text.contains("blue proof"));
+    assert!(edited.text.contains("green proof"));
+    m1.notes = "界".repeat(20_000);
+    let clipped = all_meetings_context(std::slice::from_ref(&m1));
+    m1.notes.push_str("changed beyond the cut");
+    let changed = all_meetings_context(std::slice::from_ref(&m1));
+    assert_eq!(clipped.text, changed.text);
+    assert_ne!(clipped.context_revision, changed.context_revision);
+    assert!(super::builder::provider_prompt("RULES", &changed, &[]).contains("Your notes"));
+    m1.notes.clear();
+    let cleared = build_for(std::slice::from_ref(&m1), &BTreeSet::new());
+    assert_eq!(empty.context_revision, cleared.context_revision);
+    assert!(!cleared.text.contains("green proof"));
+
     let ctx_both = build_for(&[m1.clone(), m2.clone()], &BTreeSet::new());
     let ctx_one = build_for(&[m1.clone(), m2.clone()], &BTreeSet::from([m2.id.clone()]));
     assert_ne!(ctx_both.context_revision, ctx_one.context_revision);
