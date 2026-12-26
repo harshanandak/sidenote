@@ -689,9 +689,11 @@ mod tests {
         assert!(appearance::token_is_changed(&s, false, ColourToken::Ink));
 
         let ctrl_z = KeyEvent {
-            key: Key::Text("z".into()),
+            key: Key::Command('z'),
             mods: Mods {
-                ctrl: true,
+                cmd: true,
+                ctrl: !cfg!(target_os = "macos"),
+                logo: cfg!(target_os = "macos"),
                 ..Default::default()
             },
         };
