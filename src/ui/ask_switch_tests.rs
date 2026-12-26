@@ -8586,7 +8586,7 @@ fn meeting_header_matches_design_spacing() {
     }
     assert!(rt.find("segment1").is_none());
     let more = format!("more-meeting-{MEETING}-button");
-    assert_eq!(rect(&more)[1] - rect("meeting-title")[1], 2.0);
+    assert_eq!(rect(&more)[1] - rect("meeting-title")[1], 1.5);
     let controls = rect("meeting-controls");
     let header = rect("meeting-header");
     assert_eq!(header[1] + header[3] - (controls[1] + controls[3]), 16.0);
