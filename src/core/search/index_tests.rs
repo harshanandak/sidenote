@@ -441,6 +441,219 @@ fn final_sigma_preserves_original_ranges() {
 }
 
 #[test]
+fn phrases_match_across_whitespace_runs_in_tasks_notes_and_summary() {
+    use crate::core::Todo;
+
+    for sep in ["\n", "\r\n", "  ", "\t"] {
+        let task_text = format!("Pack{sep}the{sep}red{sep}box{sep}today");
+        let note_text = format!("Agreed to move the spring{sep}workshop to the larger hall.");
+        let summary_text = format!("Northwind{sep}harbor{sep}review");
+
+        let mut task_meeting = meeting("task-m", "Northwind logistics", "", "", "", "");
+        task_meeting.summary.todo.push(Todo {
+            task: task_text,
+            ..Default::default()
+        });
+        task_meeting.rebuild_search();
+
+        let note_meeting = meeting("note-m", "Contoso venue", "", &note_text, "", "");
+        let summary_meeting = meeting("summary-m", "Northwind recap", &summary_text, "", "", "");
+
+        let meetings = Arc::new(vec![task_meeting, note_meeting, summary_meeting]);
+        let index = SearchIndex::from_meetings(Arc::clone(&meetings), VERSION);
+
+        let cases = [
+            (
+                "task-m",
+                SearchSource::Summary,
+                format!("the{sep}red{sep}box"),
+                ["the red box", "  the   red\tbox  "],
+            ),
+            (
+                "note-m",
+                SearchSource::Notes,
+                format!("spring{sep}workshop"),
+                ["spring workshop", "  spring   workshop  "],
+            ),
+            (
+                "summary-m",
+                SearchSource::Summary,
+                format!("northwind{sep}harbor{sep}review"),
+                ["northwind harbor review", "  northwind\tharbor   review  "],
+            ),
+        ];
+
+        for (expected_id, expected_source, expected_slice, queries) in cases {
+            for query in queries {
+                let linear = search(&meetings, query);
+                let indexed = index.query(query).collect::<Vec<_>>();
+                assert_eq!(linear.len(), 1, "sep={sep:?} query={query:?}");
+                assert_eq!(indexed.len(), 1, "sep={sep:?} query={query:?}");
+                for hit in [&linear[0], &indexed[0]] {
+                    assert_eq!(hit.meeting_id, expected_id, "sep={sep:?} query={query:?}");
+                    assert_eq!(hit.source, expected_source, "sep={sep:?} query={query:?}");
+                    assert_eq!(hit.snippet.matches.len(), 1, "sep={sep:?} query={query:?}");
+                    let range = hit.snippet.matches[0].clone();
+                    let matched = hit
+                        .snippet
+                        .text
+                        .get(range)
+                        .expect("range on char boundaries");
+                    assert!(
+                        matched.eq_ignore_ascii_case(&expected_slice),
+                        "sep={sep:?} query={query:?} matched={matched:?} expected={expected_slice:?}"
+                    );
+                }
+                assert_eq!(linear[0].snippet, indexed[0].snippet);
+            }
+        }
+    }
+}
+
+#[test]
+fn phrase_split_across_fields_does_not_match() {
+    use crate::core::Todo;
+
+    let mut split_tasks = meeting("two-tasks", "Northwind", "", "", "", "");
+    split_tasks.summary.todo.push(Todo {
+        task: "Pack the red".into(),
+        ..Default::default()
+    });
+    split_tasks.summary.todo.push(Todo {
+        task: "box today".into(),
+        ..Default::default()
+    });
+    split_tasks.rebuild_search();
+
+    let title_and_notes = meeting(
+        "title-notes",
+        "Northwind spring",
+        "",
+        "workshop hall",
+        "",
+        "",
+    );
+    let summary_and_notes = meeting(
+        "summary-notes",
+        "Contoso",
+        "alpha plan",
+        "beta notes",
+        "",
+        "",
+    );
+    let notes_and_transcript = meeting(
+        "notes-transcript",
+        "Contoso",
+        "",
+        "final check",
+        "passed cleanly",
+        "passed cleanly",
+    );
+
+    let meetings = Arc::new(vec![
+        split_tasks,
+        title_and_notes,
+        summary_and_notes,
+        notes_and_transcript,
+    ]);
+    let index = SearchIndex::from_meetings(Arc::clone(&meetings), VERSION);
+
+    for (expected_id, first_word, query) in [
+        ("two-tasks", "red", "red box"),
+        ("title-notes", "spring", "spring workshop"),
+        ("summary-notes", "alpha", "alpha beta"),
+        ("notes-transcript", "check", "check passed"),
+    ] {
+        let prepared = super::PreparedQuery::new(query);
+        for m in meetings.iter() {
+            assert!(!m.search.contains(query), "{expected_id} {query:?}");
+            assert!(
+                m.exact_hit(&prepared, true).is_none(),
+                "{expected_id} {query:?}"
+            );
+        }
+        let linear = search(&meetings, query);
+        let indexed = index.query(query).collect::<Vec<_>>();
+        assert_eq!(linear.len(), 1, "{query:?}");
+        assert_eq!(indexed.len(), 1, "{query:?}");
+        assert_eq!(linear[0].meeting_id, expected_id);
+        assert_eq!(indexed[0].meeting_id, expected_id);
+        assert_eq!(linear[0].snippet, indexed[0].snippet);
+        assert_eq!(linear[0].snippet.matches.len(), 1);
+        assert_eq!(
+            linear[0]
+                .snippet
+                .text
+                .get(linear[0].snippet.matches[0].clone()),
+            Some(first_word)
+        );
+    }
+}
+
+#[test]
+fn non_ascii_phrases_across_line_breaks_keep_char_boundary_highlights() {
+    let dotted = meeting(
+        "dotted",
+        "Northwind",
+        "",
+        "Agenda for \u{130}stanbul\r\nworkshop room",
+        "",
+        "",
+    );
+    let sigma = meeting(
+        "sigma",
+        "Contoso",
+        "Route \u{39f}\u{394}\u{39f}\u{3a3}\nworkshop",
+        "",
+        "",
+        "",
+    );
+    let meetings = Arc::new(vec![dotted, sigma]);
+    let index = SearchIndex::from_meetings(Arc::clone(&meetings), VERSION);
+
+    for query in [
+        "i\u{307}stanbul workshop",
+        "  \u{130}STANBUL   workshop  ",
+        "i\u{307}stanbul\tworkshop",
+    ] {
+        let linear = search(&meetings, query);
+        let indexed = index.query(query).collect::<Vec<_>>();
+        assert_eq!(linear.len(), 1, "{query:?}");
+        assert_eq!(indexed.len(), 1, "{query:?}");
+        for hit in [&linear[0], &indexed[0]] {
+            assert_eq!(hit.meeting_id, "dotted");
+            assert_eq!(hit.source, SearchSource::Notes);
+            assert_eq!(hit.snippet.matches.len(), 1);
+            assert_eq!(
+                hit.snippet.text.get(hit.snippet.matches[0].clone()),
+                Some("\u{130}stanbul\r\nworkshop")
+            );
+        }
+        assert_eq!(linear[0].snippet, indexed[0].snippet);
+    }
+
+    for query in [
+        "\u{3bf}\u{3b4}\u{3bf}\u{3c2} workshop",
+        "\u{3bf}\u{3b4}\u{3bf}\u{3c3}  workshop",
+    ] {
+        let linear = search(&meetings, query);
+        let indexed = index.query(query).collect::<Vec<_>>();
+        assert_eq!(linear.len(), 1, "{query:?}");
+        assert_eq!(indexed.len(), 1, "{query:?}");
+        for hit in [&linear[0], &indexed[0]] {
+            assert_eq!(hit.meeting_id, "sigma");
+            assert_eq!(hit.source, SearchSource::Summary);
+            assert_eq!(hit.snippet.matches.len(), 1);
+            assert_eq!(
+                hit.snippet.text.get(hit.snippet.matches[0].clone()),
+                Some("\u{39f}\u{394}\u{39f}\u{3a3}\nworkshop")
+            );
+        }
+        assert_eq!(linear[0].snippet, indexed[0].snippet);
+    }
+}
+
+#[test]
 fn forgiving_order_and_index_agree_after_exact_hits() {
     let meetings = Arc::new(vec![
         meeting("raw", "", "", "", "planning", ""),
@@ -606,4 +819,85 @@ fn misses_never_walk_original_fields() {
         assert!(m.search_hit("budegt").is_some());
         assert_eq!(count.get(), 1);
     });
+}
+
+#[test]
+fn phrase_across_line_break_ranks_ahead_of_typo_match() {
+    let meetings = Arc::new(vec![
+        meeting("typo", "Northwind spring workshpo", "", "", "", ""),
+        meeting(
+            "line-break",
+            "Contoso",
+            "",
+            "Agreed on spring\r\nworkshop room",
+            "",
+            "",
+        ),
+    ]);
+    let index = SearchIndex::from_meetings(Arc::clone(&meetings), VERSION);
+    for query in ["spring workshop", "  spring\tworkshop  "] {
+        let linear = search(&meetings, query);
+        let indexed = index.query(query).collect::<Vec<_>>();
+        for hits in [&linear, &indexed] {
+            assert_eq!(
+                hits.iter()
+                    .map(|h| h.meeting_id.as_str())
+                    .collect::<Vec<_>>(),
+                ["line-break", "typo"],
+                "{query:?}"
+            );
+            assert_eq!(hits[0].source, SearchSource::Notes);
+            assert_eq!(
+                hits[0].snippet.text.get(hits[0].snippet.matches[0].clone()),
+                Some("spring\r\nworkshop")
+            );
+            assert_eq!(hits[1].source, SearchSource::Title);
+            assert_eq!(
+                hits[1]
+                    .snippet
+                    .matches
+                    .iter()
+                    .map(|r| &hits[1].snippet.text[r.clone()])
+                    .collect::<Vec<_>>(),
+                ["spring", "workshpo"]
+            );
+        }
+        assert_eq!(linear[0].snippet, indexed[0].snippet);
+        assert_eq!(linear[1].snippet, indexed[1].snippet);
+    }
+
+    let ws_only = meeting("ws", "  \n ", "\t ", "   ", "quarter", "");
+    assert!(ws_only.search_hit_filtered("quater", false).is_none());
+    assert!(ws_only.search_hit_filtered("quater", true).is_some());
+
+    let ws_notes = meeting("ws-notes", " \t ", "\n", "budget", "quarter", "");
+    assert_eq!(
+        ws_notes
+            .search_hit_filtered("budegt", false)
+            .unwrap()
+            .source,
+        SearchSource::Notes
+    );
+    assert!(ws_notes.search_hit_filtered("quater", false).is_none());
+
+    let sigma = meeting(
+        "sigma",
+        "\u{39f}\u{394}\u{39f}\u{3a3} budget",
+        "",
+        "",
+        "",
+        "",
+    );
+    assert!(sigma.search.contains("\u{3bf}\u{3b4}\u{3bf}\u{3c2}"));
+    let hit = sigma
+        .search_hit("budegt \u{3bf}\u{3b4}\u{3bf}\u{3c2}")
+        .unwrap();
+    assert_eq!(
+        hit.snippet
+            .matches
+            .iter()
+            .map(|r| &hit.snippet.text[r.clone()])
+            .collect::<Vec<_>>(),
+        ["\u{39f}\u{394}\u{39f}\u{3a3}", "budget"]
+    );
 }

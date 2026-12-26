@@ -1,4 +1,4 @@
-use super::{Meeting, SearchHit, SearchSource, forgiving, make_snippet, snippet_with_ranges};
+use super::{Meeting, PreparedQuery, SearchHit, SearchSource, forgiving, snippet_with_ranges};
 use std::ops::Range;
 
 pub(super) type Key = (u8, u8, usize);
@@ -11,7 +11,12 @@ pub(super) struct Candidate<'a> {
     pub meeting: &'a Meeting,
     pub source: SearchSource,
     pub text: &'a str,
-    pub ranges: Option<Vec<Range<usize>>>,
+    pub snippet: Match<'a>,
+}
+
+pub(super) enum Match<'a> {
+    Exact(&'a PreparedQuery),
+    Forgiving(Vec<Range<usize>>),
 }
 
 #[cfg(test)]
@@ -21,15 +26,15 @@ thread_local! {
 }
 
 impl Candidate<'_> {
-    pub(super) fn finish(self, query: &str) -> SearchHit {
+    pub(super) fn finish(self) -> SearchHit {
         #[cfg(test)]
         FINISHED.with(|n| n.set(n.get() + 1));
         SearchHit {
             meeting_id: self.meeting.id.clone(),
             source: self.source,
-            snippet: match self.ranges {
-                Some(ranges) => snippet_with_ranges(self.text, ranges),
-                None => make_snippet(self.text, query),
+            snippet: match self.snippet {
+                Match::Forgiving(ranges) => snippet_with_ranges(self.text, ranges),
+                Match::Exact(prepared) => prepared.make_snippet(self.text),
             },
         }
     }
@@ -43,7 +48,8 @@ pub fn search_first(meetings: &[Meeting], query: &str, limit: usize) -> Vec<Sear
     if limit == 0 {
         return Vec::new();
     }
-    let q = query.trim().to_lowercase();
+    let prepared = PreparedQuery::new(query);
+    let q = &prepared.normalized;
     let mut hits = Vec::new();
     let mut misses = Vec::new();
     let mut ranked = Vec::new();
@@ -51,17 +57,17 @@ pub fn search_first(meetings: &[Meeting], query: &str, limit: usize) -> Vec<Sear
     for meeting in meetings {
         #[cfg(test)]
         VISITED.with(|n| n.set(n.get() + 1));
-        if meeting.search.contains(&q) {
-            let tier = meeting.search.partial_tier(&q);
+        if meeting.search.contains_normalized(q) {
+            let tier = meeting.search.partial_tier(q);
             if tier == Some(1) && prefixes >= limit - hits.len() {
                 continue;
             }
-            if let Some(candidate) = meeting.exact_field(&q, true) {
+            if let Some(candidate) = meeting.find_hit_in_fields(&prepared, true) {
                 if let Some(tier) = tier {
                     prefixes += usize::from(tier == 1);
                     ranked.push((partial_key(tier), candidate));
                 } else {
-                    hits.push(candidate.finish(&q));
+                    hits.push(candidate.finish());
                     if hits.len() == limit {
                         return hits;
                     }
@@ -74,7 +80,7 @@ pub fn search_first(meetings: &[Meeting], query: &str, limit: usize) -> Vec<Sear
     let remaining = limit - hits.len();
     ranked.sort_by_key(|r| r.0);
     ranked.truncate(remaining);
-    if let Some(mut matcher) = forgiving::Matcher::new(&q) {
+    if let Some(mut matcher) = forgiving::Matcher::new(q) {
         for meeting in misses {
             let bound = ranked.get(remaining - 1).map(|r| r.0);
             if let Some((key, candidate)) = matcher.candidate(meeting, true, bound) {
@@ -86,11 +92,7 @@ pub fn search_first(meetings: &[Meeting], query: &str, limit: usize) -> Vec<Sear
             }
         }
     }
-    hits.extend(
-        ranked
-            .into_iter()
-            .map(|(_, candidate)| candidate.finish(&q)),
-    );
+    hits.extend(ranked.into_iter().map(|(_, candidate)| candidate.finish()));
     hits
 }
 
@@ -196,6 +198,36 @@ mod tests {
                 search_first(&catalog, query, 6),
                 &search(&catalog, query)[..6]
             );
+        }
+    }
+
+    #[test]
+    fn finder_first_normalizes_within_fields_only() {
+        for separator in ["\n", "   ", "\t"] {
+            let phrase = format!("red{separator}box");
+            let split = meeting("split", "red", "", "box", "", "");
+            let single = meeting("single", "", "", &phrase, "", "");
+            let prepared = PreparedQuery::new("red box");
+            assert!(split.exact_hit(&prepared, true).is_none());
+            assert!(single.exact_hit(&prepared, true).is_some());
+            let catalog = [split, single, meeting("sigma", "ΟΣ", "", "", "", "")];
+            for query in ["red box", &phrase, "ος", "οσ"] {
+                let full = search(&catalog, query);
+                assert_eq!(
+                    full[0].meeting_id,
+                    if query.starts_with("red") {
+                        "single"
+                    } else {
+                        "sigma"
+                    }
+                );
+                for limit in [0, 1, 6, 10] {
+                    assert_eq!(
+                        search_first(&catalog, query, limit),
+                        &full[..limit.min(full.len())]
+                    );
+                }
+            }
         }
     }
 }

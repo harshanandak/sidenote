@@ -11,6 +11,7 @@ use super::{
         tabs::{tab, tabs_row},
         tokens::{Radius, Size, Space, corner, row_height},
     },
+    list::flat,
     projects_page::{ProjectEntry, project_dot_color, project_entries},
     roles,
     tasks::View as TasksView,
@@ -332,7 +333,9 @@ fn linked_project_name(s: &State, meeting_id: &str) -> Option<String> {
 fn relink_confirm_panel(pending: &PendingRelink, p: Palette) -> El {
     let message = format!(
         "{} is currently linked to {}. Move it to {}?",
-        pending.meeting_title, pending.from_project, pending.to_project
+        flat(&pending.meeting_title),
+        pending.from_project,
+        pending.to_project
     );
     let id = &pending.meeting_id;
     let (accept, cancel) = (id.clone(), id.clone());
@@ -375,6 +378,19 @@ pub(super) fn follow_project_redirects<'a>(s: &'a State, id: &'a str) -> &'a str
         cur = next.as_str();
     }
     cur
+}
+
+pub(super) fn current_id(s: &State) -> Option<String> {
+    resolve_entry(s).map(|entry| entry.id)
+}
+
+pub(super) fn open_meeting(s: &mut State, id: &str, tx: &mut Tx) {
+    let project = current_id(s);
+    let tab = s.project_workspace.tab;
+    s.select(id, tx);
+    if let Some(id) = project {
+        s.remember_meeting_origin(super::MeetingOrigin::Project { id, tab }, tx);
+    }
 }
 
 fn resolve_entry(s: &State) -> Option<ProjectEntry> {
@@ -745,7 +761,7 @@ fn link_meetings_panel(
                         .grow(Space::X1)
                         .min_w(Space::X0)
                         .gap(Space::X2)
-                        .child(roles::NAME.line(m.title.clone(), p.ink))
+                        .child(roles::NAME.line(flat(&m.title), p.ink))
                         .children((!date.is_empty()).then(|| roles::META.line(date, p.faint))),
                 )
                 .child(if linked_ids.contains(m.id.as_str()) {
@@ -791,7 +807,13 @@ fn meeting_row(m: &Meeting, project_name: &str, p: Palette) -> El {
         .started
         .map(|at| at.format("%a %-d %b · %H:%M").to_string())
         .unwrap_or_default();
-    let snippet = m.summary.context.first().map(|s| s.trim()).unwrap_or("");
+    let title = flat(&m.title);
+    let snippet = m
+        .summary
+        .context
+        .first()
+        .map(|s| flat(s))
+        .unwrap_or_default();
     cards::panel(p)
         .key(format!("project-meeting-row-{}", m.id))
         .w_full()
@@ -808,18 +830,18 @@ fn meeting_row(m: &Meeting, project_name: &str, p: Palette) -> El {
                             .grow(Space::X1)
                             .min_w(Space::X0)
                             .gap(Space::X2)
-                            .child(roles::NAME.line(m.title.clone(), p.ink))
+                            .child(roles::NAME.line(title.as_str(), p.ink))
                             .children((!date.is_empty()).then(|| roles::META.line(date, p.faint)))
                             .children(
                                 (!snippet.is_empty()).then(|| roles::SMALL.wrap(snippet, p.soft)),
                             ),
                     )
                     .key(format!("project-meeting-{}", m.id))
-                    .label(format!("Open meeting {}", m.title))
+                    .label(format!("Open meeting {title}"))
                     .grow(Space::X1)
                     .radius(corner(Radius::ROW))
                     .hover(p.chip)
-                    .on_press(move |s: &mut State, tx: &mut Tx| s.select(&open_id, tx)),
+                    .on_press(move |s: &mut State, tx: &mut Tx| open_meeting(s, &open_id, tx)),
                 )
                 .child(
                     button("Unlink", ButtonVariant::Ghost, p)
@@ -847,7 +869,7 @@ fn task_row(task: &TaskItem, today: chrono::NaiveDate, p: Palette) -> El {
         facts.push(due.clone());
     }
     let meta = facts.join(" \u{b7} ");
-    let title = super::list::flat(&task.task);
+    let title = flat(&task.task);
     cards::panel(p).w_full().child(
         pressable(
             row()
@@ -899,10 +921,10 @@ fn decisions_list(meetings: &[&Meeting], p: Palette) -> El {
     let mut open_questions = Vec::new();
     for m in meetings {
         for point in m.points().filter(|pt| pt.kind == "decided") {
-            decided.push((m.id.clone(), m.title.clone(), point.text.clone()));
+            decided.push((m.id.clone(), flat(&m.title), point.text.clone()));
         }
         for q in &m.summary.to_settle {
-            open_questions.push((m.id.clone(), m.title.clone(), q.question.clone()));
+            open_questions.push((m.id.clone(), flat(&m.title), q.question.clone()));
         }
     }
     if decided.is_empty() && open_questions.is_empty() {
@@ -943,7 +965,7 @@ fn decisions_list(meetings: &[&Meeting], p: Palette) -> El {
                     .key(format!("project-decision-{i}"))
                     .radius(corner(Radius::CARD))
                     .hover(p.chip)
-                    .on_press(move |s: &mut State, tx: &mut Tx| s.select(&mid, tx)),
+                    .on_press(move |s: &mut State, tx: &mut Tx| open_meeting(s, &mid, tx)),
                 ),
             );
         }
@@ -978,7 +1000,7 @@ fn decisions_list(meetings: &[&Meeting], p: Palette) -> El {
                     .key(format!("project-open-{i}"))
                     .radius(corner(Radius::CARD))
                     .hover(p.chip)
-                    .on_press(move |s: &mut State, tx: &mut Tx| s.select(&mid, tx)),
+                    .on_press(move |s: &mut State, tx: &mut Tx| open_meeting(s, &mid, tx)),
                 ),
             );
         }
@@ -2006,5 +2028,55 @@ mod tests {
         assert_eq!(final_entries.len(), 1);
         assert_eq!(final_entries[0].name, "Apollo");
         assert_eq!(final_entries[0].meetings, 2);
+    }
+
+    #[test]
+    fn project_page_puts_meeting_titles_and_summaries_on_one_line() {
+        use crate::ui::list::{TITLED_MEETING, assert_titles_on_one_line};
+        assert_titles_on_one_line(
+            &[
+                "Supplier catch up",
+                "Open meeting Supplier catch up",
+                "Call the supplier",
+                "Supplier catch up is currently linked to Beta. Move it to Apollo?",
+            ],
+            |s| {
+                let meeting = &mut s.meetings[0];
+                meeting.summary.context = vec!["Call\r\nthe\nsupplier".into()];
+                meeting.summary.to_settle = vec![core::Unsettled {
+                    question: "Who signs?".into(),
+                    waits_on: None,
+                }];
+                s.project_workspace.linking_meeting = true;
+                s.project_workspace.pending_relinks = vec![PendingRelink {
+                    meeting_id: TITLED_MEETING.into(),
+                    meeting_title: meeting.title.clone(),
+                    from_project: "Beta".into(),
+                    to_project: "Apollo".into(),
+                }];
+            },
+            |s, _| {
+                let p = theme::palette(true);
+                let k = theme::kit(&p);
+                let meeting = &s.meetings[0];
+                let entry = ProjectEntry {
+                    id: "apollo".into(),
+                    name: "Apollo".into(),
+                    area_name: None,
+                    description: String::new(),
+                    color_token: None,
+                    pinned: false,
+                    pin_order: 0,
+                    active: true,
+                    meetings: 0,
+                    open_tasks: 0,
+                    overdue_tasks: 0,
+                };
+                col()
+                    .child(meeting_row(meeting, "Apollo", p))
+                    .child(decisions_list(&[meeting], p))
+                    .child(link_meetings_panel(s, &entry, &BTreeSet::new(), &k, p))
+            },
+        );
     }
 }

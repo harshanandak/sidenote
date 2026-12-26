@@ -77,9 +77,19 @@ fn created(op: &str) -> bool {
 
 /// Every day with content, newest first.
 fn days(s: &State) -> Vec<NaiveDate> {
+    content_days(s, s.check.diary_selected)
+}
+
+pub(super) fn origin_exists(s: &State, key: &str) -> bool {
+    key.strip_prefix("diary-")
+        .and_then(|date| date.parse::<NaiveDate>().ok())
+        .is_none_or(|date| content_days(s, None).contains(&date))
+}
+
+fn content_days(s: &State, selected: Option<NaiveDate>) -> Vec<NaiveDate> {
     let f = &s.config.features;
     let mut dates = BTreeSet::new();
-    dates.extend(s.check.diary_selected);
+    dates.extend(selected);
     for m in &s.meetings {
         if let Some(t) = m.started {
             dates.insert(t.date_naive());
@@ -1182,8 +1192,8 @@ fn source_row(
         SourceText::Evidence => flat(&display_text(title, "Review this follow-up")),
     };
     let context = match kind {
-        SourceText::Saved => saved_text(context, "Open source for details"),
-        SourceText::Evidence => display_text(context, "Open source for details"),
+        SourceText::Saved => flat(&saved_text(context, "Open source for details")),
+        SourceText::Evidence => flat(&display_text(context, "Open source for details")),
     };
     pressable(
         row()
@@ -2352,5 +2362,24 @@ mod tests {
             assert_eq!(saved.diary_title, raw_title);
             assert_eq!(saved.summary.context, vec![raw_summary.to_string()]);
         }
+    }
+
+    #[test]
+    fn diary_follow_ups_put_the_meeting_title_on_one_line() {
+        crate::ui::list::assert_titles_on_one_line(
+            &["Due today \u{b7} Supplier catch up"],
+            |_| {},
+            |s, _| {
+                let p = crate::ui::theme::palette(true);
+                let context = format!("Due today \u{b7} {}", s.meetings[0].title);
+                let follow_up = |kind, key: &str| {
+                    let route = core::diary::Route::Memory("m".into());
+                    source_row("Send the quote", &context, kind, route, key.into(), p)
+                };
+                col()
+                    .child(follow_up(SourceText::Saved, "saved"))
+                    .child(follow_up(SourceText::Evidence, "evidence"))
+            },
+        );
     }
 }

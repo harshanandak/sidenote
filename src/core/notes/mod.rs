@@ -326,7 +326,20 @@ fn submit_request(
         ));
     }
     let root = super::state_dir();
-    let source = super::meeting_parts::source(&root, &super::meetings_dir(), meeting_id);
+    let hex = super::meetings_dir();
+    if matches!(mode, Request::MakeNotes | Request::TryAgain)
+        && let Some(mut session) = super::meeting_parts::read(&root, meeting_id)?
+        && !session.ended_in_hex()
+        && session.phase == super::meeting_parts::Phase::Ended
+        && session.pending_start_ms.is_none()
+        && (session.requested_parts == 0 || session.requested_parts == session.parts.len())
+    {
+        let folder = super::meeting_parts::inputs(&root).join(meeting_id);
+        if !folder.join("manifest.json").is_file() || !folder.join("transcript.ndjson").is_file() {
+            session.prepare_notes_leaving_out(&root, &hex, true)?;
+        }
+    }
+    let source = super::meeting_parts::source(&root, &hex, meeting_id);
     submit_in(
         &root,
         &source,

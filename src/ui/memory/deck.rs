@@ -81,8 +81,7 @@ pub(super) fn note_title_in(meetings: &[sidenote::core::Meeting], id: &str) -> S
         meetings
             .iter()
             .find(|meeting| meeting.id == id)
-            .map_or(id, |meeting| meeting.title.as_str())
-            .into()
+            .map_or_else(|| id.into(), |meeting| flat(&meeting.title))
     }
 }
 

@@ -86,7 +86,7 @@ impl Matcher {
 
     pub(super) fn find(&mut self, meeting: &Meeting, transcript: bool) -> Option<Ranked> {
         let (key, candidate) = self.candidate(meeting, transcript, None)?;
-        Some((key, candidate.finish("")))
+        Some((key, candidate.finish()))
     }
 
     pub(super) fn candidate<'a>(
@@ -150,7 +150,10 @@ impl Matcher {
                     self.lower.push_str(word);
                     self.lower.make_ascii_lowercase();
                 } else {
-                    self.lower = word.to_lowercase();
+                    for lower in word.chars().flat_map(char::to_lowercase) {
+                        self.lower
+                            .push(if lower == '\u{3c2}' { '\u{3c3}' } else { lower });
+                    }
                 }
                 for (target, slot) in best.iter().zip(&mut matches) {
                     if slot.is_none() && self.lower == *target {
@@ -181,7 +184,7 @@ impl Matcher {
                 meeting,
                 source: first.source,
                 text: first.text,
-                ranges: Some(ranges),
+                snippet: super::first::Match::Forgiving(ranges),
             },
         ))
     }
