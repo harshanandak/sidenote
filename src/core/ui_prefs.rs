@@ -361,7 +361,7 @@ where
     Ok(agent.unwrap_or_else(super::ask_options::meeting_agent_default))
 }
 
-#[derive(Debug, Default, Eq)]
+#[derive(Debug, Default)]
 pub struct PrefsBaseline(std::sync::Mutex<Option<serde_json::Value>>);
 
 impl Clone for PrefsBaseline {
@@ -369,6 +369,8 @@ impl Clone for PrefsBaseline {
         Self(std::sync::Mutex::new(self.0.lock().unwrap().clone()))
     }
 }
+
+impl Eq for PrefsBaseline {}
 
 impl PartialEq for PrefsBaseline {
     fn eq(&self, _: &Self) -> bool {
