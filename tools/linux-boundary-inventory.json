@@ -103,6 +103,8 @@
 
   "src/core/annotations/tests.rs": "61154553e7ee014351c634ca79027d0c740c153e263a050d6ad73a48811bf948",
 
+  "src/core/app_log.rs": "9a0f1da2db093a1e717d7fbaa1d9cabed55cca1610d8d67923e1e7acfa36a16f",
+
   "src/core/area_ops.rs": "519b04b394027c95e92291eb9dc2f61c2192efa0ce75f8cacacebb3a889af283",
 
   "src/core/area_version.rs": "41b15350a06679d38e96977c22fd51370bca5952bb648c5b17b1d6c88ac98304",
@@ -711,7 +713,7 @@
 
   "src/ui/memory/settled.rs": "9f1d05838bbb0703de1759b3ab6ee253993b93abeb3bdb70c2930072a2f5ebcc",
 
-  "src/ui/mod.rs": "b35f228ea146ec4174e11c63e24de5ca55275aa8203bc839c0df4fb0e720e106",
+  "src/ui/mod.rs": "d6de332f66887ae74bdcf0cc55ed956047bd363184324615cdb8de8cde63c6cf",
 
   "src/ui/models.rs": "23011ae910165577626f000689472ab71a8d87777b1868014d1f079a66d05abb",
 
@@ -745,7 +747,7 @@
 
   "src/ui/window.rs": "9cfd35ea51a591439715cb51196734c225321884e1c4446bc9e0f405208cef46",
 
-  "src/updates_windows.rs": "cb51ae65cdc1b859f541472133b888a702044b029402ce40ab301518bc389206",
+  "src/updates_windows.rs": "2808fa834453d429c95c24e3a85353b14aaf70c2f7ac25a6f390b297d31b70ed",
 
   "src/updates_windows/activity.rs": "558fec6f2c9661b0591bf45c0d3ba0aef40c5d988c2c2498637605766a1cdd8e",
 

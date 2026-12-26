@@ -3673,6 +3673,17 @@ fn setup(s: &mut State, waker: Waker) {
     startup::probe::mark(startup::probe::Stage::SetupComplete, Instant::now);
 }
 
+fn first_drawn_frame(first_frame: &mut bool, outcome: rune::FrameOutcome, at: Instant) -> bool {
+    if *first_frame || outcome != rune::FrameOutcome::Drawn {
+        return false;
+    }
+    *first_frame = true;
+    startup::probe::mark(startup::probe::Stage::Encoded, || at);
+    startup::observe(startup::FIRST_PAINT, at);
+    refresh::first_frame();
+    true
+}
+
 /// A launch preview already started its refresh in `setup`, so only a window that opened on
 /// real data asks for one here.
 fn first_frame_launch(s: &mut State) {
@@ -7548,11 +7559,7 @@ pub fn run() {
         if f.outcome() == rune::FrameOutcome::Drawn {
             sidenote::response_time::frame(f.at());
         }
-        if !first_frame && f.outcome() == rune::FrameOutcome::Drawn {
-            first_frame = true;
-            startup::probe::mark(startup::probe::Stage::Encoded, || f.at());
-            startup::observe(startup::FIRST_PAINT, f.at());
-            refresh::first_frame();
+        if first_drawn_frame(&mut first_frame, f.outcome(), f.at()) {
             refresh_handle.update(|s, _| first_frame_launch(s));
             if let Some(path) = &trace {
                 let micros = std::time::SystemTime::now()
@@ -7664,6 +7671,7 @@ mod launch_snapshot_tests {
             return;
         }
         crate::test_paths::isolate();
+        assert!(sidenote::desktop::start_interactive(Instant::now(), false));
         let root = core::state_dir();
         let mut config = core::Config::load_in(&root).unwrap();
         config.features.people = true;
@@ -7781,6 +7789,31 @@ mod launch_snapshot_tests {
             Some(1),
             "the real catalog was not recorded for People"
         );
+        hex::TEST_WINDOW_SHOWN.set(Some(true));
+        window::note_shown();
+        let mut drawn = false;
+        assert!(first_drawn_frame(
+            &mut drawn,
+            rune::FrameOutcome::Drawn,
+            Instant::now()
+        ));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let log = std::fs::read_to_string(core::log_path()).unwrap_or_default();
+            if [
+                "process_start",
+                "window_shown",
+                "first_paint",
+                "data_loaded",
+            ]
+            .iter()
+            .all(|stage| log.contains(&format!("startup stage={stage} ")))
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "missing launch stage: {log}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         super::isolated_process::acknowledge_pass();
     }
 

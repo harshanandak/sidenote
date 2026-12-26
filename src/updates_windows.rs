@@ -2632,6 +2632,38 @@ mod window_lock_tests {
             .open(path)
             .map(Some)
     }
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn listener_completion_logs_the_ready_stage() {
+        const CHILD: &str = "SIDENOTE_LISTENER_STAGE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    std::thread::current().name().unwrap(),
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("listener stage recorded"));
+            return;
+        }
+        assert!(crate::desktop::start_interactive(Instant::now(), false));
+        assert!(finish_listener(&Ok(())).ready);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let log = std::fs::read_to_string(crate::core::log_path()).unwrap_or_default();
+            if log.contains("startup stage=listener_ready ") {
+                println!("listener stage recorded");
+                break;
+            }
+            assert!(Instant::now() < deadline, "missing listener stage: {log}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn window_probe_releases_its_handle_before_waiting() {
         let root = tempfile::tempdir().unwrap();

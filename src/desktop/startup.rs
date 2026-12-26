@@ -2,6 +2,7 @@ use std::{
     io,
     sync::{
         Mutex,
+        atomic::{AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     thread::{self, JoinHandle},
@@ -43,16 +44,46 @@ const STAGE_COUNT: usize = 26;
 static LOG: Mutex<Option<Log>> = Mutex::new(None);
 static INPUT_AFTER: Mutex<Option<Instant>> = Mutex::new(None);
 
+const DIAGNOSTIC_CAPACITY: usize = 64;
+static PENDING: AtomicUsize = AtomicUsize::new(0);
+
+enum Entry {
+    Stage(String),
+    Diagnostic(Option<std::path::PathBuf>, String),
+}
+
+thread_local! {
+    static WINDOW_WRITER: std::cell::OnceCell<SyncSender<Entry>> = const { std::cell::OnceCell::new() };
+}
+
+pub(crate) fn on_window_thread() -> bool {
+    WINDOW_WRITER.with(|writer| writer.get().is_some())
+}
+
+pub(crate) fn enqueue(path: Option<std::path::PathBuf>, line: String) -> io::Result<()> {
+    WINDOW_WRITER.with(|writer| {
+        let writer = writer.get().ok_or(io::ErrorKind::NotConnected)?;
+        if PENDING.fetch_add(1, Ordering::Relaxed) >= DIAGNOSTIC_CAPACITY
+            || writer.try_send(Entry::Diagnostic(path, line)).is_err()
+        {
+            PENDING.fetch_sub(1, Ordering::Relaxed);
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
+    })
+}
+
 struct Log {
     started: Instant,
     seen: u64,
-    lines: SyncSender<String>,
+    lines: SyncSender<Entry>,
 }
 
 pub fn start(started: Instant) {
     let mut log = LOG.lock().unwrap();
     log.get_or_insert_with(|| {
         let (log, lines) = Log::new(started);
+        let _ = WINDOW_WRITER.with(|writer| writer.set(log.lines.clone()));
         let _ = spawn_writer(lines, crate::listener::log_process);
         log
     })
@@ -87,8 +118,8 @@ pub fn input(at: Instant) {
 }
 
 impl Log {
-    fn new(started: Instant) -> (Self, Receiver<String>) {
-        let (lines, receiver) = mpsc::sync_channel(STAGE_COUNT);
+    fn new(started: Instant) -> (Self, Receiver<Entry>) {
+        let (lines, receiver) = mpsc::sync_channel(STAGE_COUNT + DIAGNOSTIC_CAPACITY);
         (
             Self {
                 started,
@@ -111,22 +142,32 @@ impl Log {
         if self.seen & bit == 0 {
             self.seen |= bit;
             let elapsed = at.saturating_duration_since(self.started).as_millis();
-            let _ = self
-                .lines
-                .try_send(format!("startup stage={name} elapsed_ms={elapsed}{suffix}"));
+            let _ = self.lines.try_send(Entry::Stage(format!(
+                "startup stage={name} elapsed_ms={elapsed}{suffix}"
+            )));
         }
     }
 }
 
 fn spawn_writer(
-    lines: Receiver<String>,
+    lines: Receiver<Entry>,
     mut append: impl FnMut(&str) + Send + 'static,
 ) -> io::Result<JoinHandle<()>> {
     thread::Builder::new()
         .name("startup-log".into())
         .spawn(move || {
             for line in lines {
-                append(&line);
+                match line {
+                    Entry::Stage(line) => append(&line),
+                    Entry::Diagnostic(path, line) => {
+                        PENDING.fetch_sub(1, Ordering::Relaxed);
+                        if let Some(path) = path {
+                            let _ = crate::core::app_log::append(&path, line.as_bytes());
+                        } else {
+                            crate::listener::log(&line);
+                        }
+                    }
+                }
             }
         })
 }
