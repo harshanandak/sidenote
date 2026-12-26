@@ -271,13 +271,18 @@ impl State {
     }
     /// Puts back the scope from before the project page, unless another was chosen there.
     pub(super) fn leave_project_ask(&mut self) {
+        if self.restore_project_scope() {
+            self.load_saved();
+        }
+    }
+    pub(super) fn restore_project_scope(&mut self) -> bool {
         let Some(before) = self.ask_settings.before_project.take() else {
-            return;
+            return false;
         };
         self.ask_settings.scoped = before;
         self.ask_settings.scope_open = false;
         self.ask_settings.warm_signature.clear();
-        self.load_saved();
+        true
     }
     pub fn ask_live_meeting(&self) -> bool {
         self.hex_recording()
