@@ -39,6 +39,7 @@ mod live;
 mod mcp_connect;
 mod meeting;
 mod meeting_delete;
+mod meeting_switch;
 mod memory;
 pub(crate) mod models;
 mod more;
@@ -519,6 +520,7 @@ pub struct State {
     pub config: core::Config,
     pub feature_error: Option<String>,
     pub meetings: Vec<Meeting>,
+    text_stamps: refresh::TextStamps,
     pub note_catalog: core::note_catalog::Catalog,
     note_catalog_sources: refresh::RetainedNoteSources,
     pub scan_errors: Vec<String>,
@@ -543,6 +545,7 @@ pub struct State {
     hovered_meeting: Option<String>,
     pub store: StateStore,
     pub saved: Saved,
+    meeting_switch: meeting_switch::Switch,
     pub notice: Option<String>,
     annotation_start_notice: Option<String>,
     pub transcript_original: bool,
@@ -1109,6 +1112,8 @@ impl State {
             hovered_meeting: None,
             store,
             saved: Saved::default(),
+            text_stamps: Default::default(),
+            meeting_switch: Default::default(),
             notice: None,
             annotation_start_notice: None,
             transcript_original: false,
@@ -1289,6 +1294,7 @@ impl State {
     }
 
     fn load_saved(&mut self) {
+        self.meeting_switch.cancel();
         self.refresh_transcript_status();
         if let Some(scope) = self.active_scoped_ask().cloned() {
             let (key, saved) = self.load_scoped_ask_saved(&scope);
@@ -1973,7 +1979,7 @@ impl State {
         self.cancel_pending_task_open();
         self.companies.close_page();
         self.annotations.open = false;
-        self.leave_project_ask();
+        let restored_scope = self.restore_project_scope();
         self.hub.open = None;
         self.view = tasks::View::Meetings;
         self.check_open = false;
@@ -1985,6 +1991,9 @@ impl State {
         self.keyboard = false;
         if self.selected.as_deref() == Some(id) {
             self.switch_question_draft(from, self.question_owner());
+            if restored_scope {
+                self.begin_meeting_switch(id);
+            }
             response_time::superseded(timing.defer());
             return;
         }
@@ -1994,21 +2003,12 @@ impl State {
         self.sync_meeting_step_selection();
         self.probe_annotation_recording();
         self.ask_settings.saved_all = false;
-        self.refresh_speaker_suggestions();
+        self.meeting_ui.suggestions = Default::default();
         self.meeting_ui.rail = meeting::reading::RailVisit::default();
         self.meeting_ui.status_open = false;
         self.transcript_filter = TextEdit::new("");
         self.transcript_jump = TextEdit::new("");
-        self.meeting_tab = if self
-            .current()
-            .is_some_and(|m| !m.notes.is_empty() && !m.has_summary())
-            && core::meeting_parts::read(&core::state_dir(), id).is_ok_and(|m| {
-                m.is_some_and(|m| m.parts.is_empty() && m.pending_start_ms.is_none())
-            }) {
-            meeting::Tab::Notes
-        } else {
-            meeting::Tab::Summary
-        };
+        self.meeting_tab = meeting::Tab::Summary;
         self.more_menu = None;
         self.highlight = None;
         self.back = None;
@@ -2020,7 +2020,7 @@ impl State {
         self.close_project_form();
         self.thread_hidden = false;
         self.pending_scroll = None;
-        self.load_saved();
+        self.begin_meeting_switch(id);
         self.acknowledge_floating_draft();
         if let Some(n) = self.notes_row_position(id) {
             self.put_cursor(n);
@@ -3079,6 +3079,7 @@ impl State {
                 };
                 let refresh::Data {
                     mut meetings,
+                    mut text_stamps,
                     note_catalog_read,
                     short_recordings,
                     retained,
@@ -3105,7 +3106,11 @@ impl State {
                     }
                 }
                 self.cancel_missing_summary(known, &meetings, &retained);
-                let mut content_changed = !same_catalog(&self.meetings, &meetings);
+                let mut content_changed =
+                    !self
+                        .text_stamps
+                        .same(&self.meetings, &mut text_stamps, &meetings);
+                self.text_stamps = text_stamps;
                 observe_refreshed(RefreshedStage::Catalog);
                 if content_changed {
                     let previous = std::mem::replace(&mut self.meetings, meetings);
@@ -3295,6 +3300,7 @@ impl State {
                     let _speakers = perf::part(perf::Source::Speakers);
                     self.refresh_speaker_suggestions();
                 }
+                self.meeting_switch.remember(saved, result.generation);
                 observe_refreshed(RefreshedStage::Snapshot);
             }
             Event::ChatProgress {
@@ -3619,23 +3625,6 @@ fn observe_refreshed(part: RefreshedStage) {
     }
 }
 
-fn same_catalog(a: &[Meeting], b: &[Meeting]) -> bool {
-    a.len() == b.len()
-        && a.iter().zip(b).all(|(x, y)| {
-            x.id == y.id
-                && x.folder == y.folder
-                && x.device == y.device
-                && x.started == y.started
-                && x.title == y.title
-                && x.minutes == y.minutes
-                && x.summary_raw == y.summary_raw
-                && x.draft_raw == y.draft_raw
-                && x.transcript_raw == y.transcript_raw
-                && x.routed_revision == y.routed_revision
-                && x.notes == y.notes
-        })
-}
-
 fn setup(s: &mut State, waker: Waker) {
     if rune::tooling::headless_run().is_some() {
         return;
@@ -3719,6 +3708,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
     let visibility = *core::meeting_delete::read_visibility();
     let mut changed = !s.asks.is_empty() && s.cancel_stale_asks(visibility);
     changed |= s.chats.cancel_visibility_stale_run(visibility);
+    changed |= s.poll_meeting_switch();
     // Keep timing log writes outside the event drain's budget.
     s.recording_timing.deferred = Some(Vec::new());
     let deadline = Instant::now() + Duration::from_millis(4);
@@ -5287,6 +5277,108 @@ fn perf_meeting(
     }
 }
 
+fn scene_project(s: &mut State, tab: project_workspace::ProjectTab, long: bool) {
+    scene_screens_home(s);
+    s.config.features.projects = true;
+    s.config.features.tasks = true;
+    let name = if long {
+        "Northwind customer onboarding and delivery planning with Contoso and Fabrikam for the autumn launch"
+    } else {
+        "Northwind launch"
+    };
+    let id = core::areas::project_id(name);
+    s.areas.catalog.projects.insert(
+        id.clone(),
+        core::areas::Project {
+            schema_version: 1,
+            id: id.clone(),
+            name: name.into(),
+            area_id: None,
+            status: core::areas::Status::Active,
+            converted_to: None,
+            extra: Default::default(),
+        },
+    );
+    s.tasks.names = vec![name.into()];
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 9, 18).unwrap();
+    s.tasks.today = today;
+    s.meetings.clear();
+    s.nav.meeting_project.clear();
+    s.nav.project_counts.clear();
+    let sessions = [
+        (
+            "Northwind launch review",
+            "Send the pilot checklist",
+            "Start with the Seattle team",
+            "Maya",
+        ),
+        (
+            "Contoso onboarding",
+            "Share the training schedule",
+            "Run two onboarding sessions",
+            "Alex",
+        ),
+        (
+            "Fabrikam delivery planning",
+            "Confirm the warehouse booking",
+            "Ship the samples by rail",
+            "Sam",
+        ),
+    ];
+    let count = if long { 12 } else { sessions.len() };
+    for i in 0..count {
+        let (title, task, decision, owner) = sessions[i % sessions.len()];
+        let mid = format!("launch-{i}");
+        let date = today - chrono::Duration::days(i as i64);
+        let started = date
+            .and_hms_opt(10, 0, 0)
+            .unwrap()
+            .and_local_timezone(chrono::Local)
+            .earliest()
+            .unwrap();
+        let summary = core::Summary {
+            title: title.into(),
+            people: vec![owner.into(), "Casey".into()],
+            topics: vec![core::Topic {
+                title: "Rollout".into(),
+                points: vec![core::Point {
+                    kind: "decided".into(),
+                    text: decision.into(),
+                    who: Some(owner.into()),
+                    at: vec!["04:25".into()],
+                }],
+            }],
+            todo: vec![core::Todo {
+                task: task.into(),
+                owner: Some(owner.into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        s.nav.meeting_project.insert(mid.clone(), name.into());
+        s.meetings
+            .push(perf_meeting(mid, title.into(), started, summary));
+    }
+    s.nav.project_counts.insert(name.into(), count);
+    s.tasks.all = core::build_tasks(
+        &s.meetings,
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+    );
+    for (i, task) in s.tasks.all.iter_mut().enumerate() {
+        task.project = name.into();
+        let due = today + chrono::Duration::days(i as i64 - 1);
+        task.due = Some(due.to_string());
+        task.due_date = Some(due);
+    }
+    s.tasks.items = s.tasks.all.clone();
+    s.tasks.items_changed();
+    s.open_project_detail(Some(id));
+    s.project_workspace.tab = tab;
+}
+
 /// Tooling-only perf fixtures (see `tools/perf`): hot state synthesized in
 /// memory so frame-profile runs measure the real views -- Home with many
 /// recent meetings and tasks, an Ask thread with many finished messages, and
@@ -6067,6 +6159,28 @@ fn core_spec() -> AppSpec<State> {
             ("screen-saved", |s| screen_recording::scene(s, 7)),
             ("screen-failed", |s| screen_recording::scene(s, 3)),
             ("perf-home", scene_perf_home),
+            ("home-quiet", |s| {
+                scene_screens_home(s);
+                s.go_home();
+                s.config.features.tasks = true;
+                let tomorrow = chrono::Local::now().date_naive().succ_opt().unwrap();
+                let start = tomorrow
+                    .and_hms_opt(9, 30, 0)
+                    .unwrap()
+                    .and_local_timezone(chrono::Local)
+                    .unwrap();
+                let title = "Clinic kickoff planning";
+                s.meetings = vec![perf_meeting(
+                    "clinic".into(),
+                    title.into(),
+                    start,
+                    core::Summary {
+                        title: title.into(),
+                        people: vec!["Priya".into(), "Hana".into()],
+                        ..Default::default()
+                    },
+                )];
+            }),
             ("perf-ask", scene_perf_ask),
             ("perf-meeting", scene_perf_meeting),
             // The same meeting while it records, and after a pause.
@@ -6803,6 +6917,18 @@ fn core_spec() -> AppSpec<State> {
                 scene_filters(s);
                 scene_tasks(s);
                 scene_sidebar(s, true);
+            }),
+            ("project-overview", |s| {
+                scene_project(s, project_workspace::ProjectTab::Overview, false)
+            }),
+            ("project-tasks", |s| {
+                scene_project(s, project_workspace::ProjectTab::Tasks, false)
+            }),
+            ("project-meetings", |s| {
+                scene_project(s, project_workspace::ProjectTab::Meetings, false)
+            }),
+            ("project-long-name", |s| {
+                scene_project(s, project_workspace::ProjectTab::Overview, true)
             }),
             // The sidebar beside each page it serves, with an update waiting, with a project
             // chosen, with every project shown, and folded to its rail.
@@ -8223,6 +8349,7 @@ mod tasks_advanced_scene_tests {
             Box::new(refresh::Data {
                 meetings: vec![],
                 note_catalog_read: None,
+                text_stamps: Default::default(),
                 search_index: None,
                 short_recordings: None,
                 recent_meeting: None,

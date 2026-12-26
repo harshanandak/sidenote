@@ -19,6 +19,86 @@ use std::{
     },
     time::{Duration, Instant, SystemTime},
 };
+#[cfg(test)]
+thread_local! {
+    static RAW_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Scans replace raw text as a unit. A live transcript edit replaces the parsed
+/// lines too, invalidating the stamp. The notes editor invalidates its row on save.
+#[derive(Default)]
+pub(super) struct TextStamps(HashMap<String, TextStamp>);
+
+struct TextStamp {
+    hash: blake3::Hash,
+    lines: std::sync::Weak<[core::Line]>,
+}
+
+impl TextStamps {
+    pub(super) fn invalidate(&mut self, id: &str) {
+        self.0.remove(id);
+    }
+
+    pub(super) fn read(meetings: &[Meeting]) -> Self {
+        Self(
+            meetings
+                .iter()
+                .map(|m| {
+                    let mut hash = blake3::Hasher::new();
+                    for text in [&m.summary_raw, &m.draft_raw, &m.transcript_raw, &m.notes] {
+                        hash.update(&text.len().to_le_bytes());
+                        hash.update(text.as_bytes());
+                    }
+                    (
+                        m.id.clone(),
+                        TextStamp {
+                            hash: hash.finalize(),
+                            lines: Arc::downgrade(&m.lines),
+                        },
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    fn get(&self, m: &Meeting) -> Option<blake3::Hash> {
+        let stamp = self.0.get(&m.id)?;
+        Arc::ptr_eq(&stamp.lines.upgrade()?, &m.lines).then_some(stamp.hash)
+    }
+
+    pub(super) fn same(&self, old: &[Meeting], incoming: &mut Self, new: &[Meeting]) -> bool {
+        let same = old.len() == new.len()
+            && old.iter().zip(new).all(|(x, y)| {
+                x.id == y.id
+                    && x.folder == y.folder
+                    && x.device == y.device
+                    && x.started == y.started
+                    && x.title == y.title
+                    && x.minutes == y.minutes
+                    && x.routed_revision == y.routed_revision
+                    && match (self.get(x), incoming.get(y)) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => {
+                            #[cfg(test)]
+                            RAW_COMPARISONS.with(|count| count.set(count.get() + 1));
+                            x.summary_raw == y.summary_raw
+                                && x.draft_raw == y.draft_raw
+                                && x.transcript_raw == y.transcript_raw
+                                && x.notes == y.notes
+                        }
+                    }
+            });
+        if same {
+            for m in old {
+                if let Some(stamp) = incoming.0.get_mut(&m.id) {
+                    stamp.lines = Arc::downgrade(&m.lines);
+                }
+            }
+        }
+        same
+    }
+}
+
 static FIRST_FRAME: AtomicBool = AtomicBool::new(false);
 /// The first refresh of a launch preview runs while the window is still being created.
 static LAUNCHING: AtomicBool = AtomicBool::new(false);
@@ -373,6 +453,7 @@ impl HubResult {
 
 pub(super) struct Data {
     pub meetings: Vec<Meeting>,
+    pub text_stamps: TextStamps,
     pub note_catalog_read: Option<NoteCatalogRead>,
     // Candidate for these exact rows. The receiver must check the catalog after retention/deletion.
     pub search_index: Option<SearchCandidate>,
@@ -640,6 +721,7 @@ impl Data {
                 &core::meetings_dir(),
                 chrono::Utc::now().timestamp_millis(),
             ),
+            text_stamps: TextStamps::read(&meetings),
             meetings,
             note_catalog_read,
             search_index: None,
@@ -1229,6 +1311,7 @@ fn read_caught_with(read: impl FnOnce() -> Data + std::panic::UnwindSafe) -> (Da
                     short_recordings: None,
                     meetings: vec![],
                     note_catalog_read: None,
+                    text_stamps: Default::default(),
                     search_index: None,
                     notes_jobs: Default::default(),
                     retained: vec![core::meetings_dir(), core::peers_dir()],
