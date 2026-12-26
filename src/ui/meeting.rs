@@ -514,7 +514,7 @@ impl State {
             }
             self.transcript_jump.focused = false;
             if let Some(id) = &self.selected {
-                tx.focus(&format!("more-meeting-{id}-button"), true);
+                tx.focus(format!("more-meeting-{id}-button"), true);
             }
         }
     }
