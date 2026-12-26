@@ -164,13 +164,8 @@ fn fixed(role: roles::Role, label: impl Into<String>, ink: Color) -> El {
     text(label).font(role.style()).color(ink)
 }
 
-/// The base of every Home button, so Enter presses it as Space does.
-fn home_button(e: El) -> El {
-    pressable(e).press_on_return()
-}
-
 fn quiet_link(label: String, key: &str, p: Palette) -> El {
-    home_button(
+    pressable(
         fixed(roles::CONTROL, label, p.faint)
             .px(Space::X4)
             .radius(corner(5.0)),
@@ -212,7 +207,7 @@ impl HomeRow {
             Some((detail, ink)) => ROW.line(detail, ink),
             None => el(),
         };
-        let r = home_button(row())
+        let r = pressable(row())
             .key(self.key)
             .w_full()
             .min_h(row_height(Size::ROW))
@@ -277,7 +272,7 @@ fn next_meeting(
         .min_w(0.0)
         .child(NEXT_TITLE.line(flat(&m.title), p.ink))
         .child(roles::SMALL.line(detail, p.soft));
-    home_button(row())
+    pressable(row())
         .key(key)
         .w_full()
         .items_center()

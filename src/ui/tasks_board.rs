@@ -273,6 +273,7 @@ impl State {
                 if matches!(self.tasks.panel, Some(Panel::Task(_))) && !self.open_task(&id, index) {
                     return;
                 }
+                tx.blur();
                 self.tasks.cursor = Some((id.clone(), index));
                 self.reveal_card(&id, index);
                 tx.scroll_into_view(format!("trow-{id}-{index}"));
