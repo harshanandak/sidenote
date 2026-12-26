@@ -375,11 +375,14 @@ impl State {
     }
 
     /// Focuses the current Ask bar, falling back to the Meetings list.
+    /// An empty `question` keeps the draft and its cursor.
     pub fn focus_ask(&mut self, question: &str) {
         if !matches!(self.page(), Page::Home | Page::Meetings | Page::Companies) || self.on_live() {
             self.go_meetings();
         }
-        self.question = TextEdit::new(question);
+        if !question.trim().is_empty() {
+            self.question = TextEdit::new(question);
+        }
         self.question.focused = true;
     }
 
