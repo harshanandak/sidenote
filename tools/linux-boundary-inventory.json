@@ -65,8 +65,6 @@
 
   "crates/sidenote-sync/src/notes_cgroup.rs": "3aeae1c12311deb8ade65009afbed8275d7cfa77f0e78f19b3d14d453ff1bcb9",
 
-  "crates/sidenote-sync/src/notes_supervisor.rs": "68a0c386fe9ce9097850a229a64634386bff089c2f3c84419316055bce76aa9e",
-
   "crates/sidenote-sync/src/pairing.rs": "4f2f29952ac60cb343690c6a98546d3dac964cfc7e9d562eaddbff9141ce8e11",
 
   "crates/sidenote-sync/src/pid_worker.rs": "48163f1c344689464abe13c585847d8753a5f19fe7bfe642b65d034dca781318",

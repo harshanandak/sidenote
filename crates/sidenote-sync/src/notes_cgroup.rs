@@ -1,5 +1,9 @@
-use super::notes_supervisor::Failure;
 use std::{fs, path::PathBuf};
+#[derive(Debug, PartialEq, Eq)]
+pub enum Failure {
+    CgroupBudgetUnavailable,
+    CgroupCleanupTimeout,
+}
 const CONTROLLERS: [&str; 3] = ["memory", "pids", "cpu"];
 const AGGREGATE: [(&str, &str); 4] = [
     ("memory.max", "536870912"),

@@ -10,8 +10,6 @@ mod linux_secret;
 pub mod model;
 #[cfg(target_os = "linux")]
 pub mod notes_cgroup;
-#[cfg(target_os = "linux")]
-pub mod notes_supervisor;
 pub mod pairing;
 #[cfg(target_os = "linux")]
 pub mod pid_worker;
