@@ -91,6 +91,22 @@ impl Form {
     }
 }
 
+/// A saved host that is ready but has no language model, with uploads on.
+pub(super) fn missing_model_scene(s: &mut State) {
+    let form = &mut s.hex.shell.speech_host;
+    *form = Form {
+        loaded: true,
+        upload: true,
+        url: TextEdit::new("https://host.example"),
+        recipient: Some("https://host.example".into()),
+        monitor: Some(Monitor::idle()),
+        status: Status::NoLanguageModel,
+        mode: WorkMode::Auto,
+        ..Form::default()
+    };
+    form.token.set_secure(true);
+}
+
 pub(super) fn tick(s: &mut State, speech: bool) -> bool {
     let form = &mut s.hex.shell.speech_host;
     if !form.loaded

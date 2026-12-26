@@ -1,8 +1,9 @@
 use super::Scene;
-use crate::ui::{State, notes_scene, notes_status::Job};
+use crate::ui::{State, notes_scene, notes_status::Job, project::MeetingProject};
 use sidenote::core::notes::queue::{ABANDONED, CHECK_RECOVERY};
 
 pub(in crate::ui) const SCENES: &[Scene] = &[
+    ("notes-list-project-names", project_names),
     ("notes-unavailable-details", unavailable_details),
     ("notes-list-waiting", waiting_list),
 ];
@@ -34,4 +35,39 @@ fn waiting_list(s: &mut State) {
         );
     }
     s.refresh_list();
+}
+
+/// Three meetings whose project names fit, nearly fit and do not fit. The last one is selected,
+/// so its More button shows.
+fn project_names(s: &mut State) {
+    const NAMES: [&str; 3] = [
+        "Contoso",
+        "Northwind Field Guide",
+        "Fabrikam lighthouse research and navigation workshop",
+    ];
+    notes_scene::list(s);
+    s.ai_notes.jobs.clear();
+    s.meetings.truncate(NAMES.len());
+    s.config.features.projects = true;
+    s.areas.meeting_projects = s
+        .meetings
+        .iter()
+        .zip(NAMES)
+        .map(|(meeting, name)| {
+            let project = MeetingProject {
+                name: Some(name.into()),
+                confirmed: true,
+            };
+            (meeting.id.clone(), project)
+        })
+        .collect();
+    s.refresh_list();
+    s.cursor = s
+        .groups
+        .iter()
+        .flat_map(|group| &group.items)
+        .position(|item| item.index == NAMES.len() - 1)
+        .expect("the long name has a row");
+    s.keyboard = true;
+    s.cursor_gone = false;
 }

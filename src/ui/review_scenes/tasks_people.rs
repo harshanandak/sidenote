@@ -1,5 +1,7 @@
 use super::Scene;
-use crate::ui::{State, hex::settings, people::Grouping, tasks_v2_teams_scene};
+use crate::ui::{
+    State, hex::settings, people::Grouping, scene_live, scene_tasks, tasks_v2_teams_scene,
+};
 
 fn directory(s: &mut State, grouping: Grouping) {
     tasks_v2_teams_scene(s);
@@ -25,4 +27,12 @@ pub(in crate::ui) const SCENES: &[Scene] = &[
         directory(s, Grouping::Meetings)
     }),
     ("people-group-none", |s| directory(s, Grouping::None)),
+    ("live-page-strip", |s| {
+        scene_live(s, "", &[]);
+        s.notice = Some("The example was not saved.".into());
+    }),
+    ("tasks-page-strip", |s| {
+        scene_tasks(s);
+        s.tasks.notice = Some("The example was not saved.".into());
+    }),
 ];
