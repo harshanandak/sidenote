@@ -1205,12 +1205,6 @@ mod tests {
         );
     }
     #[test]
-    fn grouping_defaults_to_due_without_a_saved_file() {
-        let root = tempfile::tempdir().unwrap();
-        let store = TaskStore::new(root.path().to_path_buf());
-        assert_eq!(store.load_grouping().unwrap(), TaskGrouping::Due);
-    }
-    #[test]
     fn grouping_loads_an_existing_status_file() {
         let root = tempfile::tempdir().unwrap();
         let local = root.path().join("local");

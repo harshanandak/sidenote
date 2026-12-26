@@ -74,14 +74,20 @@ pub fn dialog_field_with(
         .height(Size::ROW)
         .on_line_edit(on_edit)
         .on_submit(submit);
-    with(input)
-        .build(k)
-        .key(key)
-        .w_full()
+    field_frame(with(input).build(k).key(key).w_full(), edit, p)
+}
+
+pub(crate) fn field_frame(input: El, edit: &TextEdit, p: Palette) -> El {
+    input
         .border(
             Elevation::RING_SPREAD,
             if edit.focused { p.accent } else { p.field_line },
         )
         .radius(corner(Radius::ROW))
         .fill(p.bg)
+}
+
+pub(crate) fn scroll_fields(form: El, p: Palette) -> El {
+    use rune_kit::{ScrollBar, ScrollBarStyle};
+    form.scroll_bar_styled(ScrollBarStyle::native(p.soft, p.ink).always_visible())
 }
