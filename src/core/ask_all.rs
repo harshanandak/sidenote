@@ -19,6 +19,7 @@ use std::{
 };
 
 mod excerpts;
+pub(super) mod inline;
 
 const FILE_LABEL: &str = "Transcript file (read only): ";
 const TRANSCRIPTS_DIR: &str = "local/ask-transcripts";

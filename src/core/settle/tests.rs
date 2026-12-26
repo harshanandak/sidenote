@@ -101,11 +101,17 @@ fn every_kind_rolls_forward_a_flushed_intent_and_recognizes_an_already_landed_wr
         fs::remove_file(f.store.dir().join(format!("{}.done.json", intent.id))).unwrap();
         let path = f.store.source(ID, &intent.mutation.file).unwrap();
         fs::remove_file(&path).unwrap();
+        let receipt = f
+            .store
+            .root
+            .join(format!("local/notes-receipts-v1/{ID}.json"));
         assert_eq!(f.store.recover().unwrap(), 1);
+        assert!(!receipt.try_exists().unwrap());
         assert_eq!(f.value(&entry), entry.after);
         assert_eq!(f.store.recover().unwrap(), 0);
         fs::remove_file(f.store.dir().join(format!("{}.done.json", intent.id))).unwrap();
         assert_eq!(f.store.recover().unwrap(), 1);
+        assert!(!receipt.try_exists().unwrap());
         assert_eq!(f.value(&entry), entry.after);
     }
 }

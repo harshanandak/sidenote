@@ -1,7 +1,7 @@
 //! The Notes page: every note in one calm column under day headings, with the view control,
 //! the Filter menu and the sidebar's project and device filters narrowing it.
 use super::{
-    ListGroup, ListItem, ListKind, State,
+    ListItem, ListKind, State,
     annotations::MarkScreen,
     ask,
     nav::Filter,
@@ -70,26 +70,43 @@ pub(super) fn snippet(hit: &SearchHit, p: Palette) -> El {
         .child(highlighted(&text, &matches, roles::SMALL, p.soft, p.hit))
 }
 
-/// The matching line under a row's title. A match in the title itself is already on the row.
-fn row_snippet(hit: &SearchHit, p: Palette) -> Option<El> {
-    if hit.source == SearchSource::Title {
-        return None;
-    }
-    let lead = format!("{}: ", source_name(hit.source));
-    let (text, matches) = flat_ranges(&hit.snippet.text, &hit.snippet.matches);
-    let spans: Vec<Span> = matches
-        .into_iter()
-        .map(|r| {
-            Span::new(r.start + lead.len(), r.end + lead.len())
-                .weight(600.0)
-                .bg(p.hit, 1.5)
+pub(super) fn excerpt(snippet: &core::Snippet, p: Palette) -> El {
+    let (text, matches) = flat_ranges(&snippet.text, &snippet.matches);
+    highlighted(&text, &matches, roles::SMALL, p.soft, p.hit)
+        .truncate()
+        .min_w(0.0)
+}
+
+struct RowSnippet {
+    text: String,
+    matches: Vec<std::ops::Range<usize>>,
+}
+
+impl RowSnippet {
+    fn new(hit: &SearchHit) -> Option<Self> {
+        if hit.source == SearchSource::Title {
+            return None;
+        }
+        let lead = format!("{}: ", source_name(hit.source));
+        let (text, matches) = flat_ranges(&hit.snippet.text, &hit.snippet.matches);
+        let matches = matches
+            .into_iter()
+            .map(|r| r.start + lead.len()..r.end + lead.len())
+            .collect();
+        Some(Self {
+            text: format!("{lead}{text}"),
+            matches,
         })
-        .collect();
-    Some(
-        roles::SMALL
-            .line(format!("{lead}{text}"), p.soft)
-            .spans(spans),
-    )
+    }
+
+    fn draw(&self, p: Palette) -> El {
+        let spans = self
+            .matches
+            .iter()
+            .map(|r| Span::new(r.start, r.end).weight(600.0).bg(p.hit, 1.5))
+            .collect::<Vec<_>>();
+        roles::SMALL.line(self.text.clone(), p.soft).spans(spans)
+    }
 }
 
 fn clear_search(s: &mut State) {
@@ -146,7 +163,7 @@ fn search_box(s: &State, k: &Kit, p: Palette) -> El {
 }
 
 fn list_empty_state(s: &State, p: Palette) -> El {
-    let no_notes = s.list_total_count() == 0;
+    let no_notes = !s.list_has_notes;
     let load_failed = !s.scan_errors.is_empty()
         || s.note_catalog.captures_unavailable
         || s.note_catalog.notebooks_unavailable;
@@ -463,19 +480,19 @@ pub(super) fn flat_ranges(
 
 /// Compact avatar stack: up to 3 initial circles and "+n" for the rest. A count of two digits
 /// takes the third circle's place, so it still fits the column.
-fn row_people(m: &Meeting, ring: rune::Color, p: Palette) -> Option<El> {
+fn row_people(m: &Meeting, extra: Option<&str>, ring: rune::Color, p: Palette) -> Option<El> {
     let people = &m.summary.people;
     let shown = &people[..people.len().min(if people.len() > 12 { 2 } else { 3 })];
     if shown.is_empty() {
         return None;
     }
-    let extra = people.len() - shown.len();
+
     let mut stack = row().items_center();
     for (i, name) in shown.iter().enumerate() {
         stack = stack.child(row_avatar(name, i > 0, ring, p));
     }
-    if extra > 0 {
-        stack = stack.child(row_line(format!("+{extra}"), (10.0, 400.0, 16.0), p.faint).ml(-2.0));
+    if let Some(extra) = extra {
+        stack = stack.child(row_line(extra, (10.0, 400.0, 16.0), p.faint).ml(-2.0));
     }
     Some(stack)
 }
@@ -517,18 +534,20 @@ fn picture_count_label(count: u32) -> String {
     }
 }
 
-fn picture_count(count: u32, p: Palette) -> Option<El> {
+fn picture_text(count: u32) -> Option<(String, String)> {
+    (count > 0).then(|| (picture_count_label(count), count.to_string()))
+}
+
+fn picture_count(value: Option<&(String, String)>, p: Palette) -> Option<El> {
     use crate::ui::kit::tokens::Space;
-    if count == 0 {
-        return None;
-    }
+    let (label, count) = value?;
     Some(
         row()
             .items_center()
             .gap(Space::X5)
-            .label(picture_count_label(count))
+            .label(label.as_str())
             .child(rune::icon(&PICTURE_ICON, super::icons::INLINE).color(p.soft))
-            .child(roles::META.line(count.to_string(), p.soft)),
+            .child(roles::META.line(count.clone(), p.soft)),
     )
 }
 
@@ -593,14 +612,10 @@ fn row_when(at: Option<chrono::DateTime<chrono::Local>>, today: chrono::NaiveDat
 }
 
 /// The leading time cell, the same width on every row so the titles line up.
-fn when_cell(
-    at: Option<chrono::DateTime<chrono::Local>>,
-    today: chrono::NaiveDate,
-    p: Palette,
-) -> El {
+fn when_cell(when: &str, p: Palette) -> El {
     let (size, weight, lh) = ROW_FACT;
     row().w(TIME_COL_W).child(
-        text(row_when(at, today))
+        text(when.to_owned())
             .font(roles::text_style(
                 TextStyle::new(size, weight).lh(lh).features("'tnum' 1"),
             ))
@@ -660,17 +675,13 @@ fn home_row(
     k: &Kit,
     item: &ListItem,
     position: usize,
-    RowLayout {
-        narrow,
-        wide,
-        today,
-    }: RowLayout,
+    RowLayout { narrow, wide, .. }: RowLayout,
     p: Palette,
-    layer: &mut Vec<El>,
 ) -> El {
     use crate::ui::kit::tokens::Space;
     let m = &s.meetings[item.index];
-    let notes_job = super::notes_status::job(s, m)
+    let prepared = &s.list_rows[position];
+    let notes_job = super::notes_status::list_job(s, m)
         .filter(|j| j.state != JobState::NoHelper || !super::ai_notes::setup_visible(s));
     let failed = notes_job
         .as_ref()
@@ -708,15 +719,11 @@ fn home_row(
     } else {
         p.bg
     };
-    let pictures = match &item.kind {
-        ListKind::Meeting { pictures, .. } => picture_count(*pictures, p),
-        ListKind::Annotation { .. } => None,
-    };
-    let people = row_people(m, ring, p);
+    let pictures = picture_count(prepared.pictures.as_ref(), p);
+    let people = row_people(m, prepared.extra.as_deref(), ring, p);
     let project = row_project(s, &m.id, p);
-    let device = m.device.as_deref().map(|d| format!("from {d}"));
-
-    let title = flat(&m.title);
+    let device = prepared.device.clone();
+    let title = prepared.title.clone();
     let mut text_col =
         col()
             .grow(1.0)
@@ -750,13 +757,13 @@ fn home_row(
         text_col = text_col.children(meta_line(pictures, people, project));
         None
     };
-    text_col = text_col.children(item.hit.as_ref().and_then(|hit| row_snippet(hit, p)));
+    text_col = text_col.children(prepared.snippet.as_ref().map(|line| line.draw(p)));
     let open = {
         let id = m.id.clone();
         move |s: &mut State, tx: &mut rune::Tx| s.open_notes_row(&id, tx)
     };
     let main = pressable(row().items_center().child(text_col))
-        .key(format!("meeting-{}", m.id))
+        .key(prepared.key.clone())
         .label(title)
         .grow(1.0)
         .min_w(0.0)
@@ -799,7 +806,7 @@ fn home_row(
                 } else {
                     "Try again"
                 },
-                &format!("notes-list-action-{id}"),
+                &prepared.action,
                 p,
             )
             .on_press(move |s: &mut State, tx: &mut rune::Tx| {
@@ -813,12 +820,9 @@ fn home_row(
             }),
         );
     }
-    let mut more = super::more::menu(s, k, m, "row", p, layer);
-    let menu_open = s
-        .more_menu
-        .as_deref()
-        .and_then(|menu| menu.strip_prefix("more-row-"))
-        == Some(m.id.as_str());
+
+    let menu_open = s.more_menu.as_deref() == Some(prepared.menu.as_str());
+    let mut more = super::more::trigger(m, &prepared.menu, &prepared.trigger, false, menu_open, p);
     if !menu_open && !keyboard {
         more = more.group_opacity(0.0, 1.0);
     }
@@ -826,7 +830,7 @@ fn home_row(
         .w_full()
         .gap(Space::X12)
         .items_center()
-        .child(when_cell(m.started, today, p))
+        .child(when_cell(&prepared.when, p))
         .child(main);
     let mut below = None;
     if narrow {
@@ -858,7 +862,7 @@ fn home_row(
     } else if hovered {
         r = r.fill(p.card).shadow(1.0, 2.0, p.shadow);
     }
-    let mut out = col().key(format!("meeting-row-{}", m.id)).w_full().child(r);
+    let mut out = col().key(prepared.outer.clone()).w_full().child(r);
     if let Some(form) = project::form(s, k, &m.id, p) {
         out = out.child(form.mx(10.0).mb(6.0));
     }
@@ -869,24 +873,21 @@ fn annotation_row(
     s: &State,
     item: &ListItem,
     position: usize,
-    RowLayout { wide, today, .. }: RowLayout,
+    RowLayout { wide, .. }: RowLayout,
     p: Palette,
 ) -> El {
     use crate::ui::kit::tokens::{Size, Space};
-    let ListKind::Annotation {
-        catalog_id,
-        pictures,
-    } = &item.kind
-    else {
+    let ListKind::Annotation { catalog_id, .. } = &item.kind else {
         return col();
     };
     let Some(note) = s.note_catalog.rows.get(item.index) else {
         return col();
     };
     let keyboard = s.shows_cursor_at(position);
-    let count = picture_count(*pictures, p);
+    let prepared = &s.list_rows[position];
+    let count = picture_count(prepared.pictures.as_ref(), p);
     let mut text_col = col().grow(1.0).min_w(0.0).gap(Space::X2).child(row_line(
-        flat(&note.title),
+        prepared.title.clone(),
         ROW_TITLE,
         p.ink,
     ));
@@ -901,7 +902,7 @@ fn annotation_row(
         move |s: &mut State, tx: &mut rune::Tx| s.open_annotation_catalog_row(&id, tx)
     };
     let main = pressable(row().items_center().child(text_col))
-        .key(format!("note-{catalog_id}"))
+        .key(prepared.key.clone())
         .label(&note.title)
         .grow(1.0)
         .min_w(0.0)
@@ -910,7 +911,7 @@ fn annotation_row(
         .w_full()
         .gap(Space::X12)
         .items_center()
-        .child(when_cell(note.at, today, p))
+        .child(when_cell(&prepared.when, p))
         .child(main)
         .children(columns.into_iter().flatten())
         .children(wide.then(|| el().w(Size::ICON_BUTTON)));
@@ -918,33 +919,85 @@ fn annotation_row(
     if keyboard {
         r = r.fill(p.chip);
     }
-    col()
-        .key(format!("note-row-{catalog_id}"))
-        .w_full()
-        .child(r)
+    col().key(prepared.outer.clone()).w_full().child(r)
 }
 
-/// The `i`-th row of the flattened day groups: its item, its position in the whole list (the
-/// keyboard cursor's index) and, on the first row under a heading, that heading.
-fn flat_item(
-    s: &State,
-    i: usize,
-    today: chrono::NaiveDate,
-) -> Option<(&ListItem, usize, Option<String>)> {
-    let mut position = 0;
-    let mut above: Option<&ListGroup> = None;
-    for group in &s.groups {
-        if i < position + group.items.len() {
-            let within = i - position;
-            let heading = (within == 0)
-                .then(|| day_heading(group.date, today))
-                .filter(|label| above.is_none_or(|above| day_heading(above.date, today) != *label));
-            return Some((&group.items[within], i, heading));
+#[cfg(test)]
+thread_local! {
+    static ROW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(super) struct PreparedRow {
+    pub(super) group: usize,
+    pub(super) within: usize,
+    heading: Option<(String, String)>,
+    menu: String,
+    trigger: String,
+    action: String,
+    when: String,
+    title: String,
+    device: Option<String>,
+    key: String,
+    outer: String,
+    snippet: Option<RowSnippet>,
+    pictures: Option<(String, String)>,
+    extra: Option<String>,
+}
+
+pub(super) fn prepare_rows(s: &State, today: chrono::NaiveDate) -> Vec<PreparedRow> {
+    let mut rows = Vec::new();
+    let mut previous = None;
+    for (group, day) in s.groups.iter().enumerate() {
+        let label = day_heading(day.date, today);
+        let mut heading = (previous.as_ref() != Some(&label))
+            .then(|| (format!("notes-group-{label}"), label.clone()));
+        previous = Some(label);
+        for (within, item) in day.items.iter().enumerate() {
+            let (at, title, device, count, extra) = match &item.kind {
+                ListKind::Meeting { pictures, .. } => {
+                    let m = &s.meetings[item.index];
+                    let n = m.summary.people.len();
+                    let shown = if n > 12 { 2 } else { 3 };
+                    (
+                        m.started,
+                        flat(&m.title),
+                        m.device.as_ref().map(|d| format!("from {d}")),
+                        *pictures,
+                        (n > shown).then(|| format!("+{}", n - shown)),
+                    )
+                }
+                ListKind::Annotation { pictures, .. } => {
+                    let note = &s.note_catalog.rows[item.index];
+                    (note.at, flat(&note.title), None, *pictures, None)
+                }
+            };
+            let (menu, trigger, action) = match &item.kind {
+                ListKind::Meeting { id, .. } => (
+                    format!("more-row-{id}"),
+                    format!("more-row-{id}-button"),
+                    format!("notes-list-action-{id}"),
+                ),
+                ListKind::Annotation { .. } => Default::default(),
+            };
+            rows.push(PreparedRow {
+                menu,
+                trigger,
+                action,
+                group,
+                within,
+                heading: heading.take(),
+                when: row_when(at, today),
+                title,
+                device,
+                key: item.row_key(&s.meetings),
+                outer: item.outer_row_key(&s.meetings),
+                snippet: item.hit.as_ref().and_then(RowSnippet::new),
+                pictures: picture_text(count),
+                extra,
+            });
         }
-        position += group.items.len();
-        above = Some(group);
     }
-    None
+    rows
 }
 
 /// The narrowing the list was built for, without the search text. A new one starts a new list, so
@@ -964,11 +1017,7 @@ fn filter_version(s: &State) -> u64 {
     hash.finish()
 }
 
-/// Row identities for [`El::virtual_rows_version`]: the day the headings are written for, the
-/// day-group order, each
-/// row's meeting index, id and title, the search text the hits are cut from,
-/// the layout width class, the palette and the font epoch. Unchanged across
-/// steady and scroll-only commits, so Rune skips its per-row key calls there.
+/// Refresh rebuilds the row index and advances list_rev. Scrolling and hover leave it alone.
 fn meetings_version(
     s: &State,
     RowLayout {
@@ -983,42 +1032,7 @@ fn meetings_version(
     hash.value(u64::from(narrow));
     hash.value(u64::from(wide));
     hash.value(i64::from(today.num_days_from_ce()) as u64);
-    hash.text(&s.search.text);
-    hash.value(filter_version(s));
-    for group in &s.groups {
-        match group.date {
-            Some(date) => {
-                hash.value(1);
-                hash.value(i64::from(date.num_days_from_ce()) as u64);
-            }
-            None => hash.value(0),
-        }
-        for item in &group.items {
-            hash.value(item.index as u64);
-            match &item.kind {
-                ListKind::Meeting { pictures, .. } => {
-                    hash.value(1);
-                    hash.value(u64::from(*pictures));
-                    if let Some(m) = s.meetings.get(item.index) {
-                        hash.text(&m.id);
-                        hash.text(&m.title);
-                    }
-                }
-                ListKind::Annotation {
-                    catalog_id,
-                    pictures,
-                } => {
-                    hash.value(2);
-                    hash.text(catalog_id);
-                    hash.value(u64::from(*pictures));
-                    if let Some(row) = s.note_catalog.rows.get(item.index) {
-                        hash.text(&row.title);
-                    }
-                }
-            }
-            hash.value(u64::from(item.hit.is_some()));
-        }
-    }
+    hash.value(s.list_rev);
     (
         hash.finish(),
         super::theme::palette_epoch(&p),
@@ -1026,13 +1040,7 @@ fn meetings_version(
     )
 }
 
-/// Builds the open row menu's surface into the view's layer. The trigger is
-/// built by the virtual row; the surface it returns here is discarded, only
-/// the layer entries `more::menu` pushes matter. Only one row menu can be
-/// open, and its surface is anchored to its trigger by key, so the view
-/// builds it into the real layer while the virtual rows build their
-/// triggers; a layout-time build cannot reach the layer, so it uses a
-/// scratch layer that is discarded.
+/// Virtual rows build only the trigger. The open menu belongs in the page layer.
 fn row_surface(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
     let Some(id) = s
         .more_menu
@@ -1041,7 +1049,7 @@ fn row_surface(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
     else {
         return;
     };
-    if let Some(m) = s.meetings.iter().find(|m| m.id == id) {
+    if let Some(m) = s.list_meetings.get(id).and_then(|&i| s.meetings.get(i)) {
         let _ = super::more::menu(s, k, m, "row", p, layer);
     }
 }
@@ -1053,7 +1061,9 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     if s.filter == Filter::Short {
         return short_recordings(s, p, narrow);
     }
-    let today = chrono::Local::now().date_naive();
+    let today = s
+        .list_day
+        .unwrap_or_else(|| chrono::Local::now().date_naive());
     let content = home_page_shell_with_outset(
         narrow,
         |wide| {
@@ -1114,25 +1124,25 @@ fn home_body(s: &State, k: &Kit, layout: RowLayout, p: Palette, layer: &mut Vec<
             total,
             crate::ui::kit::tokens::row_height(crate::ui::kit::tokens::Size::ROW),
             move |s: &State, i| {
-                s.row_at(i).map_or_else(
+                s.list_rows.get(i).map_or_else(
                     || format!("meeting-row-missing-{i}").into(),
-                    |item| item.outer_row_key(&s.meetings).into(),
+                    |row| row.outer.clone().into(),
                 )
             },
-            move |s: &State, i| {
-                let Some((item, position, heading)) = flat_item(s, i, layout.today) else {
+            move |s: &State, position| {
+                let Some(item) = s.row_at(position) else {
                     return col();
                 };
+                #[cfg(test)]
+                ROW_BUILDS.with(|count| count.set(count.get() + 1));
+                let heading = s.list_rows[position].heading.as_ref();
                 let body = match item.kind {
-                    ListKind::Meeting { .. } => {
-                        let mut scratch = Vec::new();
-                        home_row(s, &kit, item, position, layout, p, &mut scratch)
-                    }
+                    ListKind::Meeting { .. } => home_row(s, &kit, item, position, layout, p),
                     ListKind::Annotation { .. } => annotation_row(s, item, position, layout, p),
                 };
                 col()
                     .w_full()
-                    .child(heading.map_or_else(el, |label| group_heading(&label, p)))
+                    .child(heading.map_or_else(el, |label| group_heading(&label.0, &label.1, p)))
                     .child(body)
             },
         )
@@ -1145,10 +1155,10 @@ fn home_body(s: &State, k: &Kit, layout: RowLayout, p: Palette, layer: &mut Vec<
     )
 }
 
-fn group_heading(label: &str, p: Palette) -> El {
+fn group_heading(key: &str, label: &str, p: Palette) -> El {
     use crate::ui::kit::tokens::Space;
     col()
-        .key(format!("notes-group-{label}"))
+        .key(key.to_owned())
         .w_full()
         .px(Space::X10)
         .pt(Space::X16)
@@ -1465,13 +1475,18 @@ fn filter_button(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         let same = s.more_menu.as_deref() == Some(FILTER_MENU);
         if !same {
             s.rebuild_notes_filter_people();
+            s.notes_filter_projects = s.nav.project_counts.keys().cloned().collect();
+            s.notes_filter_projects.sort();
         }
         s.more_menu = (!same).then(|| FILTER_MENU.to_string());
     });
     if open {
         let on = s.config.features.projects;
-        let mut names: Vec<&String> = s.nav.project_counts.keys().filter(|_| on).collect();
-        names.sort();
+        let names = if on {
+            s.notes_filter_projects.as_slice()
+        } else {
+            &[]
+        };
         let mut menu = col().child(
             menu_row("Clear filters", p, None, None, None)
                 .key("meetings-filter-all")
@@ -2813,9 +2828,9 @@ mod tests {
         let meetings = trio_meetings();
         let mut hit = core::search(&meetings, "blueberry").remove(0);
         hit.source = SearchSource::Title;
-        assert!(row_snippet(&hit, p).is_none());
+        assert!(RowSnippet::new(&hit).map(|line| line.draw(p)).is_none());
         hit.source = SearchSource::Notes;
-        assert!(row_snippet(&hit, p).is_some());
+        assert!(RowSnippet::new(&hit).map(|line| line.draw(p)).is_some());
     }
 
     fn focused_notes_list(target: &str) -> rune::Runtime<State> {
@@ -5701,8 +5716,8 @@ mod tests {
         assert_eq!(picture_count_label(1), "1 picture");
         assert_eq!(picture_count_label(4), "4 pictures");
         let p = super::super::theme::palette(false);
-        assert!(picture_count(0, p).is_none());
-        assert!(picture_count(1, p).is_some());
+        assert!(picture_count(picture_text(0).as_ref(), p).is_none());
+        assert!(picture_count(picture_text(1).as_ref(), p).is_some());
 
         let mut state = mixed_state();
         for row in &mut state.note_catalog.rows {
@@ -5780,6 +5795,58 @@ mod tests {
         settle(&mut rt);
         assert!(rt.find("note-capture:cap-1").is_some());
         assert!(rt.find("refresh-notice").is_some());
+    }
+
+    #[test]
+    fn scrolling_and_hover_keep_the_ask_pill_and_build_only_the_window() {
+        crate::test_paths::isolate();
+        for width in [390.0, 1280.0] {
+            let meetings = (0..600)
+                .map(|i| synthetic_meeting(&format!("mint-{i}"), "Mint workshop"))
+                .collect();
+            let mut rt = render_home(home_state(meetings), width);
+            settle(&mut rt);
+            let ask = rt.presented("ask-pill").unwrap().0;
+            let revision = rt.state.list_rev;
+            let (x, y) = rt.find("meeting-mint-0").unwrap();
+            rt.pointer_move(x, y);
+            rt.frame(0.016);
+            assert_eq!(rt.state.hovered_meeting.as_deref(), Some("mint-0"));
+            assert_eq!(rt.presented("ask-pill").unwrap().0, ask);
+            ROW_BUILDS.with(|count| count.set(0));
+            rt.update(|_, tx| tx.scroll_to_instant("list-scroll", 0.0, 9000.0));
+            rt.frame(0.016);
+            assert!(scroll_y(&rt, "list-scroll") > 0.0);
+            assert_eq!(rt.presented("ask-pill").unwrap().0, ask);
+            assert_eq!(rt.state.list_rev, revision);
+            let built = ROW_BUILDS.with(|count| count.get());
+            assert!((1..300).contains(&built), "{built} builds at {width}");
+        }
+    }
+
+    #[test]
+    fn row_status_changes_only_when_the_session_snapshot_arrives() {
+        let _scoped = crate::test_paths::scoped();
+        let id = "1793955600000-1";
+        let mut state = home_state(vec![synthetic_meeting(id, "Mint workshop")]);
+        state.ai_notes.jobs.insert(
+            id.into(),
+            serde_json::from_str(r#"{"state":"running"}"#).unwrap(),
+        );
+        core::meeting_parts::Meeting::begin(&state.store.root, id, 1_793_955_600_000).unwrap();
+        let mut rt = render_home(state, 1280.0);
+        let running = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("Writing the summary now."))
+        };
+        assert!(running(&rt));
+        rt.update(|s, _| {
+            s.pending_sessions =
+                super::super::notes_status::pending_sessions(&s.store.root).unwrap();
+        });
+        settle(&mut rt);
+        assert!(!running(&rt));
     }
 
     #[test]
@@ -6384,13 +6451,20 @@ mod tests {
                 s.open_finder();
                 s.finder_query = TextEdit::new(query);
                 s.finder_changed();
+                s.wait_for_finder();
+                let order: Vec<_> = s.finder.as_ref().unwrap().meeting_ids().collect();
+                if split_fallback {
+                    assert_eq!(order, ["1793955600000-1", "1793955600000-2"]);
+                } else {
+                    assert_eq!(order, ["1793955600000-1"]);
+                }
             });
             settle(&mut rt);
             let elements = rt.elements();
             assert!(
                 elements.iter().any(|e| {
                     !e.exiting
-                        && e.key.as_deref() == Some("finder-row-0")
+                        && e.key.as_deref() == Some(r#"finder-row-Meeting("1793955600000-1")"#)
                         && e.label.as_deref() == Some("Northwind planning")
                 }),
                 "missing Ctrl+K row for {query:?}"
@@ -6411,7 +6485,7 @@ mod tests {
                 assert!(
                     elements.iter().any(|e| {
                         !e.exiting
-                            && e.key.as_deref() == Some("finder-row-1")
+                            && e.key.as_deref() == Some(r#"finder-row-Meeting("1793955600000-2")"#)
                             && e.label.as_deref() == Some("Contoso spring")
                     }),
                     "expected forgiving fallback row after exact hit in Ctrl+K for {query:?}"

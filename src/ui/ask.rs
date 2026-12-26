@@ -98,9 +98,22 @@ pub(super) fn short_title(title: &str) -> String {
 /// Turns the home Ask's citations into Markdown links the thread can press: the short meeting
 /// title, then the time when there is one. An id that is not a known meeting stays plain text.
 pub(super) fn link_citations(answer: &str, meetings: &[Meeting]) -> String {
+    resolve_citations(answer, |id| meetings.iter().find(|m| m.id == id))
+}
+
+fn thread_citations(s: &State, answer: &str) -> String {
+    if s.page() != Page::Meetings || s.selected.is_some() {
+        return link_citations(answer, &s.meetings);
+    }
+    resolve_citations(answer, |id| {
+        s.list_meetings.get(id).and_then(|&i| s.meetings.get(i))
+    })
+}
+
+fn resolve_citations<'a>(answer: &str, lookup: impl Fn(&str) -> Option<&'a Meeting>) -> String {
     CITE.replace_all(answer, |c: &Captures| {
         let id = &c[1];
-        let Some(m) = meetings.iter().find(|m| m.id == id) else {
+        let Some(m) = lookup(id) else {
             return c[0].to_string();
         };
         let title = short_title(&m.title);
@@ -127,7 +140,7 @@ fn message(s: &State, k: &Kit, i: usize, m: &Message, p: Palette) -> El {
         let origin = key.clone();
         let all = s.ask_meeting_id().is_none() && !s.ask_current_live();
         Markdown::new(if all {
-            link_citations(&m.text, &s.meetings)
+            thread_citations(s, &m.text)
         } else {
             linkify(&m.text)
         })
@@ -281,7 +294,7 @@ fn streaming_message(s: &State, k: &Kit, p: Palette, run: &super::AskRun, citati
                 ),
                 || {
                     Markdown::new(if all {
-                        link_citations(head, &s.meetings)
+                        thread_citations(s, head)
                     } else {
                         linkify(head)
                     })
@@ -297,7 +310,7 @@ fn streaming_message(s: &State, k: &Kit, p: Palette, run: &super::AskRun, citati
                 },
             );
             let live = Markdown::new(if all {
-                link_citations(tail, &s.meetings)
+                thread_citations(s, tail)
             } else {
                 linkify(tail)
             })
@@ -313,7 +326,7 @@ fn streaming_message(s: &State, k: &Kit, p: Palette, run: &super::AskRun, citati
             col().w_full().child(done).child(live)
         }
         None => Markdown::new(if all {
-            link_citations(&run.text, &s.meetings)
+            thread_citations(s, &run.text)
         } else {
             linkify(&run.text)
         })
@@ -603,7 +616,7 @@ fn thread_tail(s: &State, k: &Kit, id: &str, p: Palette, citations: u64) -> Vec<
             let key = s.msg_key(s.saved.messages.len());
             let origin = key.clone();
             out.push(
-                Markdown::new(link_citations(&run.text, &s.meetings))
+                Markdown::new(thread_citations(s, &run.text))
                     .style(
                         MarkdownStyle::from_kit(k)
                             .text(p.ink)
@@ -730,7 +743,9 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
     if hidden {
         return Some(panel);
     }
-    let citations = {
+    let citations = if s.page() == Page::Meetings && s.selected.is_none() {
+        s.list_rev
+    } else {
         let mut hash = super::theme::Fnv::new();
         for meeting in &s.meetings {
             hash.text(&meeting.id);
@@ -1014,11 +1029,11 @@ impl AskMenu {
 }
 
 fn ask_menu_row(name: impl Into<String>, p: Palette, detail: Option<&str>) -> El {
-    ask_menu_focus(menu_row(name, p, detail, None, None), p)
+    let row = super::kit::menu::choice_item(name.into(), detail, p).focus_highlight(p.chip);
+    ask_menu_focus(row, p)
 }
 
-/// Model row in Ask options: keeps the detail on one truncated line so long ids never
-/// wrap past the row's 42 px height, while exposing the full id to assistive tech and tooltips.
+/// Keep long model IDs on one line and expose the full ID to assistive tech and tooltips.
 fn ask_model_row(name: impl Into<String>, p: Palette, detail: &str) -> El {
     use crate::ui::kit::tokens::{Radius, Size, Space};
     let name = name.into();
@@ -1029,12 +1044,7 @@ fn ask_model_row(name: impl Into<String>, p: Palette, detail: &str) -> El {
         .gap(Space::X1)
         .a11y_hidden()
         .child(roles::NAV.line(name.clone(), p.ink).key("label"))
-        .child(
-            roles::META
-                .line(detail, p.faint)
-                .key("description")
-                .help_when_truncated(detail),
-        );
+        .child(roles::META.choice_name(detail, p.faint).key("description"));
     let entry = row()
         .role("menuitem")
         .label(name)
@@ -1243,6 +1253,7 @@ fn unified_model_rows(s: &State, p: Palette, menu: &mut AskMenu) {
                             Some(icons::provider_mark(options_provider(s))),
                             None,
                         )
+                        .gap(Space::X10)
                         .hover(p.chip)
                         .h(DOCK_BUTTON),
                         p,
@@ -1274,6 +1285,7 @@ fn agent_rows(s: &State, p: Palette, menu: &mut AskMenu) {
         let item = ask_menu_checked(
             ask_menu_focus(
                 menu_row_base(agent, p, None, Some(icons::provider_mark(provider)), None)
+                    .gap(Space::X10)
                     .hover(p.chip)
                     .h(DOCK_BUTTON),
                 p,
@@ -1303,6 +1315,7 @@ fn agent_rows(s: &State, p: Palette, menu: &mut AskMenu) {
                 Some(icons::provider_mark(provider)),
                 None,
             )
+            .gap(Space::X10)
             .hover(p.chip)
             .h(DOCK_BUTTON),
             p,
@@ -1334,6 +1347,7 @@ fn local_row(s: &State, p: Palette, menu: &mut AskMenu) {
                 Some(icons::provider_mark("local")),
                 None,
             )
+            .gap(Space::X10)
             .hover(p.chip)
             .h(DOCK_BUTTON),
             p,
@@ -1383,9 +1397,7 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
                 scope_choices(s, p, &mut menu);
                 menu.item(ask_menu_separator(p));
             }
-            let model = ask_model_row("More models", p, &picker_label(s))
-                .key("ask-options-model")
-                .h(DOCK_BUTTON);
+            let model = ask_model_row("More models", p, &picker_label(s)).key("ask-options-model");
             let connected = s.ask_settings.connection.settings.enabled;
             menu.item(if connected && s.asks.contains_key(&s.ask_key()) {
                 ask_menu_disabled(model)
@@ -1405,7 +1417,6 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
             menu.item(
                 ask_menu_row("Mode", p, Some("Read only"))
                     .key("ask-options-mode")
-                    .h(DOCK_BUTTON)
                     .on_press(open(Mode, "ask-options-read-only")),
             );
             let first_prompt = prompt_list(s)
@@ -1415,15 +1426,12 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
             menu.item(
                 ask_menu_row("Prompts", p, Some("Saved prompts"))
                     .key("ask-options-prompts")
-                    .h(DOCK_BUTTON)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
                         s.ask_settings.options_section = Some(Prompts);
                         tx.focus_when_shown(first_prompt.clone(), tx.by_keys());
                     }),
             );
-            let history = ask_menu_row("History", p, Some("Past chats"))
-                .key("ask-options-history")
-                .h(DOCK_BUTTON);
+            let history = ask_menu_row("History", p, Some("Past chats")).key("ask-options-history");
             menu.item(if s.saved.messages.is_empty() {
                 ask_menu_disabled(history)
             } else {
@@ -1495,33 +1503,18 @@ fn input_menu_width(s: &State) -> f32 {
 fn input_menu_row(
     key: String,
     label: impl Into<String>,
-    icon: Option<&'static rune::Icon>,
+    icon: &'static rune::Icon,
     ink: Color,
     active: bool,
     p: Palette,
     on_press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
     let label = label.into();
-    let role = if active {
-        roles::COMPACT_SECTION
-    } else {
-        roles::COMPACT_SECTION.regular()
-    };
-    let mut content = row().items_center().gap(Space::X10);
-    if let Some(icon) = icon {
-        content = content.child(icons::draw(icon, icons::ROW, p.soft).a11y_hidden());
-    }
-    pressable(content.child(role.line(label.clone(), ink).a11y_hidden()))
+    super::widgets::scope_list_row(label.clone(), "", None, icon, active, ink, p)
         .key(key)
-        .role("option")
         .label(label)
-        .checked(active)
         .focus_selected(active)
-        .h(DOCK_BUTTON)
-        .px(Space::X10)
-        .radius(corner(crate::ui::kit::tokens::Radius::MENU_ITEM))
-        .fill(if active { p.chip } else { p.raised })
-        .hover(p.chip)
+        .fill(if active { p.sel } else { p.raised })
         .preserve_focus_on_press(true)
         .focusable(false)
         .on_press(on_press)
@@ -1558,14 +1551,39 @@ fn slash_query(text: &str) -> Option<&str> {
     text.strip_prefix('/')
 }
 
+const SLASH_PROMPTS: [&str; 4] = [
+    "Follow-up email",
+    "My tasks",
+    "What did we decide?",
+    "Prep my next meeting",
+];
+
+fn slash_icon(prompt: &str) -> &'static rune::Icon {
+    match prompt {
+        "Follow-up email" => &icons::ANNOTATIONS,
+        "My tasks" => &icons::LIST_TODO,
+        "What did we decide?" => &icons::MESSAGE_SQUARE,
+        "Prep my next meeting" => &icons::CALENDAR_CHECK,
+        _ => &icons::PROMPTS,
+    }
+}
+
 fn slash_matches(s: &State) -> Vec<&'static str> {
     let Some(query) = slash_query(&s.question.text) else {
         return Vec::new();
     };
     let needle = query.trim().to_ascii_lowercase();
-    prompt_list(s)
+    if needle.is_empty() {
+        return SLASH_PROMPTS.to_vec();
+    }
+    SLASH_PROMPTS
         .into_iter()
-        .filter(|prompt| needle.is_empty() || prompt.to_ascii_lowercase().contains(&needle))
+        .chain(
+            prompt_list(s)
+                .into_iter()
+                .filter(|prompt| !SLASH_PROMPTS.contains(prompt)),
+        )
+        .filter(|prompt| prompt.to_ascii_lowercase().contains(&needle))
         .collect()
 }
 
@@ -1610,7 +1628,7 @@ fn mount_slash_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
             rows = rows.child(input_menu_row(
                 format!("ask-slash-{idx}"),
                 prompt,
-                None,
+                slash_icon(prompt),
                 p.ink,
                 idx == selected,
                 p,
@@ -1625,7 +1643,7 @@ fn mount_slash_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
     rows = rows.child(input_menu_row(
         "ask-slash-library".into(),
         "Prompt library",
-        None,
+        &icons::PROMPTS,
         p.soft,
         lib_active,
         p,
@@ -1775,40 +1793,22 @@ fn at_menu_row(
     p: Palette,
     on_press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    let role = if active {
-        roles::COMPACT_SECTION
-    } else {
-        roles::COMPACT_SECTION.regular()
-    };
-    let name = entry.display_name();
-    let mut content = row()
-        .w_full()
-        .items_center()
-        .gap(Space::X10)
-        .child(icons::draw(entry.icon(), icons::ROW, p.soft).a11y_hidden())
-        .child(
-            role.line(name, p.ink)
-                .grow(1.0)
-                .min_w(Space::X0)
-                .a11y_hidden(),
-        );
-    if let Some(kind) = entry.kind {
-        content = content.child(roles::META.line(kind, p.faint).shrink().a11y_hidden());
-    }
-    pressable(content)
-        .key(format!("ask-at-{idx}"))
-        .role("option")
-        .label(entry.a11y_label())
-        .checked(active)
-        .focus_selected(active)
-        .h(DOCK_BUTTON)
-        .px(Space::X10)
-        .radius(corner(crate::ui::kit::tokens::Radius::MENU_ITEM))
-        .fill(if active { p.chip } else { p.raised })
-        .hover(p.chip)
-        .preserve_focus_on_press(true)
-        .focusable(false)
-        .on_press(on_press)
+    super::widgets::scope_list_row(
+        entry.display_name(),
+        entry.kind.unwrap_or_default(),
+        None,
+        entry.icon(),
+        active,
+        p.ink,
+        p,
+    )
+    .key(format!("ask-at-{idx}"))
+    .label(entry.a11y_label())
+    .focus_selected(active)
+    .fill(if active { p.sel } else { p.raised })
+    .preserve_focus_on_press(true)
+    .focusable(false)
+    .on_press(on_press)
 }
 
 fn at_matches(s: &State) -> Vec<AtScopeEntry> {
@@ -2099,10 +2099,18 @@ fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
         let this = scoped.is_none() && (s.ask_current_live() || s.ask_meeting_id().is_some());
         if s.selected.is_some() || s.live_scope_available() {
             menu.item(
-                ask_menu_checked(ask_menu_row("This meeting", p, None), p, this)
-                    .key("ask-options-this-meeting")
-                    .h(DOCK_BUTTON)
-                    .on_press(|s: &mut State| s.set_ask_scope(false)),
+                ask_menu_checked(
+                    ask_menu_focus(
+                        menu_row("This meeting", p, None, Some(&icons::MEETINGS), None),
+                        p,
+                    ),
+                    p,
+                    this,
+                )
+                .key("ask-options-this-meeting")
+                .gap(Space::X10)
+                .h(DOCK_BUTTON)
+                .on_press(|s: &mut State| s.set_ask_scope(false)),
             );
         }
         if let Some(scope) = scoped {
@@ -2122,20 +2130,28 @@ fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
         }
         menu.item(
             ask_menu_checked(
-                ask_menu_row("All notes", p, None),
+                ask_menu_focus(
+                    menu_row("All notes", p, None, Some(&icons::MEMORY), None),
+                    p,
+                ),
                 p,
                 scoped.is_none() && !this,
             )
             .key("ask-options-all-meetings")
+            .gap(Space::X10)
             .h(DOCK_BUTTON)
             .on_press(|s: &mut State| s.set_ask_scope(true)),
         );
         if !no_agent(s, s.asks.contains_key(&s.ask_key())) {
             menu.item(
-                ask_menu_focus(menu_row("Something else", p, None, None, Some("@")), p)
-                    .key("ask-options-something-else")
-                    .h(DOCK_BUTTON)
-                    .on_press(open_scope_search),
+                ask_menu_focus(
+                    menu_row("Something else", p, None, Some(&icons::SEARCH), Some("@")),
+                    p,
+                )
+                .key("ask-options-something-else")
+                .gap(Space::X10)
+                .h(DOCK_BUTTON)
+                .on_press(open_scope_search),
             );
         }
     } else {
@@ -2322,7 +2338,7 @@ pub(super) fn options_button(s: &State, p: Palette) -> El {
         row().items_center().justify_center().child(
             icons::draw(
                 icons::provider_mark(options_provider(s)),
-                icons::INLINE,
+                icons::ROW,
                 p.soft,
             )
             .key("ask-options-provider")
@@ -2330,6 +2346,11 @@ pub(super) fn options_button(s: &State, p: Palette) -> El {
         ),
     )
     .key(OPTIONS_KEY)
+    .fill(if s.ask_settings.scope_open {
+        p.sel
+    } else {
+        Color::TRANSPARENT
+    })
     .label(format!("Ask model: {model}"))
     .description(scope.clone())
     .help(format!("{model} \u{b7} {scope}"))
@@ -2434,18 +2455,15 @@ pub(super) fn choice_label(s: &State, name: Option<&str>, model: Option<&str>) -
 
 fn picker_choice(name: &str, p: Palette, detail: Option<&str>, checked: bool) -> El {
     // The pointer can still be over a row when the options menu becomes the picker.
-    let row = menu_row_base(name, p, detail, None, None)
-        .hover(p.chip)
-        .focus_within_flat();
+    let row = menu_row_base(name, p, detail, None, None).hover(p.chip);
     ask_menu_checked(ask_menu_focus(row, p), p, checked)
 }
 
 pub(super) fn picker_model_row(label: &str, p: Palette, chosen: bool) -> El {
     // Rune checks truncation on the help element itself. Let the row draw its label.
     let row = roles::NAV
-        .line(label, p.ink)
+        .choice_name(label, p.ink)
         .label(label)
-        .help_when_truncated(label)
         .h(30.0)
         .px(8.0)
         .py(5.0)
@@ -2564,6 +2582,11 @@ fn picker_agents(s: &State, p: Palette, selected: Option<&str>) -> AskMenu {
         choice_label(s, default_runner.as_deref(), default_model.as_deref())
     };
     let auto = picker_choice("Auto", p, Some(&default), !overridden);
+    let auto = if overridden {
+        auto
+    } else {
+        auto.focus_within_flat()
+    };
     let initial = selected.is_none();
     let auto = if initial { auto.autofocus() } else { auto };
     menu.item(
@@ -2632,6 +2655,7 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
             let fill = if selected { p.sel } else { p.button_hover };
             menu.item(
                 picker_choice(level.label(), p, Some(detail), selected)
+                    .focus_within_flat()
                     .hover(fill)
                     .focus_fill(fill)
                     .key(effort_key(level))
@@ -2677,9 +2701,10 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
         for (index, (label, id)) in models.into_iter().enumerate() {
             let chosen = s.ask_runner_name() == Some(runner.as_str()) && current == id;
             #[cfg(test)]
-            let label = dock_tests::FIRST_MODEL_LABEL
+            let label = dock_tests::MODEL_LABELS
                 .get()
-                .filter(|_| index == 0)
+                .get(index)
+                .copied()
                 .map_or(label, str::to_owned);
             let row = picker_model_row(&label, p, chosen);
             let row = if thinks {
@@ -2847,7 +2872,7 @@ fn ask_context_label(s: &State) -> String {
     } else if s.on_memory() {
         "Ask about Memory".into()
     } else {
-        "Ask about your meetings".into()
+        "Ask anything".into()
     }
 }
 
@@ -3404,21 +3429,54 @@ fn overlay_at(
                         .on_press(|s: &mut State| s.refresh_ai_notes()),
                 )
         };
-        let pill = raised(pill.child(field), p);
+        let pill = pill
+            .fill(p.card)
+            .border(1.0, p.line)
+            .shadow(2.0, 12.0, p.shadow)
+            .child(field);
         let dock = dock.child(wrap.child(pill));
         return place(s, stack.child(dock), bottom_inset);
     }
-    let ask_label = ask_context_label(s);
+    let mut ask_label = ask_context_label(s);
+    let input_style = || roles::control_style(rune::TextStyle::new(13.5, 400.0).lh(20.0));
     let token_width = (input_room.max(0.0) / 3.0).min(ORDINARY_ASK_WIDTH / 4.0);
+    let scoped = s.active_scoped_ask();
+    let has_token = scoped.is_some() || scope_token_all(s).is_some();
+    let fits = |label: &str, room: f32| {
+        rune::text::measure_line_metrics(label, input_style(), Some(room.max(1.0))).len() == 1
+    };
+    let room = input_room - Space::X12;
+    let (pill, input_token) = if has_token && !fits(&ask_label, room - token_width) {
+        if !fits(&ask_label, room) {
+            ask_label = match scoped {
+                Some(AskScope::Project(_)) => "Ask about this project",
+                _ => "Ask here",
+            }
+            .into();
+        }
+        let token_row = row()
+            .w_full()
+            .pl(left)
+            .pr(right)
+            .pt(Space::X8)
+            .children(scope_token(s, p, input_room.max(0.0)));
+        (pill.child(token_row), None)
+    } else {
+        (pill, scope_token(s, p, token_width))
+    };
+    let placeholder =
+        if lead.is_some() && (s.ask_current_live() || has_token) && !fits(&ask_label, room) {
+            "Ask here"
+        } else {
+            ask_label.as_str()
+        };
     let input = TextInput::new(&s.question)
         .plain()
-        .placeholder(format!("\u{2009}{ask_label}"))
+        .placeholder(format!("\u{2009}{placeholder}"))
         .label(ask_label)
         .height(DOCK_BUTTON)
         .animate_edit_layout()
-        .text_style(roles::control_style(
-            rune::TextStyle::new(13.5, 400.0).lh(20.0),
-        ))
+        .text_style(input_style())
         .on_line_edit(|s: &mut State| &mut s.question)
         .on_change(|s: &mut State, tx| {
             if at_menu_open(s) {
@@ -3521,7 +3579,7 @@ fn overlay_at(
             }
             true
         });
-    let input = match scope_token(s, p, token_width) {
+    let input = match input_token {
         Some(token) => input.leading(token),
         None => input,
     };

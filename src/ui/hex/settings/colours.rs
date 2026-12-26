@@ -138,15 +138,24 @@ pub(super) fn tab(s: &State, k: &Kit, p: Palette, system_dark: bool, layer: &mut
         .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(Space::X12)
-        .mt(Space::X16)
+        .gap(Space::X10)
+        .mt(Space::X14)
+        .px(Space::X4)
+        .min_h(Space::X32)
         .child(
-            col()
+            row()
+                .items_center()
+                .flex_wrap()
                 .grow(1.0)
                 .min_w(Space::X0)
-                .gap(Space::X2)
-                .child(roles::CONTROL.bold().line(heading_title, p.ink))
-                .child(roles::SMALL.wrap(heading_sub, p.soft)),
+                .gap(Space::X8)
+                .child(
+                    roles::CONTROL
+                        .bold()
+                        .line(heading_title, p.ink)
+                        .key("colours-name"),
+                )
+                .child(roles::SMALL.wrap(heading_sub, p.soft).key("colours-base")),
         )
         .child(
             row()
@@ -945,6 +954,10 @@ mod tests {
                     .unwrap_or_else(|| panic!("missing {key}"))
                     .fill
             };
+            let name = rt.presented("colours-name").unwrap().0;
+            let base = rt.presented("colours-base").unwrap().0;
+            assert!(base[0] >= name[0] + name[2]);
+            assert!(base[1] < name[1] + name[3]);
             assert_eq!(fill("colours-preview"), shown.card);
             assert_eq!(fill("colours-preview-tag"), shown.button_fill);
         }
