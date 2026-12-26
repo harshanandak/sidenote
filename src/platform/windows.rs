@@ -186,7 +186,20 @@ fn replace_open_file(
         }
     }
     // WRITE_THROUGH flushes rename metadata; sync_all (FlushFileBuffers) completes before success.
-    published.insert(source).sync_all()
+    let file = published.insert(source);
+    #[cfg(test)]
+    if let Some(sync) = REPLACE_FALLBACK_SYNC.take() {
+        return sync();
+    }
+    file.sync_all()
+}
+#[cfg(test)]
+type ReplaceFallbackSync = Box<dyn FnOnce() -> io::Result<()>>;
+#[cfg(test)]
+thread_local! {
+    static FORCE_MOVE_ACCESS_DENIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static REPLACE_FALLBACK_SYNC: std::cell::Cell<Option<ReplaceFallbackSync>> =
+        const { std::cell::Cell::new(None) };
 }
 fn move_file(from: &Path, to: &Path, flags: u32) -> io::Result<()> {
     let from = rename_path(from)?;
@@ -197,6 +210,10 @@ fn move_file(from: &Path, to: &Path, flags: u32) -> io::Result<()> {
         &to,
         flags,
         || {
+            #[cfg(test)]
+            if FORCE_MOVE_ACCESS_DENIED.replace(false) {
+                return Err(io::Error::from_raw_os_error(5));
+            }
             if unsafe {
                 MoveFileExW(
                     wide(from.as_os_str()).as_ptr(),
@@ -630,6 +647,98 @@ mod tests {
         assert!(!from.exists());
         replace_open_file(&from, &to, &mut published).unwrap();
         assert_eq!(fs::read(to).unwrap(), b"synthetic publication");
+    }
+
+    #[test]
+    fn fallback_flush_failure_after_replace_counts_as_saved_for_ui_prefs() {
+        use crate::core::{LightTheme, Teams, ThemeMode, UiPrefs, people, store_io};
+        const ERROR_IO_DEVICE: i32 = 1117;
+
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let file = root.join("local").join("ui.json");
+
+        let arm_fail_flush = || {
+            FORCE_MOVE_ACCESS_DENIED.set(true);
+            REPLACE_FALLBACK_SYNC.set(Some(Box::new(|| {
+                Err(io::Error::from_raw_os_error(ERROR_IO_DEVICE))
+            })));
+        };
+
+        let initial = UiPrefs {
+            light_theme: Some(LightTheme::Sage),
+            theme_mode: ThemeMode::Light,
+            ..UiPrefs::default()
+        };
+        UiPrefs::save_appearance_prefs(root, &initial).unwrap();
+
+        let direct = root.join("direct.json");
+        store_io::write(&direct, &serde_json::json!({ "value": "old" })).unwrap();
+        arm_fail_flush();
+        let error = store_io::write(&direct, &serde_json::json!({ "value": "new" }))
+            .expect_err("flush failure after fallback replace must still return an error");
+        assert!(!FORCE_MOVE_ACCESS_DENIED.get());
+        assert!(REPLACE_FALLBACK_SYNC.take().is_none());
+        assert!(store_io::is_written_not_durable(&error));
+        assert_eq!(
+            error.kind(),
+            io::Error::from_raw_os_error(ERROR_IO_DEVICE).kind()
+        );
+        assert_eq!(store_io::os_code(&error), Some(ERROR_IO_DEVICE));
+        let direct_saved: serde_json::Value = store_io::read(&direct).unwrap();
+        assert_eq!(direct_saved["value"], "new");
+
+        let mut updated = initial;
+        updated.light_theme = Some(LightTheme::Rose);
+        arm_fail_flush();
+        UiPrefs::save_appearance_prefs(root, &updated).unwrap();
+        assert!(!FORCE_MOVE_ACCESS_DENIED.get());
+        assert!(REPLACE_FALLBACK_SYNC.take().is_none());
+        assert_eq!(UiPrefs::load(root).light_theme, Some(LightTheme::Rose));
+
+        arm_fail_flush();
+        UiPrefs::save_theme_mode(root, ThemeMode::Dark).unwrap();
+        assert!(!FORCE_MOVE_ACCESS_DENIED.get());
+        assert!(REPLACE_FALLBACK_SYNC.take().is_none());
+        assert_eq!(UiPrefs::load(root).theme_mode, ThemeMode::Dark);
+
+        let mut snapshot = UiPrefs::load(root);
+        snapshot.show_full_titles = true;
+        arm_fail_flush();
+        snapshot.save(root).unwrap();
+        assert!(!FORCE_MOVE_ACCESS_DENIED.get());
+        assert!(REPLACE_FALLBACK_SYNC.take().is_none());
+        assert!(UiPrefs::load(root).show_full_titles);
+
+        arm_fail_flush();
+        snapshot
+            .save_person_side(
+                root,
+                "Avery",
+                &Teams::default(),
+                &people::Affiliations::default(),
+                Some(people::Side::OurTeam),
+            )
+            .unwrap();
+        assert!(!FORCE_MOVE_ACCESS_DENIED.get());
+        assert!(REPLACE_FALLBACK_SYNC.take().is_none());
+        let saved: serde_json::Value = store_io::read(&file).unwrap();
+        assert_eq!(saved["people_sides"]["avery"], "our_team");
+    }
+
+    #[test]
+    fn failure_before_replace_is_not_marked_written_not_durable() {
+        use crate::core::store_io;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        fs::create_dir(&path).unwrap();
+        REPLACE_FALLBACK_SYNC.set(Some(Box::new(|| Err(io::Error::from_raw_os_error(1117)))));
+        let error = store_io::write(&path, &serde_json::json!({ "value": "new" }))
+            .expect_err("replacing a directory with a file must fail");
+        assert!(REPLACE_FALLBACK_SYNC.take().is_some());
+        assert!(!store_io::is_written_not_durable(&error));
+        assert!(path.is_dir());
     }
 
     #[test]

@@ -4,8 +4,10 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import socket
 import struct
+import sys
 import tempfile
 import threading
 import unittest
@@ -63,7 +65,20 @@ class QaRoutineNegativeTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def test_false_serve_command_is_failed_not_skipped(self):
-        result = qa.check_serve("/bin/false", self.root, dict(os.environ), deadline=2.0)
+        if os.name == "nt":
+            failing = self.root / "fail_serve.cmd"
+            failing.write_text(
+                f'@"{sys.executable}" -c "import sys; sys.exit(1)"\r\n',
+                encoding="utf-8",
+            )
+        else:
+            failing = self.root / "fail_serve.sh"
+            failing.write_text(
+                f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -c "import sys; sys.exit(1)"\n',
+                encoding="utf-8",
+            )
+            failing.chmod(0o700)
+        result = qa.check_serve(str(failing), self.root, dict(os.environ), deadline=2.0)
         self.assertEqual(result["status"], "failed")
         self.assertIn("exited with code 1", result["reason"])
         self.assertIn("stderr tail", result["reason"])
