@@ -1765,6 +1765,7 @@ impl State {
         self.live_open = false;
         self.more_menu = None;
         self.meeting_ui.status_open = false;
+        self.meeting_ui.time_open = false;
         self.project_menu = None;
         self.close_project_form();
         self.back = None;
@@ -2002,6 +2003,7 @@ impl State {
         self.meeting_ui.status_open = false;
         self.transcript_filter = TextEdit::new("");
         self.transcript_jump = TextEdit::new("");
+        self.meeting_ui.time_open = false;
         self.meeting_tab = if self
             .current()
             .is_some_and(|m| !m.notes.is_empty() && !m.has_summary())

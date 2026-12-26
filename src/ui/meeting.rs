@@ -507,6 +507,9 @@ impl State {
     fn close_transcript_time(&mut self, tx: &mut Tx) {
         if self.meeting_ui.time_open {
             self.meeting_ui.time_open = false;
+            if self.notice.as_deref() == Some(JUMP_NOTICE) {
+                self.notice = None;
+            }
             self.transcript_jump.focused = false;
             if let Some(id) = &self.selected {
                 tx.focus(&format!("more-meeting-{id}-button"), true);
@@ -2504,6 +2507,26 @@ mod tests {
     }
 
     #[test]
+    fn transcript_goto_closes_when_switching_meetings() {
+        if isolated_goto() {
+            return;
+        }
+        let mut rt = goto_page(sample_transcript(), Some(28));
+        goto_submit(&mut rt, "99:59");
+        assert!(rt.state.meeting_ui.time_open);
+        let id = "1800000000145-944";
+        rt.update(|s, tx| {
+            let mut other = s.meetings[0].clone();
+            other.id = id.into();
+            other.folder = super::core::meetings_dir().join(id);
+            s.meetings.push(other);
+            s.select(id, tx);
+        });
+        assert_eq!(rt.state.selected.as_deref(), Some(id));
+        assert!(!rt.state.meeting_ui.time_open);
+    }
+
+    #[test]
     fn transcript_goto_enforces_meeting_bounds_and_first_line() {
         if isolated_goto() {
             return;
@@ -2519,6 +2542,10 @@ mod tests {
             assert!(goto_notice_shown(&rt), "notice missing for {past}");
             assert_eq!(goto_scroll_y(&rt), 0.0, "scrolled on {past}");
         }
+        goto_key(&mut rt, rune::Key::Escape);
+        assert!(!rt.state.meeting_ui.time_open);
+        assert_eq!(rt.state.notice, None);
+        assert!(!goto_notice_shown(&rt));
 
         goto_submit(&mut rt, "2:30");
         assert_eq!(rt.state.highlight, Some(14));
