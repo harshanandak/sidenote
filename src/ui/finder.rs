@@ -51,6 +51,7 @@ pub struct Entry {
     section: &'static str,
     title: String,
     detail: String,
+    blocked: bool,
     hit: Option<SearchHit>,
     task_excerpt: Option<core::Snippet>,
     target: Target,
@@ -74,6 +75,7 @@ pub struct Finder {
     moved: bool,
     enter: bool,
     preserve: bool,
+    new_meeting_block: Option<String>,
     entries: Vec<Entry>,
     cursor: usize,
 }
@@ -92,22 +94,42 @@ fn contains(haystack: &str, needle: &str) -> bool {
     core::normalize_search_text(haystack).contains(needle)
 }
 
+fn new_meeting_block(s: &State) -> Option<&str> {
+    super::nav::start_meeting_block(s)
+        .map(|(reason, can_retry)| super::updates::listener_notice_reason(s, reason, can_retry))
+}
+
+fn new_meeting_entry(reason: Option<&str>) -> Entry {
+    Entry {
+        section: "Actions",
+        title: "New note".into(),
+        detail: reason.unwrap_or("Start recording").into(),
+        blocked: reason.is_some(),
+        hit: None,
+        task_excerpt: None,
+        target: Target::NewMeeting,
+    }
+}
+
+fn action_matches(e: &Entry, q: &str) -> bool {
+    q.is_empty()
+        || contains(&e.title, q)
+        || contains(&e.detail, q)
+        || (matches!(&e.target, Target::NewMeeting)
+            && (contains("meeting", q) || contains("start recording", q)))
+}
+
+#[cfg(test)]
 fn entries(s: &State, query: &str) -> Vec<Entry> {
+    entries_with_block(s, query, new_meeting_block(s))
+}
+
+fn entries_with_block(s: &State, query: &str, new_meeting: Option<&str>) -> Vec<Entry> {
     let q = core::normalize_search_text(query);
     let typed = !q.is_empty();
     let f = &s.config.features;
 
-    let mut actions = Vec::new();
-    if hex::start_blocked(s).is_none() {
-        actions.push(Entry {
-            section: "Actions",
-            title: "New note".into(),
-            detail: "Start recording".into(),
-            hit: None,
-            task_excerpt: None,
-            target: Target::NewMeeting,
-        });
-    }
+    let mut actions = vec![new_meeting_entry(new_meeting)];
     if s.has_agent() {
         actions.push(Entry {
             section: "Actions",
@@ -117,22 +139,19 @@ fn entries(s: &State, query: &str) -> Vec<Entry> {
             } else {
                 "Ask your agent about your meetings".into()
             },
+            blocked: false,
             hit: None,
             task_excerpt: None,
             target: Target::Ask,
         });
     }
-    actions.retain(|e| {
-        !typed
-            || contains(&e.title, &q)
-            || contains(&e.detail, &q)
-            || (matches!(&e.target, Target::NewMeeting) && contains("meeting", &q))
-    });
+    actions.retain(|e| action_matches(e, &q));
 
     let page = |title: &str, detail: &str, target: Target| Entry {
         section: "Pages",
         title: title.into(),
         detail: detail.into(),
+        blocked: false,
         hit: None,
         task_excerpt: None,
         target,
@@ -252,6 +271,7 @@ fn entries(s: &State, query: &str) -> Vec<Entry> {
                 section: "Recent meetings",
                 title: m.title.clone(),
                 detail: meeting_detail(m),
+                blocked: false,
                 hit: None,
                 task_excerpt: None,
                 target: Target::Meeting(m.id.clone()),
@@ -294,6 +314,8 @@ impl State {
         }
         self.finder_query = TextEdit::new("");
         self.finder_query.focused = true;
+        let block = new_meeting_block(self).map(str::to_owned);
+        let initial = entries_with_block(self, "", block.as_deref());
         let wake = self.waker.clone();
         self.finder = Some(Finder {
             worker: SearchWorker::start(move || {
@@ -307,7 +329,8 @@ impl State {
             preserve: false,
             index: None,
             tasks: Default::default(),
-            entries: entries(self, ""),
+            new_meeting_block: block,
+            entries: initial,
             cursor: 0,
         });
         timing.ready();
@@ -344,10 +367,12 @@ impl State {
 
     fn finder_submit(&mut self, refresh: bool) {
         let query = self.finder_query.text.trim();
-        let entries = entries(self, query);
+        let block = new_meeting_block(self).map(str::to_owned);
+        let entries = entries_with_block(self, query, block.as_deref());
         let Some(f) = self.finder.as_mut() else {
             return;
         };
+        f.new_meeting_block = block;
         let selected = f.entries.get(f.cursor).map(|e| e.target.clone());
         if !refresh {
             f.enter = false;
@@ -436,7 +461,7 @@ impl State {
     }
 
     pub(super) fn finder_poll(&mut self, tx: &mut Tx) -> bool {
-        let changed = self.finder_receive();
+        let mut changed = self.finder_receive();
         if changed
             && self
                 .finder
@@ -446,7 +471,64 @@ impl State {
             self.finder.as_mut().unwrap().enter = false;
             self.finder_run(0, tx);
         }
+        changed |= self.finder_sync_new_meeting();
         changed
+    }
+
+    fn finder_sync_new_meeting(&mut self) -> bool {
+        if self.finder.is_none() {
+            return false;
+        }
+        let next = new_meeting_block(self).map(str::to_owned);
+        if self
+            .finder
+            .as_ref()
+            .is_none_or(|f| f.new_meeting_block == next)
+        {
+            return false;
+        }
+        self.finder_apply_new_meeting_block(next);
+        true
+    }
+
+    fn finder_apply_new_meeting_block(&mut self, block: Option<String>) {
+        let q = core::normalize_search_text(self.finder_query.text.trim());
+        let typed = !q.is_empty();
+        let Some(f) = self.finder.as_mut() else {
+            return;
+        };
+        let entry = new_meeting_entry(block.as_deref());
+        let matches = action_matches(&entry, &q);
+        f.new_meeting_block = block;
+        let selected = f.entries.get(f.cursor).map(|e| e.target.clone());
+        match (
+            f.entries
+                .iter()
+                .position(|e| e.target == Target::NewMeeting),
+            matches,
+        ) {
+            (Some(i), true) => {
+                f.entries[i] = entry;
+            }
+            (Some(i), false) => {
+                f.entries.remove(i);
+            }
+            (None, true) => {
+                let at = if typed {
+                    f.entries
+                        .iter()
+                        .position(|e| e.target == Target::Ask)
+                        .unwrap_or(f.entries.len())
+                } else {
+                    0
+                };
+                f.entries.insert(at, entry);
+            }
+            (None, false) => {}
+        }
+        f.cursor = selected
+            .and_then(|t| f.entries.iter().position(|e| e.target == t))
+            .unwrap_or(0);
     }
 
     fn finder_receive(&mut self) -> bool {
@@ -477,6 +559,7 @@ impl State {
                     section,
                     title: m.title.clone(),
                     detail: meeting_detail(m),
+                    blocked: false,
                     hit: Some(hit),
                     task_excerpt: None,
                     target,
@@ -520,6 +603,7 @@ impl State {
                         section: "Tasks",
                         title: h.title,
                         detail: String::new(),
+                        blocked: false,
                         hit: None,
                         task_excerpt: Some(h.snippet),
                         target: Target::Task(meeting, stable),
@@ -571,6 +655,23 @@ impl State {
         else {
             return;
         };
+        if target == Target::NewMeeting {
+            if let Some(reason) = new_meeting_block(self).map(str::to_owned) {
+                if self
+                    .finder
+                    .as_ref()
+                    .is_some_and(|f| f.new_meeting_block.as_deref() != Some(reason.as_str()))
+                {
+                    self.finder_apply_new_meeting_block(Some(reason.clone()));
+                }
+                self.show_toast_for(reason, std::time::Duration::from_secs(4), tx);
+                return;
+            }
+            self.close_finder();
+            self.updates.listener_open.set(None);
+            self.new_meeting();
+            return;
+        }
         self.close_finder();
         match target {
             Target::Company(id) => self.open_company(id),
@@ -666,7 +767,8 @@ pub fn key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 
 fn result_row(e: &Entry, active: bool, p: Palette) -> El {
     // A meeting needs two lines and its match; a page or an action reads on one line.
-    let single = e.hit.is_none() && !matches!(e.target, Target::Meeting(_) | Target::Task(..));
+    let single =
+        e.hit.is_none() && !e.blocked && !matches!(e.target, Target::Meeting(_) | Target::Task(..));
     let title = flat(&e.title);
     let mut text_col = col().grow(1.0).min_w(0.0).gap(1.0);
     if single {
@@ -684,7 +786,11 @@ fn result_row(e: &Entry, active: bool, p: Palette) -> El {
     } else {
         text_col = text_col
             .child(roles::NAME.line(title.as_str(), p.ink))
-            .child(roles::META.line(&e.detail, p.soft));
+            .child(if e.blocked {
+                roles::META.wrap(&e.detail, p.faint)
+            } else {
+                roles::META.line(&e.detail, p.soft)
+            });
     }
     if let Some(hit) = &e.hit {
         text_col = text_col.child(if matches!(e.target, Target::Meeting(_)) {
@@ -705,19 +811,35 @@ fn result_row(e: &Entry, active: bool, p: Palette) -> El {
         r = r.fill(p.chip).child(keycap("Enter", p));
     }
     let target = e.target.clone();
-    pressable(r)
-        .key(e.key())
-        .label(title)
-        .hover(p.chip)
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-            if let Some(i) = s
-                .finder
-                .as_ref()
-                .and_then(|f| f.entries.iter().position(|e| e.target == target))
-            {
-                s.finder_run(i, tx);
-            }
-        })
+    let blocked = e.blocked;
+    let label = if blocked {
+        format!("{title} ({})", e.detail)
+    } else {
+        title
+    };
+    let mut row_el = pressable(r).key(e.key()).label(label).hover(p.chip);
+    if blocked {
+        row_el = row_el
+            .help(e.detail.clone())
+            .layer_opacity(
+                if matches!(e.detail.as_str(), hex::CHECKING | hex::WAIT_FOR_STOP) {
+                    1.0
+                } else {
+                    super::kit::button::DISABLED_OPACITY
+                },
+            )
+            .aria_disabled(true)
+            .aria_disabled_pressable(true);
+    }
+    row_el.on_press(move |s: &mut State, tx: &mut rune::Tx| {
+        if let Some(i) = s
+            .finder
+            .as_ref()
+            .and_then(|f| f.entries.iter().position(|e| e.target == target))
+        {
+            s.finder_run(i, tx);
+        }
+    })
 }
 
 fn hint(cap: &str, words: &str, p: Palette) -> El {
@@ -903,6 +1025,135 @@ mod tests {
             assert_eq!(matches.len(), 1, "{query}");
             assert_eq!(matches[0].title, "New note");
         }
+    }
+
+    #[test]
+    fn blocked_new_note_shows_reason_refuses_open_and_updates_when_ready() {
+        crate::test_paths::isolate();
+        struct NativeReady;
+        impl Drop for NativeReady {
+            fn drop(&mut self) {
+                sidenote::recorder::set_native_ready_for_tests(None);
+            }
+        }
+        sidenote::recorder::set_native_ready_for_tests(Some(true));
+        let _native_ready = NativeReady;
+
+        let mut state = State::new();
+        super::super::updates::settings_fixture(&mut state);
+        state.listener_probed(
+            Some(sidenote::updates::ListenerStatus {
+                ready: false,
+                preparing: true,
+                error: None,
+            }),
+            None,
+        );
+
+        let mut rt = rune::Runtime::new(
+            state,
+            |s: &State, _| {
+                let p = super::super::theme::palette(true);
+                overlay(s, &super::super::theme::kit(&p), p, false).unwrap_or_else(el)
+            },
+            (1280.0, 900.0),
+            rune::Env::default(),
+        );
+        rt.on_key = Some(super::super::on_key);
+        rt.update(|s, _| s.open_finder());
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let reason = "Checking the meeting listener";
+        let f = rt.state.finder.as_ref().expect("finder open");
+        let new_note_idx = f
+            .entries
+            .iter()
+            .position(|e| e.target == Target::NewMeeting)
+            .expect("New note listed while blocked");
+        assert_eq!(f.entries[new_note_idx].title, "New note");
+        assert_eq!(f.entries[new_note_idx].detail, reason);
+        assert!(f.entries[new_note_idx].blocked);
+
+        let row_key = f.entries[new_note_idx].key();
+        let elements = rt.elements();
+        let row_el = elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(row_key.as_str()))
+            .expect("New note row element");
+        assert_eq!(
+            row_el.label.as_deref(),
+            Some(format!("New note ({reason})").as_str())
+        );
+        assert_eq!(row_el.help.as_deref(), Some(reason));
+        assert!(
+            rt.accessibility_tree().nodes.iter().any(|(_, node)| {
+                node.author_id() == Some(row_key.as_str()) && node.is_disabled()
+            })
+        );
+
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.0);
+        assert!(rt.state.finder.is_some());
+        assert!(!rt.state.on_live());
+        assert!(!rt.state.hex_record_busy());
+        assert_eq!(
+            rt.state.toast.as_ref().map(|(text, _)| text.as_str()),
+            Some(reason)
+        );
+
+        let (x, y) = rt.find(row_key.as_str()).expect("New note row bounds");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert!(rt.state.finder.is_some());
+        assert!(!rt.state.on_live());
+        assert!(!rt.state.hex_record_busy());
+
+        rt.update(|s, tx| {
+            s.finder_query.text = "note".into();
+            s.finder_changed();
+            s.wait_for_finder();
+            let idx = s
+                .finder
+                .as_ref()
+                .expect("finder open")
+                .entries
+                .iter()
+                .position(|e| e.target == Target::NewMeeting)
+                .expect("New note matches note");
+            for _ in 0..idx {
+                s.finder_move(1, tx);
+            }
+        });
+        rt.update(|s, tx| {
+            s.listener_probed(
+                Some(sidenote::updates::ListenerStatus {
+                    ready: true,
+                    preparing: false,
+                    error: None,
+                }),
+                None,
+            );
+            assert!(s.finder_poll(tx));
+            assert!(!s.finder_poll(tx));
+        });
+        let f = rt.state.finder.as_ref().expect("finder open");
+        let cleared = f
+            .entries
+            .iter()
+            .find(|e| e.target == Target::NewMeeting)
+            .expect("New note still listed");
+        assert_eq!(cleared.detail, "Start recording");
+        assert!(!cleared.blocked);
+        assert_eq!(rt.state.finder_query.text, "note");
+        assert_eq!(f.entries[f.cursor].target, Target::NewMeeting);
+        assert!(f.pending.is_none());
     }
 
     #[test]
