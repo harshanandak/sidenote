@@ -131,7 +131,10 @@ impl Matcher {
                     self.lower.push_str(word);
                     self.lower.make_ascii_lowercase();
                 } else {
-                    self.lower = word.to_lowercase();
+                    for lower in word.chars().flat_map(char::to_lowercase) {
+                        self.lower
+                            .push(if lower == '\u{3c2}' { '\u{3c3}' } else { lower });
+                    }
                 }
                 for (target, slot) in best.iter().zip(&mut matches) {
                     if slot.is_none() && self.lower == *target {
