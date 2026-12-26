@@ -297,34 +297,4 @@ mod load_many_tests {
         assert!(actual[11].checked.is_empty());
         assert!(actual[12].checked.is_empty());
     }
-
-    #[test]
-    #[ignore = "benchmark"]
-    fn measure_load_many() {
-        use std::hint::black_box;
-
-        let (_dir, store, ids) = seed_stores();
-        let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
-        let _scope = crate::core::file_reads::Scope::begin();
-
-        let before_start = std::time::Instant::now();
-        let expected: Vec<Saved> = id_refs
-            .iter()
-            .map(|id| black_box(store.load(black_box(id)).unwrap()))
-            .collect();
-        let before_ms = before_start.elapsed().as_secs_f64() * 1000.0;
-
-        let after_start = std::time::Instant::now();
-        let actual: Vec<Saved> = store
-            .load_many(id_refs.iter().copied())
-            .into_iter()
-            .map(|(_, r)| black_box(r.unwrap()))
-            .collect();
-        let after_ms = after_start.elapsed().as_secs_f64() * 1000.0;
-
-        assert_eq!(actual, expected);
-        eprintln!(
-            "10WH load_many 200 stores (12 populated, 188 empty): before={before_ms:.2}ms after={after_ms:.2}ms"
-        );
-    }
 }
