@@ -700,6 +700,30 @@ pub fn split_geometry(s: &State, panel_open: bool) -> (f32, f32, bool) {
 
 /// The panel's top strip: a caption, the way back on a narrow window, and the close button.
 pub fn panel_top(title: &str, back: &str, overlay: bool, close: fn(&mut State), p: Palette) -> El {
+    panel_top_with(title, back, overlay, close, |control| control, p)
+}
+
+/// `panel_top` for a panel opened beside Ask: its mouse presses leave the caret in the question box.
+pub(super) fn panel_top_beside_ask(
+    s: &State,
+    title: &str,
+    back: &str,
+    overlay: bool,
+    close: fn(&mut State),
+    p: Palette,
+) -> El {
+    let keep = |control| super::ask::keep_caret(s, control);
+    panel_top_with(title, back, overlay, close, keep, p)
+}
+
+fn panel_top_with(
+    title: &str,
+    back: &str,
+    overlay: bool,
+    close: fn(&mut State),
+    control: impl Fn(El) -> El,
+    p: Palette,
+) -> El {
     let shut = icon_button(
         &super::icons::X,
         "Close the panel (Escape)",
@@ -709,12 +733,12 @@ pub fn panel_top(title: &str, back: &str, overlay: bool, close: fn(&mut State), 
     )
     .on_press(move |s: &mut State, tx: &mut rune::Tx| {
         close(s);
-        tx.blur();
+        super::ask::blur_other(tx);
     });
     let top = row().w_full().h(48.0).pr(12.0).gap(8.0).items_center();
     let top = if overlay {
         top.pl(12.0)
-            .child(
+            .child(control(
                 pressable(
                     roles::CONTROL
                         .medium()
@@ -728,15 +752,15 @@ pub fn panel_top(title: &str, back: &str, overlay: bool, close: fn(&mut State), 
                 .hover(p.chip)
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     close(s);
-                    tx.blur();
+                    super::ask::blur_other(tx);
                 }),
-            )
+            ))
             .child(el().grow(1.0))
     } else {
         top.pl(24.0)
             .child(roles::META.line(title, p.faint).grow(1.0))
     };
-    top.child(shut)
+    top.child(control(shut))
 }
 
 /// A panel's frame: top strip, scrolling body, hairline, footer.

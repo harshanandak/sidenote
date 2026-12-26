@@ -8890,6 +8890,104 @@ fn opening_and_closing_a_memory_record_keeps_ask_focus_draft_and_scroll() {
     }
 }
 
+/// Presses a real control with the mouse and types one letter, which must reach the question.
+fn press_and_keep_typing(rt: &mut Runtime<State>, key: &str) {
+    let before = rt.state.question.text.clone();
+    tap(rt, key);
+    settle_ask_bar(rt);
+    assert!(ask_editor(rt).focused, "{key} took the caret from Ask");
+    rt.key(Key::Text("x".into()).into());
+    rt.frame(0.0);
+    assert_eq!(rt.state.question.text, format!("{before}x"), "{key}");
+}
+
+#[test]
+fn pressing_a_memory_record_and_its_close_keeps_the_ask_caret() {
+    if in_parent("pressing_a_memory_record_and_its_close_keeps_the_ask_caret") {
+        return;
+    }
+    for (width, controls) in [
+        (1320.0, &["panel-close"][..]),
+        (640.0, &["panel-close", "panel-back"][..]),
+    ] {
+        let mut rt = ask_memory_fixture((width, 900.0));
+        settle_ask_bar(&mut rt);
+        focus_ask_card(&mut rt);
+        rt.key(Key::Text("Keep this draft".into()).into());
+        for tab in [memory::Tab::All, memory::Tab::Accepted] {
+            rt.update(|s, _| s.memory.tab = tab);
+            settle_ask_bar(&mut rt);
+            for close in controls {
+                press_and_keep_typing(&mut rt, "mrow-ask-record");
+                assert!(rt.state.memory.panel);
+                press_and_keep_typing(&mut rt, close);
+                assert!(!rt.state.memory.panel);
+            }
+        }
+    }
+}
+
+#[test]
+fn pressing_a_check_finding_and_its_close_keeps_the_ask_caret() {
+    if in_parent("pressing_a_check_finding_and_its_close_keeps_the_ask_caret") {
+        return;
+    }
+    for (width, controls) in [
+        (1320.0, &["panel-close"][..]),
+        (640.0, &["panel-close", "panel-back"][..]),
+    ] {
+        let mut rt = ask_page_fixture((width, 900.0));
+        rt.update(|s, _| {
+            s.go_home();
+            s.check_open = true;
+            s.check.report_open = true;
+        });
+        settle_ask_bar(&mut rt);
+        focus_ask_card(&mut rt);
+        rt.key(Key::Text("Keep this draft".into()).into());
+        rt.update(|s, _| {
+            let mut report = fade_check_report();
+            report.content.findings.truncate(1);
+            report.content.findings[0].id = "ask-finding".into();
+            s.check.report = Some(report);
+        });
+        settle_ask_bar(&mut rt);
+        for close in controls {
+            press_and_keep_typing(&mut rt, "frow-0");
+            assert!(rt.state.check.panel);
+            press_and_keep_typing(&mut rt, close);
+            assert!(!rt.state.check.panel);
+        }
+    }
+}
+
+#[test]
+fn a_memory_record_opened_without_ask_still_takes_and_drops_focus() {
+    if in_parent("a_memory_record_opened_without_ask_still_takes_and_drops_focus") {
+        return;
+    }
+    let mut rt = ask_memory_fixture((1320.0, 900.0));
+    settle_ask_bar(&mut rt);
+    for keyboard in [false, true] {
+        for (key, open) in [("mrow-ask-record", true), ("panel-close", false)] {
+            if keyboard {
+                rt.update(|_, tx| tx.focus(key, true));
+                rt.key(Key::Enter.into());
+            } else {
+                tap(&mut rt, key);
+            }
+            settle_ask_bar(&mut rt);
+            assert_eq!(rt.state.memory.panel, open, "keyboard={keyboard}");
+            let focused = rt.elements().into_iter().find(|e| e.focused && !e.exiting);
+            assert_eq!(
+                focused.and_then(|e| e.key).as_deref(),
+                open.then_some(key),
+                "keyboard={keyboard}"
+            );
+        }
+    }
+}
+
 #[test]
 fn memory_ask_keeps_the_top_paragraph_when_a_detail_reflows_the_thread() {
     if in_parent("memory_ask_keeps_the_top_paragraph_when_a_detail_reflows_the_thread") {

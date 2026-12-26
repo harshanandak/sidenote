@@ -399,6 +399,7 @@ fn cell_accepts(m: &MemState, waiting: &[&PendingProposal]) -> Vec<PendingPropos
 }
 
 fn fact_group(
+    s: &State,
     line: &MatrixRow,
     kind: RecordType,
     name: &str,
@@ -418,7 +419,7 @@ fn fact_group(
             facts
                 .iter()
                 .take(GROUP_ROWS)
-                .map(|fact| fact_row(fact, "memory-matrix-fact", p)),
+                .map(|fact| fact_row(s, fact, "memory-matrix-fact", p)),
         );
     if more > 0 {
         group = group.child(
@@ -530,8 +531,15 @@ fn cell_pane(s: &State, data: &MatrixData, at: (usize, usize), p: Palette) -> El
                     p.soft,
                 )),
         )
-        .children(fact_group(line, kind, "Waiting", &waiting_facts, p))
-        .children(fact_group(line, kind, "Remembered", &remembered_facts, p))
+        .children(fact_group(s, line, kind, "Waiting", &waiting_facts, p))
+        .children(fact_group(
+            s,
+            line,
+            kind,
+            "Remembered",
+            &remembered_facts,
+            p,
+        ))
         .children(
             (dismiss_count > 0)
                 .then(|| col().w_full().pt(Space::X4).child(hairline(p)).child(foot)),

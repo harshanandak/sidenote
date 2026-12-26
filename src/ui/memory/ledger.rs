@@ -423,7 +423,8 @@ fn conflict_box(s: &State, pp: &PendingProposal, p: Palette) -> El {
             .on_press(move |next: &mut State| next.proposal_reject(&reject_id)),
         );
     if needs_comment_detail {
-        actions = actions.child(
+        actions = actions.child(crate::ui::ask::keep_caret(
+            s,
             button(
                 "Review comment",
                 format!("memory-ledger-detail-{}", pr.id),
@@ -434,7 +435,7 @@ fn conflict_box(s: &State, pp: &PendingProposal, p: Palette) -> El {
             .on_press(move |next: &mut State| {
                 next.open_memory_detail(&detail_id, next.memory.diary_claim_only)
             }),
-        );
+        ));
     }
     let mut shell = col()
         .w_full()
@@ -452,7 +453,7 @@ fn conflict_box(s: &State, pp: &PendingProposal, p: Palette) -> El {
     shell
 }
 
-pub(super) fn fact_row(fact: &Fact<'_>, key: &str, p: Palette) -> El {
+pub(super) fn fact_row(s: &State, fact: &Fact<'_>, key: &str, p: Palette) -> El {
     let id = fact.id().to_owned();
     let claim = fact.claim();
     let state_name = if fact.waiting() {
@@ -461,7 +462,7 @@ pub(super) fn fact_row(fact: &Fact<'_>, key: &str, p: Palette) -> El {
         "remembered"
     };
     let disagrees = matches!(fact, Fact::Waiting(pp) if pp.proposal.op == ProposalOp::Supersede);
-    pressable(
+    let line = pressable(
         col()
             .w_full()
             .gap(Space::X4)
@@ -484,7 +485,8 @@ pub(super) fn fact_row(fact: &Fact<'_>, key: &str, p: Palette) -> El {
     .label(format!("Open the claim: {claim}"))
     .radius(corner(Radius::ROW))
     .hover(p.chip)
-    .on_press(move |s: &mut State| s.open_memory_detail(&id, s.memory.diary_claim_only))
+    .on_press(move |s: &mut State| s.open_memory_detail(&id, s.memory.diary_claim_only));
+    crate::ui::ask::keep_caret(s, line)
 }
 
 fn pane(s: &State, entry: &PersonRow, p: Palette) -> El {
@@ -609,7 +611,7 @@ fn pane(s: &State, entry: &PersonRow, p: Palette) -> El {
             col().w_full().children(
                 items
                     .iter()
-                    .map(|item| fact_row(item, "memory-ledger-fact", p)),
+                    .map(|item| fact_row(s, item, "memory-ledger-fact", p)),
             ),
         );
     }
