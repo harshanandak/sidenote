@@ -320,6 +320,8 @@ fn live_orgs(orgs: &OrgsSnapshot) -> Vec<(&str, &Organization)> {
     out.sort_by_key(|(_, o)| o.name.to_lowercase());
     out
 }
+/// Forms such as PT and OOO are listed because they come first: "PT Contoso" and "IBM India" look
+/// alike, so only this list tells a legal form from a company's own abbreviation.
 fn is_company_suffix(part: &str) -> bool {
     let trimmed = part.trim();
     if trimmed.is_empty()
@@ -401,6 +403,14 @@ fn is_company_suffix(part: &str) -> bool {
             | "co ltd"
             | "coltd"
             | "sdn bhd"
+            | "pt"
+            | "cv"
+            | "ooo"
+            | "oao"
+            | "zao"
+            | "pao"
+            | "too"
+            | "uab"
     )
 }
 
@@ -896,6 +906,10 @@ impl State {
         c.org_migration_complete |= migrated;
         (c.migrating, c.merging, c.notice) = (false, false, None);
         c.org_read_error = false;
+        c.kept_forms.retain(|form, _| {
+            form.as_deref()
+                .is_none_or(|id| self.orgs.resolve_org_id(id).0 == id)
+        });
         if let Some(saved) = c.saving_org.take() {
             c.kept_forms.remove(&saved);
             if c.edit_org == saved {
@@ -2015,7 +2029,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             button("Merge companies", "company-merge-open", p)
                 .button_disabled(s.edit_busy)
                 .on_press(|s: &mut State| {
-                    s.companies.editing = false;
+                    s.companies.keep_form();
                     s.companies.merging = true;
                     s.companies.merge_into = None;
                 }),
@@ -3099,6 +3113,78 @@ mod tests {
         assert!(rt.find("company-merge-target-keep").is_none());
         assert!(rt.find("company-merge-target-gone").is_none());
         assert!(rt.find("company-merge-target-other").is_some());
+    }
+
+    fn directory_with_merge_draft(root: &Path) -> Runtime<State> {
+        let store = core::TaskStore::new(root.into());
+        for (id, name) in [("northwind", "Northwind"), ("contoso", "Contoso")] {
+            store.update_org(id, |o| o.name = name.into()).unwrap();
+        }
+        let mut rt = directory(root);
+        rt.set_viewport((1280.0, 1600.0), 1.0);
+        rt.update(|s, _| {
+            s.show_company(Some("northwind".into()));
+            s.press_more();
+            s.companies.notes = TextEdit::new("Northwind draft");
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        tap(&mut rt, "company-merge-open");
+        assert!(rt.state.companies.merging);
+        rt
+    }
+
+    #[test]
+    fn cancelling_merge_keeps_text_until_the_form_itself_is_cancelled() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory_with_merge_draft(root.path());
+        tap(&mut rt, "company-merge-cancel");
+        assert!(!rt.state.companies.merging);
+        tap(&mut rt, "company-more");
+        assert_eq!(rt.state.companies.notes.text, "Northwind draft");
+        tap(&mut rt, "company-cancel");
+        assert!(rt.state.unsaved_company_form().is_none());
+        tap(&mut rt, "company-more");
+        assert!(rt.state.companies.notes.text.is_empty());
+    }
+
+    #[test]
+    fn leaving_the_merge_dialog_and_returning_keeps_text() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory_with_merge_draft(root.path());
+        rt.update(|s, _| {
+            s.companies.close_page();
+            s.show_company(Some("northwind".into()));
+            s.press_more();
+            assert!(s.companies.editing);
+            assert_eq!(s.companies.notes.text, "Northwind draft");
+        });
+    }
+
+    #[test]
+    fn confirmed_merge_keeps_only_the_survivors_draft() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory_with_merge_draft(root.path());
+        rt.update(|s, _| {
+            s.show_company(Some("contoso".into()));
+            s.press_more();
+            s.companies.notes = TextEdit::new("Contoso draft");
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        tap(&mut rt, "company-merge-open");
+        tap(&mut rt, "company-merge-target-northwind");
+        tap(&mut rt, "company-merge-confirm");
+        drain(&mut rt);
+        assert_eq!(rt.state.companies.selected.as_deref(), Some("northwind"));
+        tap(&mut rt, "company-more");
+        assert_eq!(rt.state.companies.notes.text, "Northwind draft");
+        assert!(rt.state.companies.kept_forms.is_empty());
+        tap(&mut rt, "company-cancel");
+        assert!(rt.state.unsaved_company_form().is_none());
     }
 
     #[test]
@@ -4954,6 +5040,39 @@ mod tests {
     }
 
     #[test]
+    fn a_legal_form_in_front_of_the_name_stays_with_its_alias() {
+        for (name, input, expected) in [
+            (
+                "PT Contoso",
+                "Contoso Jakarta, P.T.",
+                &["Contoso Jakarta, P.T."][..],
+            ),
+            (
+                "CV Fabrikam",
+                "Fabrikam Bandung, C.V.",
+                &["Fabrikam Bandung, C.V."][..],
+            ),
+            (
+                "OOO Contoso",
+                "Contoso Moscow, O.O.O.",
+                &["Contoso Moscow, O.O.O."][..],
+            ),
+            (
+                "Contoso",
+                "PT Contoso Indonesia, Contoso Jakarta, P.T.",
+                &["PT Contoso Indonesia", "Contoso Jakarta, P.T."][..],
+            ),
+        ] {
+            assert_eq!(parse_aliases(input, name, &[]), expected, "{name}");
+        }
+        let stored = ["Contoso Jakarta, P.T.".to_string()];
+        assert_eq!(
+            parse_aliases("Contoso Jakarta, P.T., Contoso Bali", "PT Contoso", &stored),
+            ["Contoso Jakarta, P.T.", "Contoso Bali"]
+        );
+    }
+
+    #[test]
     fn stored_dotted_alias_stays_separate_when_other_aliases_change() {
         let stored = ["Fabrikam Spain", "F.I.T.", "S.L."].map(String::from);
         assert_eq!(
@@ -4987,6 +5106,9 @@ mod tests {
             );
             rt.state.companies.new_company_id.clone().unwrap()
         };
+
+        save_new(&mut rt, "PT Contoso", "Contoso Jakarta, P.T.");
+        save_new(&mut rt, "PT Fabrikam", "Fabrikam Jakarta, P.T.");
 
         let mut saved = Vec::new();
         for (name, alias) in [

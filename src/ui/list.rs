@@ -3525,8 +3525,8 @@ mod tests {
     #[test]
     fn closing_waits_for_a_company_save_and_asks_if_it_fails() {
         use crate::ui::{Event, edit_worker::Completion};
-        let _scoped = crate::test_paths::scoped();
         for fails in [false, true] {
+            let _scoped = crate::test_paths::scoped();
             let mut rt = closable_companies_page();
             type_company_notes(&mut rt, COMPANY, "Call on Monday");
             rt.poll = None;

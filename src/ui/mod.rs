@@ -1321,6 +1321,7 @@ impl State {
 
     /// Scrolls the thread so the latest question sits at its top, with the answer below it.
     fn show_latest_question(&mut self) {
+        ask::forget_thread_place(self);
         self.pending_thread = self
             .saved
             .messages
@@ -3705,6 +3706,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
         if annotations {
             annotations::leave_removed_row(s, tx);
         }
+        annotations::leave_removed_pick(s, tx);
         if let Some(id) = person
             && s.people.detail.is_none()
         {
