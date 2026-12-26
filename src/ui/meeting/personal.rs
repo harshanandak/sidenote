@@ -29,7 +29,7 @@ pub(in crate::ui) struct Editor {
     pub(super) draft: TextEdit,
     error: Option<String>,
     reload: bool,
-    pub(super) busy: bool,
+    pub(in crate::ui) busy: bool,
     prompt: Prompt,
 }
 
@@ -170,7 +170,7 @@ pub(in crate::ui) fn finish(s: &mut State, msg: ResultMsg) {
 }
 
 impl Editor {
-    fn dirty(&self) -> bool {
+    pub(in crate::ui) fn dirty(&self) -> bool {
         self.original
             .as_ref()
             .is_some_and(|v| v.text() != self.draft.text)
@@ -185,13 +185,32 @@ impl Editor {
         }
         false
     }
+
+    pub(in crate::ui) fn asking_to_quit(&self) -> bool {
+        self.prompt == Prompt::Quit
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn unsaved_for_test(folder: PathBuf, text: &str) -> Self {
+        Self {
+            original: Some(read_notes_for_edit(&folder).unwrap()),
+            folder: Some(folder),
+            draft: TextEdit::new(text),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn draft_for_test(&self) -> &str {
+        &self.draft.text
+    }
 }
 
 fn discard(s: &mut State, tx: &mut rune::Tx) {
-    let quit = s.personal.prompt == Prompt::Quit;
+    let quit = s.personal.asking_to_quit();
     s.personal = Editor::default();
     if quit {
-        crate::ui::window::request_close(s, tx);
+        s.resume_after_draft(tx);
     }
 }
 
@@ -201,6 +220,9 @@ fn close(s: &mut State) {
         return;
     }
     if e.prompt != Prompt::None {
+        if e.asking_to_quit() {
+            s.tasks.closing = None;
+        }
         e.prompt = Prompt::None
     } else if e.dirty() {
         e.prompt = Prompt::Discard
@@ -262,6 +284,7 @@ pub(in crate::ui) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
                             .min_h(roles::READ.lh * 10. - Space::X10)
                             .color(p.body)
                             .on_edit(|s: &mut State| &mut s.personal.draft)
+                            .read_only(s.updates.applying)
                             .on_submit(|s: &mut State, _| s.personal.draft.insert("\n")),
                     ),
             );

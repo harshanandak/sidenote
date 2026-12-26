@@ -390,6 +390,7 @@ pub(super) fn comment_editor(
                         "Add a note to this decision"
                     })
                     .on_line_edit(|s: &mut State| &mut s.memory.comment)
+                    .read_only(s.updates.applying)
                     .on_change(|_: &mut State, tx| {
                         tx.focus_when_shown("memory-comment-input", tx.focus_visible())
                     })

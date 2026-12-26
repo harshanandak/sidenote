@@ -192,7 +192,7 @@ impl PendingTaskMove {
     }
 }
 
-/// What a save of the open task was started for.
+/// What the app was asked to do when an unsaved draft held it up.
 pub(super) enum AfterSave {
     Close,
     Install(super::updates::InstallRun),
@@ -210,7 +210,7 @@ pub struct TasksState {
     pub(super) checkbox_running: bool,
     pub(super) title_saving: bool,
     pending_open: Option<PendingOpen>,
-    /// What runs once the running save ends.
+    /// What runs once the running save ends or the user answers the unsaved-text prompt.
     pub(super) closing: Option<AfterSave>,
     /// Every task, cleared or not. Meeting views and Ask read this one.
     pub all: Vec<TaskItem>,
@@ -1455,7 +1455,9 @@ impl State {
         self.tasks.pending_open = None;
         self.areas.open_task_after_refresh = None;
         self.task_detail_response_time = None;
-        if let Some(AfterSave::Close | AfterSave::Install(_)) = self.tasks.closing.take() {
+        if !self.asking_about_draft()
+            && let Some(AfterSave::Close | AfterSave::Install(_)) = self.tasks.closing.take()
+        {
             self.show_unsaved_task();
         }
     }
@@ -1740,6 +1742,41 @@ impl State {
                 || self.tasks.inputs.description.text != self.tasks.edit_description)
     }
 
+    fn asking_about_draft(&self) -> bool {
+        self.personal.asking_to_quit() || self.memory.close_guard.open
+    }
+
+    /// Gives `next` back once no draft is unsaved. Otherwise keeps it for the answer or the
+    /// save it now waits for, in place of anything kept earlier.
+    pub(super) fn drafts_settled(&mut self, next: AfterSave) -> Option<AfterSave> {
+        self.tasks.closing = None;
+        if self.personal.allow_quit() && self.memory_close() && self.task_close() {
+            return Some(next);
+        }
+        if self.asking_about_draft() || (self.edit_busy && !self.personal.dirty()) {
+            self.tasks.closing = Some(next);
+        }
+        None
+    }
+
+    /// Goes on with what a settled prompt or save held up. An install also waits for any
+    /// other running save.
+    pub(super) fn resume_after_draft(&mut self, tx: &mut Tx) {
+        match self.tasks.closing.take() {
+            None => {}
+            Some(AfterSave::Close) => {
+                super::window::request_close(self, tx);
+            }
+            Some(AfterSave::Install(run)) if self.edit_busy => {
+                self.tasks.closing = Some(AfterSave::Install(run));
+            }
+            Some(AfterSave::Install(run)) => {
+                let _ = self.install_update_with(run);
+            }
+            Some(AfterSave::Admit(answer)) => self.admit_install(answer),
+        }
+    }
+
     /// Saves the open task's title and description before the app closes. False while that
     /// save runs, or when the draft needs the user.
     pub(super) fn task_close(&mut self) -> bool {
@@ -1752,10 +1789,16 @@ impl State {
         false
     }
 
-    /// Like `task_close` for an install the user did not ask for: a draft that can't be saved
-    /// refuses it and the page stays as it is.
+    /// Like `drafts_settled` for an install the user did not ask for: a draft that can't be
+    /// saved without asking refuses it and the page stays as it is.
     pub(super) fn admit_install(&mut self, answer: std::sync::mpsc::Sender<bool>) {
-        if self.tasks.closing.is_some() {
+        if self.tasks.closing.is_some()
+            || self.personal.dirty()
+            || self.personal.busy
+            || self.memory.has_unsaved_draft()
+            || self.memory.close_guard.saving
+        {
+            let _ = answer.send(false);
             return;
         }
         let saved = !self.edit_busy
@@ -1770,19 +1813,10 @@ impl State {
     }
 
     pub(super) fn task_close_tick(&mut self, tx: &mut Tx) -> bool {
-        if self.edit_busy {
+        if self.edit_busy || self.asking_about_draft() || self.tasks.closing.is_none() {
             return false;
         }
-        match self.tasks.closing.take() {
-            None => return false,
-            Some(AfterSave::Close) => {
-                super::window::request_close(self, tx);
-            }
-            Some(AfterSave::Install(run)) => {
-                let _ = self.install_update_with(run);
-            }
-            Some(AfterSave::Admit(answer)) => self.admit_install(answer),
-        }
+        self.resume_after_draft(tx);
         true
     }
 
@@ -9274,6 +9308,123 @@ mod tests {
         assert!(!rt.state.updates.applying);
         assert_eq!(rt.state.view, View::Home);
         assert_eq!(rt.state.tasks.inputs.title.text, "Collect Fabrikam samples");
+    }
+
+    const NOTES_DRAFT: &str = "Ask Northwind about the pallets";
+
+    fn type_personal_notes(rt: &mut rune::Runtime<State>, root: &Path) {
+        let folder = root.join(MEETING);
+        rt.update(|s, _| {
+            s.personal =
+                crate::ui::meeting::personal::Editor::unsaved_for_test(folder, NOTES_DRAFT);
+        });
+        rt.frame(0.2);
+    }
+
+    /// Asks for an install. The receiver gets a message once the stand-in installer runs and
+    /// disconnects once the install is dropped.
+    fn start_install(rt: &mut rune::Runtime<State>) -> std::sync::mpsc::Receiver<()> {
+        let (started, installer) = std::sync::mpsc::channel();
+        rt.update(|s, _| {
+            let _ = s.install_update_with(move |_| {
+                let _ = started.send(());
+                Err("Stand-in installer".into())
+            });
+        });
+        rt.frame(0.2);
+        installer
+    }
+
+    fn answer_prompt(rt: &mut rune::Runtime<State>, key: &str) {
+        rt.settle_all();
+        rt.frame(0.0);
+        tap_task_control(rt, key);
+    }
+
+    fn installed(installer: &std::sync::mpsc::Receiver<()>, hang_guard: Instant) -> bool {
+        use std::sync::mpsc::RecvTimeoutError;
+        match installer.recv_timeout(hang_guard.saturating_duration_since(Instant::now())) {
+            Ok(()) => true,
+            Err(RecvTimeoutError::Disconnected) => false,
+            Err(RecvTimeoutError::Timeout) => panic!("the install is still waiting"),
+        }
+    }
+
+    #[test]
+    fn installing_asks_about_personal_notes_and_discard_goes_on_to_install() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = ready_to_install(root.path(), |_| {});
+        type_personal_notes(&mut rt, root.path());
+
+        let installer = start_install(&mut rt);
+        assert!(rt.state.personal.asking_to_quit());
+        assert!(!rt.state.updates.applying);
+        assert!(installer.try_recv().is_err());
+        assert_eq!(rt.state.personal.draft_for_test(), NOTES_DRAFT);
+
+        rt.update(|s, _| s.edit_busy = true);
+        answer_prompt(&mut rt, "personal-discard");
+        assert!(!rt.state.updates.applying, "another save is still running");
+        rt.update(|s, _| s.edit_busy = false);
+        rt.frame(0.2);
+
+        assert!(installed(&installer, hang_guard));
+        assert!(!crate::ui::window::close_accepted());
+    }
+
+    #[test]
+    fn keep_editing_cancels_the_install_and_a_later_close_only_closes() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = ready_to_install(root.path(), |_| {});
+        type_personal_notes(&mut rt, root.path());
+
+        let installer = start_install(&mut rt);
+        answer_prompt(&mut rt, "personal-keep");
+        assert!(!installed(&installer, hang_guard));
+        assert_eq!(rt.state.personal.draft_for_test(), NOTES_DRAFT);
+
+        let installer = start_install(&mut rt);
+        assert!(!close_app(&mut rt, hang_guard));
+        assert!(!installed(&installer, hang_guard));
+        answer_prompt(&mut rt, "personal-discard");
+        assert!(crate::ui::window::close_accepted());
+        assert!(!rt.state.updates.applying);
+        crate::ui::window::reset_close_accepted();
+    }
+
+    #[test]
+    fn installing_does_not_start_while_personal_notes_are_saving() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = ready_to_install(root.path(), |_| {});
+        type_personal_notes(&mut rt, root.path());
+        rt.update(|s, _| s.personal.busy = true);
+
+        let installer = start_install(&mut rt);
+        assert!(!installed(&installer, hang_guard));
+        assert!(!rt.state.personal.asking_to_quit());
+        assert!(!rt.state.updates.applying);
+        assert_eq!(rt.state.personal.draft_for_test(), NOTES_DRAFT);
+    }
+
+    #[test]
+    fn an_automatic_install_waits_for_unsaved_personal_notes() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, _) = ready_to_install(root.path(), |_| {});
+        type_personal_notes(&mut rt, root.path());
+        rt.update(|s, _| s.go_home());
+
+        for saving in [false, true] {
+            rt.update(|s, _| s.personal.busy = saving);
+            assert_eq!(ask_to_install(&mut rt).try_recv(), Ok(false));
+            assert!(!rt.state.personal.asking_to_quit());
+            assert!(!rt.state.updates.applying);
+            assert_eq!(rt.state.view, View::Home);
+            assert_eq!(rt.state.personal.draft_for_test(), NOTES_DRAFT);
+        }
     }
 
     #[test]

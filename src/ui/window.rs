@@ -123,11 +123,10 @@ pub(super) fn request_close(state: &mut State, tx: &mut rune::Tx) -> bool {
     if CLOSE_ACCEPTED.get() {
         return true;
     }
-    if !state.personal.allow_quit() || !state.memory_close() {
-        return false;
-    }
-    if !state.task_close() {
-        state.tasks.closing = state.edit_busy.then_some(super::tasks::AfterSave::Close);
+    if state
+        .drafts_settled(super::tasks::AfterSave::Close)
+        .is_none()
+    {
         return false;
     }
     let safe = state.live_close();

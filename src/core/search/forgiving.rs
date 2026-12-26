@@ -1,4 +1,7 @@
-use super::{Meeting, SearchHit, SearchSource, snippet_with_ranges};
+use super::{
+    Meeting, SearchHit, SearchSource,
+    first::{Candidate, Key},
+};
 use crate::core::recognition::scorer::EditBuffer;
 use std::ops::Range;
 
@@ -52,7 +55,7 @@ pub(super) struct Matcher {
     lower: String,
 }
 
-pub(super) type Ranked = ((u8, u8, usize), SearchHit);
+pub(super) type Ranked = (Key, SearchHit);
 
 impl Matcher {
     pub(super) fn new(query: &str) -> Option<Self> {
@@ -82,6 +85,16 @@ impl Matcher {
     }
 
     pub(super) fn find(&mut self, meeting: &Meeting, transcript: bool) -> Option<Ranked> {
+        let (key, candidate) = self.candidate(meeting, transcript, None)?;
+        Some((key, candidate.finish()))
+    }
+
+    pub(super) fn candidate<'a>(
+        &mut self,
+        meeting: &'a Meeting,
+        transcript: bool,
+        cutoff: Option<Key>,
+    ) -> Option<(Key, Candidate<'a>)> {
         let mut best = Vec::with_capacity(self.terms.len());
         let mut tier = 0;
         let mut edits = 0;
@@ -125,6 +138,12 @@ impl Matcher {
             .search_fields()
             .take_while(|(_, s)| transcript || *s != SearchSource::Transcript)
         {
+            if source == SearchSource::Transcript
+                && cutoff.is_some_and(|bound| (tier, source as u8, edits) >= bound)
+                && matches.iter().all(Option::is_none)
+            {
+                return None;
+            }
             for (start, word) in words(text) {
                 self.lower.clear();
                 if word.is_ascii() {
@@ -161,10 +180,11 @@ impl Matcher {
         ranges.dedup();
         Some((
             (tier, first.source as u8, edits),
-            SearchHit {
-                meeting_id: meeting.id.clone(),
+            Candidate {
+                meeting,
                 source: first.source,
-                snippet: snippet_with_ranges(first.text, ranges),
+                text: first.text,
+                snippet: super::first::Match::Forgiving(ranges),
             },
         ))
     }
