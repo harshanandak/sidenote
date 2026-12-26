@@ -660,7 +660,7 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 3
 }
 
 pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
-    let people = roster(s);
+    let people = super::cached_roster(s);
     let person = s.people.detail.as_ref().and_then(|id| {
         people
             .iter()

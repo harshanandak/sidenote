@@ -124,31 +124,12 @@ pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
     .children(super::transcribe_again::menu_rows(s, m, p))
 }
 
-fn explicit_phase(root: &std::path::Path, id: &str) -> Option<Option<core::meeting_parts::Phase>> {
-    #[derive(serde::Deserialize)]
-    struct RawPhase {
-        phase: Option<core::meeting_parts::Phase>,
-    }
-    let path = root.join("local/meeting-parts").join(format!("{id}.json"));
-    let bytes = core::file_reads::read(&path, core::file_reads::SUMMARY_MAX).ok()?;
-    serde_json::from_slice::<RawPhase>(&bytes)
-        .ok()
-        .map(|raw| raw.phase)
-}
-
 fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
     use core::{
         meeting_parts::Phase,
         notes::{JobState, Request},
     };
 
-    let session = if m.device.is_none() {
-        core::meeting_parts::read(&s.store.root, &m.id)
-            .ok()
-            .flatten()
-    } else {
-        None
-    };
     let job = s.ai_notes.jobs.get(&m.id).filter(|_| m.device.is_none());
     if m.device.is_none()
         && (job.is_some_and(|job| matches!(job.state, JobState::Queued | JobState::Running))
@@ -156,13 +137,11 @@ fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
     {
         return None;
     }
-    let phase = session.as_ref().and_then(|session| {
-        if session.phase == Phase::Paused {
-            explicit_phase(&s.store.root, &m.id).unwrap_or(Some(Phase::Paused))
-        } else {
-            Some(session.phase)
-        }
-    });
+    let phase = if m.device.is_none() {
+        s.meeting_ui.phase.borrow_mut().get(&s.store.root, &m.id)
+    } else {
+        None
+    };
     let (label, dot, ink) = match (phase, job) {
         (Some(Phase::Recording), _) => return None,
         (Some(Phase::Paused), _) => ("Paused", p.warn, p.ink),

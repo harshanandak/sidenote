@@ -72,6 +72,80 @@ pub fn read(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
     let path = path(root, id)?;
     read_record(id, file_reads::read(&path, file_reads::SUMMARY_MAX))
 }
+#[derive(Default)]
+pub struct PhaseCache {
+    entry: Option<(PathBuf, PhaseStamp, Option<Phase>)>,
+}
+
+type PhaseStamp = (u64, std::time::SystemTime, Option<std::time::SystemTime>);
+
+fn phase_stamp(path: &Path) -> io::Result<PhaseStamp> {
+    let meta = file_reads::checked_metadata(path)?;
+    Ok((meta.len(), meta.modified()?, meta.created().ok()))
+}
+
+impl PhaseCache {
+    /// Legacy records default to Paused on load, but only an explicit pause belongs in the header.
+    pub fn get(&mut self, root: &Path, id: &str) -> Option<Phase> {
+        let path = path(root, id).ok()?;
+        let stamp = phase_stamp(&path);
+        if let (Some((cached, before, phase)), Ok(now)) = (&self.entry, &stamp)
+            && cached == &path
+            && before == now
+        {
+            return *phase;
+        }
+        self.entry = None;
+        if stamp
+            .as_ref()
+            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        {
+            return None;
+        }
+        let bytes = file_reads::read(&path, file_reads::SUMMARY_MAX).ok()?;
+        let meeting = read_record(id, Ok(&bytes[..])).ok()??;
+        let phase = if meeting.phase == Phase::Paused {
+            #[derive(Deserialize)]
+            struct RawPhase {
+                phase: Option<Phase>,
+            }
+            serde_json::from_slice::<RawPhase>(&bytes).ok()?.phase
+        } else {
+            Some(meeting.phase)
+        };
+        if let Ok(before) = stamp
+            && phase_stamp(&path).ok() == Some(before)
+        {
+            self.entry = Some((path, before, phase));
+        }
+        phase
+    }
+}
+
+#[test]
+fn phase_cache_tracks_record_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = path(root, "7").unwrap();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let mut cache = PhaseCache::default();
+    let draw = |cache: &mut PhaseCache, id: &str, expected, reads| {
+        let scope = file_reads::Scope::begin();
+        assert_eq!(cache.get(root, id), expected);
+        assert_eq!(scope.stats().reads, reads);
+    };
+    std::fs::write(&file, r#"{"id":"7","phase":"Paused"}"#).unwrap();
+    draw(&mut cache, "7", Some(Phase::Paused), 1);
+    draw(&mut cache, "7", Some(Phase::Paused), 0);
+    std::fs::write(&file, r#"{"id":"7"}"#).unwrap();
+    draw(&mut cache, "7", None, 1);
+    draw(&mut cache, "7", None, 0);
+    std::fs::write(path(root, "8").unwrap(), r#"{"id":"8","phase":"Ended"}"#).unwrap();
+    draw(&mut cache, "8", Some(Phase::Ended), 1);
+    std::fs::remove_file(&file).unwrap();
+    draw(&mut cache, "7", None, 0);
+}
+
 fn read_locked(record: &Path, id: &str) -> io::Result<Option<Meeting>> {
     use super::meeting_router::inputs::Snapshot;
     read_record(id, Snapshot::read_file(record, file_reads::SUMMARY_MAX))
