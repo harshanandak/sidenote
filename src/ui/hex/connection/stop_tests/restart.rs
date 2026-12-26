@@ -1221,6 +1221,10 @@ restart_test!(startup_audio_precedes_live_repair, {
     let event = recovered(&state).expect("the end of recovery wakes the app");
     state.apply_event(event);
     assert!(!state.hex.repair_deferred);
+    assert_eq!(
+        core::retranscribe::live_only_audio(folder.file_name().unwrap().to_str().unwrap()),
+        None
+    );
     assert!(
         fs::read_to_string(folder.join("transcript.ndjson"))
             .unwrap()
@@ -1305,6 +1309,10 @@ restart_test!(a_part_left_open_by_a_killed_app_closes_and_makes_notes, {
     let manifest: MeetingManifest =
         serde_json::from_slice(&fs::read(folder.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(manifest.duration_ms, Some(3_000));
+    assert_eq!(
+        core::retranscribe::live_only_audio(&manifest.id),
+        Some(true)
+    );
     assert_eq!(manifest.microphone.samples, 32_000);
     let wav = hound::WavReader::open(folder.join("system.wav")).unwrap();
     assert_eq!(wav.duration(), 48_000);
