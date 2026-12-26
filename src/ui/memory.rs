@@ -1561,11 +1561,12 @@ fn row_shell(
     id: String,
     p: Palette,
 ) -> El {
+    let proposal = key.starts_with("mprop-");
     let mut line = pressable(content)
         .key(key)
         .label(name)
         .w_full()
-        .px(Space::X8)
+        .px(if proposal { Space::X0 } else { Space::X8 })
         .radius(corner(Radius::ROW))
         .hover(p.chip)
         .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -1573,7 +1574,9 @@ fn row_shell(
                 super::ask::blur_other(tx);
             }
         });
-    if selected {
+    if selected && proposal {
+        line = line.fill(p.sel);
+    } else if selected {
         line = line
             .fill(p.sel)
             .child(el().w(Space::X2).h(18.0).radius(1.0).fill(p.ink).pin(
@@ -1692,29 +1695,54 @@ fn record_row(m: &MemState, r: &MemoryRecord, width: f32, edit_busy: bool, p: Pa
         .on_press(move |s: &mut State| s.open_memory_detail(&id, s.memory.diary_claim_only))
 }
 
+fn inbox_copy(claim: &str, day: Option<NaiveDate>) -> (Option<&str>, &str) {
+    let mut shown = claim.trim();
+    if let Some(day) = day {
+        for format in ["%Y-%m-%d", "%-d %b %Y", "%-d %b", "%B %-d, %Y"] {
+            let prefix = day.format(format).to_string();
+            if let Some(rest) = shown.strip_prefix(&prefix)
+                && rest.starts_with([' ', ':', '—', '–'])
+            {
+                let rest = rest.trim_start_matches([' ', ':', '—', '–', '-']);
+                if !rest.is_empty() {
+                    shown = rest;
+                    break;
+                }
+            }
+        }
+    }
+    for separator in ["\n", ": ", " — ", " – "] {
+        if let Some((subject, question)) = shown.split_once(separator)
+            && !subject.trim().is_empty()
+            && question.trim().ends_with('?')
+        {
+            return (Some(subject.trim()), question.trim());
+        }
+    }
+    (None, shown)
+}
+
 fn proposal_row(s: &State, pp: &PendingProposal, p: Palette) -> El {
     let m = &s.memory;
     let pr = &pp.proposal;
     let selected = m.panel && m.cursor.as_deref() == Some(pr.id.as_str());
     let at_cursor = m.keyboard && m.cursor.as_deref() == Some(pr.id.as_str()) && !selected;
-    let claim = plain(pp.revision_text().unwrap_or(&pr.text));
-    let what = pr
-        .project
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| kind_one(pr.record_type));
-    let when = parse_day(&pp.created_at).map_or(String::new(), |d| d.format("%-d %b").to_string());
+    let claim = plain_multiline(pp.revision_text().unwrap_or(&pr.text));
+    let day = parse_day(&pp.created_at);
+    let (subject, question) = inbox_copy(&claim, day);
+    let when = day.map_or(String::new(), |d| d.format("%-d %b").to_string());
+    let copy = roles::Role {
+        weight: 400.0,
+        ..roles::COMPACT_SECTION
+    };
+    let time = roles::Role {
+        lh: copy.lh,
+        ..roles::SMALL
+    };
     let circle = el()
         .size(Space::X14, Space::X14)
         .radius(Radius::PILL)
-        .border(
-            1.4,
-            if pr.op == ProposalOp::Supersede {
-                p.warn
-            } else {
-                p.faint
-            },
-        )
+        .border(1.4, p.faint)
         .a11y_hidden();
     let content = row()
         .w_full()
@@ -1724,9 +1752,16 @@ fn proposal_row(s: &State, pp: &PendingProposal, p: Palette) -> El {
         .gap(Space::X10)
         .items_center()
         .child(circle)
-        .child(roles::SMALL.bold().line(what, p.ink).shrink())
-        .child(roles::SMALL.line(&claim, p.soft).grow(1.0).min_w(Space::X0))
-        .children((!when.is_empty()).then(|| roles::META.line(when, p.faint)));
+        .children(subject.map(|name| copy.bold().line(name, p.ink).shrink()))
+        .child(
+            copy.line(
+                question.replace('\n', " "),
+                if subject.is_some() { p.soft } else { p.ink },
+            )
+            .grow(1.0)
+            .min_w(Space::X0),
+        )
+        .children((!when.is_empty()).then(|| time.line(when, p.faint)));
     row_shell(
         content,
         format!("mprop-{}", pr.id),
@@ -2158,7 +2193,7 @@ fn proposal_list(s: &State, p: Palette) -> El {
             p,
         );
     }
-    let mut g = col().w_full().mt(Space::X6).gap(Space::X4);
+    let mut g = col().w_full().mt(Space::X6);
     if m.tab == Tab::Review && m.panel && !split_geometry(s, true).2 {
         g = g.max_w(560.0);
     }
@@ -3476,7 +3511,8 @@ fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Pa
     let target = pr.target_id.as_deref().and_then(|id| m.record(id));
     let target_text = target.and_then(|t| t.text.clone()).unwrap_or_default();
     let (action, selected_choice) = resolve_inbox_choice(m, pp);
-    let heading = plain(pp.revision_text().unwrap_or(&pr.text));
+    let claim = plain_multiline(pp.revision_text().unwrap_or(&pr.text));
+    let (_, heading) = inbox_copy(&claim, parse_day(&pp.created_at));
     let primary_effect = match pr.op {
         ProposalOp::Add => "Saves this to Memory",
         ProposalOp::Confirm => "Confirms with the new source",
@@ -7937,9 +7973,36 @@ mod refresh_tests {
     }
 
     #[test]
+    fn inbox_copy_only_uses_supplied_content_and_repeated_dates() {
+        let day = NaiveDate::from_ymd_opt(2026, 11, 1);
+        assert_eq!(
+            inbox_copy("2026-11-01 — Pilot: March or February?", day),
+            (Some("Pilot"), "March or February?")
+        );
+        assert_eq!(
+            inbox_copy("Pickup\nAt 09:00?", None),
+            (Some("Pickup"), "At 09:00?")
+        );
+        for claim in [
+            "",
+            "2026-11-01",
+            "2026-11-02: Workshop starts.",
+            "Pickup at 09:00.",
+            "Who owns it?",
+        ] {
+            assert_eq!(inbox_copy(claim, day), (None, claim));
+        }
+    }
+
+    #[test]
     fn to_close_row_stays_on_one_line_wide_and_narrow() {
         let long_question = "Should we keep the pilot discount fixed until March across every clinic in the northern region and extend the courier pickup schedule? ".repeat(4);
-        for (width, sidebar_open) in [(1280.0, true), (390.0, false)] {
+        for (width, sidebar_open) in [
+            (1320.0, true),
+            (1280.0, true),
+            (390.0, false),
+            (360.0, false),
+        ] {
             let mut state = memory_page_state(true);
             state.sidebar_open.set(sidebar_open);
             state.memory.tab = Tab::Review;
@@ -7965,7 +8028,7 @@ mod refresh_tests {
             assert!(!row_texts.is_empty(), "at {width}px");
             for el in row_texts {
                 assert!(
-                    el.rect[3] <= roles::SMALL.lh + 0.5,
+                    el.rect[3] <= roles::COMPACT_SECTION.lh + 0.5,
                     "text wrapped in mprop-long-row at {width}px: {:?} rect={:?}",
                     el.text,
                     el.rect
