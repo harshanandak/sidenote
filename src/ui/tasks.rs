@@ -9209,7 +9209,10 @@ mod tests {
             s.tasks.inputs.title = TextEdit::new("Call Contoso");
         });
 
-        assert!(close_app(&mut rt, hang_guard));
+        assert!(!close_app(&mut rt, hang_guard));
+        tap_live_control(&mut rt, "add-close-discard");
+        assert!(crate::ui::window::close_accepted());
+        crate::ui::window::reset_close_accepted();
         let saved = TaskStore::new(root.path().to_path_buf())
             .load_overrides()
             .unwrap();
