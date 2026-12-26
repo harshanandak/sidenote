@@ -211,7 +211,7 @@
 
   "src/core/meeting_delete.rs": "d18685f154771a37898a435c91fd5ba2cb8239fa9dc7d28a95f4e9ae9fed7de2",
 
-  "src/core/meeting_evidence.rs": "8e85ec655d793e4e035f9c1b72c9e10f1410838c76283148337f30ef59c76206",
+  "src/core/meeting_evidence.rs": "a170f247870e199692d17f2efe9f352664292655139a8252c963ec4cc6291e39",
 
   "src/core/meeting_evidence/speech_host_tests.rs": "2585e0adf54387350e30e656c8fdc3cbd40e5853360bb06a9bae193ad2f6cf79",
 
@@ -321,7 +321,7 @@
 
   "src/core/notes/external_baselines.rs": "1b269582e3eb74ce59bfe1a246e305061d8e90acee0283d0db4819d310ac3459",
 
-  "src/core/notes/freshness.rs": "7e78c6e292e3d9c21eca9ad44690516b825de3ae2322f4ac4fc4187aedca1001",
+  "src/core/notes/freshness.rs": "71d19d69ae6e45e94ec8afeaff03cf6ceedbc8ed4338ed5d5a749a9c15861d66",
 
   "src/core/notes/helper.rs": "21df2a344533d5f24ea6bbe5281b82d270135ed630e748c99992771472140079",
 
@@ -337,7 +337,7 @@
 
   "src/core/notes/status_detail.rs": "26adca34398d89de3ae74de45b8e4341e2107c0253fd3ec16491eb797376b48b",
 
-  "src/core/notes/tests.rs": "9933ec19a99eb41e469bccb6db48a820afeb1ab8677e98226410f24ab29c5b71",
+  "src/core/notes/tests.rs": "a450f5b2f48259f9cac2e69badfa2ca1e500012a008d3a878ab3f817940f7b6d",
 
   "src/core/notes/tests/admission.rs": "772ffa21d5963393d6f748c0d05301d1849478638b3c99e6e5a831282f9ac355",
 
@@ -467,7 +467,7 @@
 
   "src/core/speech_sessions.rs": "61acd03987a7ada59244f50877470d96c4859d4989a125abc983051c6afff6a8",
 
-  "src/core/store_io.rs": "88255445c56c40abc74b059e7d08fbd1ad78421c4a4d1c8bd67a3c0b28191202",
+  "src/core/store_io.rs": "02479ca20a68a955e7aeee41fdcb549123601db45c334e13150b17fc082bf552",
 
   "src/core/summary_edits.rs": "5426244cd4addc42759099a87055d81329e6e0f64afb7e00a01db3354f92b063",
 
@@ -611,7 +611,7 @@
 
   "src/ui/annotations/note_links.rs": "fbd7ab6dbe69cf2934bcc4f128af06b148fd4f710bbc437e927d3ba2a8d76d89",
 
-  "src/ui/annotations/notebooks.rs": "6cc704a52886045bab0b78d3a59e0f0b14acb815a8e4d2aed4e2d178e34a273b",
+  "src/ui/annotations/notebooks.rs": "18492e1765e6dbe15367eb090719dcc9186fecb6666b3f9395fc14178fd58910",
 
   "src/ui/annotations/video.rs": "6b11c25e7d8f7c01fac99659c48a442be9375ec18fb4977c99cc3d0aa8f177f0",
 
