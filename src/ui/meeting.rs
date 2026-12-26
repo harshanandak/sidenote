@@ -809,6 +809,10 @@ fn speaker_order(lines: &[core::Line]) -> HashMap<String, usize> {
 }
 
 const TURN_AVATAR_SIZE: f32 = 24.0;
+const TURN_BODY: roles::Role = roles::Role {
+    lh: 21.0,
+    ..roles::READ
+};
 const TURN_TIME_SIZE: f32 = 11.0;
 
 fn is_unnamed_speaker(normalized: &str) -> bool {
@@ -890,13 +894,12 @@ fn turn_avatar(who: &str, ink: rune::Color, p: Palette) -> El {
 fn reading_time_style() -> rune::TextStyle {
     roles::text_style(
         rune::TextStyle::new(TURN_TIME_SIZE, 400.0)
-            .lh(roles::NAME.lh)
+            .lh(roles::COMPACT_SECTION.lh)
             .features("'tnum' 1"),
     )
 }
 
 struct TurnDisplay {
-    phone: bool,
     original: bool,
     show_time: bool,
     has_speaker: bool,
@@ -924,7 +927,7 @@ fn reading_transcript_row(
     });
     let speaker = person_ink.map(|ink| {
         named(
-            roles::NAME
+            roles::COMPACT_SECTION
                 .line(&line.who, ink)
                 .help_when_truncated(&line.who),
         )
@@ -932,17 +935,8 @@ fn reading_transcript_row(
         .min_w(0.0)
         .key(SPEAKER_KEY)
     });
-    let lh = if turn.phone {
-        Space::X20
-    } else {
-        roles::COMPACT_READ.lh
-    };
-    let role = roles::Role {
-        lh,
-        ..roles::COMPACT_READ
-    };
     let body = text(words)
-        .font(role.style())
+        .font(TURN_BODY.style())
         .color(p.body)
         .wrap_anywhere()
         .selectable(true)
@@ -960,7 +954,7 @@ fn reading_transcript_row(
             .w_full()
             .min_w(0.0)
             .gap(Space::X8)
-            .items_center()
+            .items_baseline()
             .children(speaker)
             .children(time)
     });
@@ -1150,8 +1144,7 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
     } else {
         col().w_full().pb(s.overlay_h.get() + 24.0)
     };
-    let (tabs, phone, has_routed, highlight) =
-        (s.meeting_ui.tabs, phone(s), m.routed.is_some(), s.highlight);
+    let (tabs, has_routed, highlight) = (s.meeting_ui.tabs, m.routed.is_some(), s.highlight);
     let has_time = window.has_time;
     let epoch = rune::text::font_epoch();
     if !window.rows.is_empty() {
@@ -1166,7 +1159,13 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
                 .growth(GrowthSpec::default())
                 .virtual_rows(
                     window.rows.len(),
-                    52.0,
+                    if tabs {
+                        52.0
+                    } else {
+                        roles::COMPACT_SECTION.style().line_height
+                            + TURN_BODY.style().line_height
+                            + 2.0 * Space::X7
+                    },
                     move |_: &State, i| {
                         #[cfg(test)]
                         virtual_transcript_tests::KEYS.with(|n| n.set(n.get() + 1));
@@ -1194,13 +1193,7 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
                                     original,
                                     tabs,
                                 ),
-                                (
-                                    phone,
-                                    has_time,
-                                    has_routed,
-                                    epoch,
-                                    super::theme::palette_epoch(&p),
-                                ),
+                                (has_time, has_routed, epoch, super::theme::palette_epoch(&p)),
                             ),
                             || {
                                 let builder = TranscriptRowBuilder {
@@ -1209,7 +1202,6 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
                                     filter: &data.filter,
                                     original,
                                     tabs,
-                                    phone,
                                     has_time,
                                     has_routed,
                                     local: data.local,
@@ -1297,7 +1289,6 @@ struct TranscriptRowBuilder<'a> {
     filter: &'a str,
     original: bool,
     tabs: bool,
-    phone: bool,
     has_time: bool,
     has_routed: bool,
     local: bool,
@@ -1323,7 +1314,6 @@ impl<'a> TranscriptRowBuilder<'a> {
             filter,
             original: s.transcript_original,
             tabs: s.meeting_ui.tabs,
-            phone: phone(s),
             has_time,
             has_routed: m.routed.is_some(),
             local: m.device.is_none(),
@@ -1375,7 +1365,6 @@ impl<'a> TranscriptRowBuilder<'a> {
         if !self.tabs {
             let row = reading_transcript_row(
                 TurnDisplay {
-                    phone: self.phone,
                     original: self.original,
                     show_time,
                     has_speaker: self.has_speaker,
