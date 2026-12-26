@@ -5257,7 +5257,6 @@ mod tests {
             rt.frame(0.0);
             press_visible(&mut rt, &format!("cite:{id}@00:27"));
             rt.update(|s, tx| {
-                // The jump's own retries can run out before the saved answers arrive.
                 s.pending_scroll = None;
                 s.finish_meeting_switch();
                 crate::ui::poll(s, 0.0, tx);

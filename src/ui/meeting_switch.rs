@@ -158,6 +158,19 @@ impl State {
         }
     }
 
+    /// Loaded answers take room from the transcript, often after the jump's own retries ran out.
+    fn recenter_cited_line(&mut self) {
+        if self.meeting_tab == meeting::Tab::Transcript
+            && let Some(line) = self.highlight
+        {
+            self.pending_scroll = Some(PendingScroll {
+                key: format!("line-{line}"),
+                center: true,
+                left: 3,
+            });
+        }
+    }
+
     /// Reads again when something was saved while the files were being read.
     fn apply_meeting_switch(&mut self, pending: Pending, loaded: Loaded) -> bool {
         if self.selected.as_ref() != Some(&pending.id)
@@ -199,17 +212,7 @@ impl State {
                     if self.saved != saved {
                         self.saved = saved;
                         self.show_latest_question();
-                        // The loaded answers take room from the transcript, so centre a cited
-                        // line again.
-                        if self.meeting_tab == meeting::Tab::Transcript
-                            && let Some(line) = self.highlight
-                        {
-                            self.pending_scroll = Some(PendingScroll {
-                                key: format!("line-{line}"),
-                                center: true,
-                                left: 3,
-                            });
-                        }
+                        self.recenter_cited_line();
                     }
                 }
                 Err(_) => {
