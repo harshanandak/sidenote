@@ -538,7 +538,7 @@ impl OfflineGgufSession {
                 },
             };
             timed.salvaged |= part_salvaged;
-            if unheard && sidenote_recorder::silence_phrase::is_silence_phrase(&transcript.text) {
+            if sidenote_recorder::silence_phrase::discard_decoded_part(unheard, &transcript.text) {
                 continue;
             }
             drop_subtitle_credit(&mut transcript);
@@ -1662,6 +1662,25 @@ mod tests {
             let unheard = detector_heard_nothing(&part, None);
             assert!(!worth_decoding(unheard, &part, noisy_speech::PIECE));
         }
+    }
+
+    #[test]
+    fn noise_above_the_fallback_floor_requires_a_whole_run_of_stock_phrases() {
+        let part = noise(1000, -48.0, &mut 7);
+        let unheard = detector_heard_nothing(&part, None);
+        assert!(!unheard);
+        assert!(worth_decoding(unheard, &part, noisy_speech::PIECE));
+        let discard = |segments: &[&str]| {
+            sidenote_recorder::silence_phrase::discard_decoded_part(
+                unheard,
+                &transcript(segments).text,
+            )
+        };
+        assert!(discard(&["Thank you.", "Gracias.", "Спасибо."]));
+        assert!(discard(&["Thank you. Thank you. Thank you."]));
+        assert!(!discard(&["Thank you."]));
+        assert!(!discard(&["Thank you very much.", "Bye bye."]));
+        assert!(!discard(&["Thank you. Gracias. Спасибо for the update."]));
     }
 
     #[test]

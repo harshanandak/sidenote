@@ -13,7 +13,7 @@
 //! loses it.
 //!
 //! A breath or room noise left after the last word decodes as "Thank
-//! you." or "Okay." Real speech says these too, so they are only dropped
+//! you." or "Okay." Real speech says these too, so a lone phrase is only dropped
 //! as the whole text of a piece the speech detector heard nothing in.
 
 /// Credits seen appended to transcripts, matched case-insensitively on their
@@ -196,26 +196,38 @@ const SILENCE_PHRASES: &[&str] = &[
 /// Whether `text` is entirely made of silence phrases, matched on
 /// its letters and digits alone, case-insensitively.
 pub fn is_silence_phrase(text: &str) -> bool {
+    phrase_count(text) > 0
+}
+
+/// A detector can mistake room noise for speech. Require three complete
+/// phrases in that case to preserve a single closing thanks or a short reply.
+pub fn discard_decoded_part(unheard: bool, text: &str) -> bool {
+    phrase_count(text) >= if unheard { 1 } else { 3 }
+}
+
+fn phrase_count(text: &str) -> usize {
     let tokens = tokens_of(text);
     if tokens.is_empty() {
-        return false;
+        return 0;
     }
     let phrases: Vec<_> = SILENCE_PHRASES
         .iter()
         .map(|phrase| tokens_of(phrase))
         .collect();
     let mut remaining = tokens.as_slice();
+    let mut count = 0;
     while !remaining.is_empty() {
         let Some(phrase) = phrases
             .iter()
             .filter(|phrase| remaining.starts_with(phrase))
             .max_by_key(|phrase| phrase.len())
         else {
-            return false;
+            return 0;
         };
+        count += 1;
         remaining = &remaining[phrase.len()..];
     }
-    true
+    count
 }
 
 /// Drops the decode of a piece the detector heard nothing in when it is
