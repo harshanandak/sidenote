@@ -255,6 +255,7 @@ fn build_blocks<'a>(
             block.push_str(&format!("Project: {p}\n"));
         }
         block.push_str(m.summary_prompt_label());
+        block.push_str(m.freshness_prompt_label());
         block.push_str(&format!("Summary (JSON): {summary}\n"));
         let n = block.chars().count() + 1;
         if size + n > cap {

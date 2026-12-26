@@ -656,6 +656,27 @@ impl Meeting {
         }
     }
 
+    pub(super) fn summary_out_of_date(&self) -> bool {
+        self.notes_freshness.summary != super::notes::freshness::Freshness::NotKnownStale
+    }
+
+    pub(super) fn transcript_out_of_date(&self) -> bool {
+        self.notes_freshness.english_transcript != super::notes::freshness::Freshness::NotKnownStale
+    }
+
+    pub(super) fn freshness_prompt_label(&self) -> &'static str {
+        match (self.summary_out_of_date(), self.transcript_out_of_date()) {
+            (true, false) => {
+                "This summary was made from an earlier transcript. Trust the transcript where they differ and say if you rely on the summary.\n"
+            }
+            (true, true) => {
+                "This summary was made from an earlier transcript. The English transcript is also out of date. Say if you rely on either.\n"
+            }
+            (false, true) => "The English transcript is out of date. Say if you rely on it.\n",
+            (false, false) => "",
+        }
+    }
+
     pub(super) fn summary_prompt_label(&self) -> &'static str {
         if self.summary.edited_raw.is_some() {
             "Summary version: user_edited\n"

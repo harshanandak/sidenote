@@ -253,6 +253,7 @@ fn block(m: &Meeting, items: &[&TaskItem], project: Option<&str>) -> (String, Tr
         out.push_str(&format!("Project: {p}\n"));
     }
     out.push_str(m.summary_prompt_label());
+    out.push_str(m.freshness_prompt_label());
     out.push_str(&format!("Summary (JSON): {summary}\n"));
     let slot = TranscriptSlot {
         id: m.id.clone(),
@@ -263,8 +264,7 @@ fn block(m: &Meeting, items: &[&TaskItem], project: Option<&str>) -> (String, Tr
         raw_path,
         path_range: path_start..path_end,
         day: m.started.map(|at| at.date_naive()),
-        fresh: m.notes_freshness.english_transcript
-            == super::notes::freshness::Freshness::NotKnownStale,
+        fresh: !m.transcript_out_of_date(),
     };
     (out, slot)
 }

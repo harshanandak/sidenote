@@ -7,7 +7,7 @@
       "readOnlyHint": true,
       "title": "Search meetings"
     },
-    "description": "Find meetings by their content before reading details. Returns meeting metadata and a matching snippet, newest first. Covers all available local and peer meetings, not just recent ones. Meeting results include summary_version (ai_original or user_edited).",
+    "description": "Find meetings by their content before reading details. Returns meeting metadata and a matching snippet, newest first. Covers all available local and peer meetings, not just recent ones. Meeting results include summary_version (ai_original or user_edited). summary_out_of_date is true only for summaries known to be out of date and otherwise omitted.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -139,7 +139,7 @@
       "readOnlyHint": true,
       "title": "List meetings"
     },
-    "description": "Browse meetings newest first, including read-only peers. Returns stable ids, title, zoned date, device, project and summary URI. Follow nextCursor for more. Meeting results include summary_version (ai_original or user_edited).",
+    "description": "Browse meetings newest first, including read-only peers. Returns stable ids, title, zoned date, device, project and summary URI. Follow nextCursor for more. Meeting results include summary_version (ai_original or user_edited). summary_out_of_date is true only for summaries known to be out of date and otherwise omitted.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -265,7 +265,7 @@
       "readOnlyHint": true,
       "title": "Read a meeting"
     },
-    "description": "Read selected parts of a meeting found by search/list. Defaults to summary, decisions, tasks and metadata. Fetch transcript only when needed, using nextOffset for subsequent UTF-8 byte pages. Read tasks for current merged tasks and ticks with the Tasks page cutoff. Summary todo is labelled as the original AI list. Typed notes and transcripts are opt-in UTF-8 byte pages. Feature switches are not access controls on meeting content. Meeting results include summary_version (ai_original or user_edited).",
+    "description": "Read selected parts of a meeting found by search/list. Defaults to summary, decisions, tasks and metadata. Fetch transcript only when needed, using nextOffset for subsequent UTF-8 byte pages. Read tasks for current merged tasks and ticks with the Tasks page cutoff. Summary todo is labelled as the original AI list. Typed notes and transcripts are opt-in UTF-8 byte pages. Feature switches are not access controls on meeting content. Meeting results include summary_version (ai_original or user_edited). summary_out_of_date is true only for summaries known to be out of date and otherwise omitted.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -336,6 +336,9 @@
                 },
                 "summary": {
                   "type": "object"
+                },
+                "summary_out_of_date": {
+                  "type": "boolean"
                 },
                 "summary_version": {
                   "enum": [
@@ -1449,7 +1452,7 @@
       "readOnlyHint": true,
       "title": "Search across entities"
     },
-    "description": "Find meetings, people, organizations, projects and tasks by a case-insensitive literal substring. Returns ids, titles, kinds and URIs for use with fetch or card. Meeting results include summary_version (ai_original or user_edited). Follow nextCursor for more.",
+    "description": "Find meetings, people, organizations, projects and tasks by a case-insensitive literal substring. Returns ids, titles, kinds and URIs for use with fetch or card. Meeting results include summary_version (ai_original or user_edited). summary_out_of_date is true only for summaries known to be out of date and otherwise omitted. Follow nextCursor for more.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1586,7 +1589,7 @@
       "readOnlyHint": true,
       "title": "Fetch one search result"
     },
-    "description": "Read the full text of one item returned by search, using its composite <kind>:<id>. Meetings include title, summary, typed notes and transcript within the size budget. Meeting results include summary_version (ai_original or user_edited).",
+    "description": "Read the full text of one item returned by search, using its composite <kind>:<id>. Meetings include title, summary, typed notes and transcript within the size budget. Meeting results include summary_version (ai_original or user_edited). summary_out_of_date is true only for summaries known to be out of date and otherwise omitted.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1624,6 +1627,9 @@
                 },
                 "revision": {
                   "type": "string"
+                },
+                "summary_out_of_date": {
+                  "type": "boolean"
                 },
                 "summary_version": {
                   "enum": [
