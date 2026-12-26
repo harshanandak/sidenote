@@ -339,10 +339,14 @@ pub(super) fn status_chip(
     if tab != Tab::Summary {
         return (tab == Tab::Transcript && limited).then(warning);
     }
+    let stale = || {
+        core::export::stale_notes_notice(m)
+            .map(|text| roles::SMALL.wrap(text, p.soft).key("meeting-stale-notes"))
+    };
     let english = english_only(s, m);
     let engine = notes_status::meeting_engine_message(s, m);
     if !english && engine.is_none() {
-        return limited.then(warning);
+        return limited.then(warning).or_else(stale);
     }
     fn toggle_status(s: &mut State, tx: &mut Tx) {
         s.meeting_ui.status_open = !s.meeting_ui.status_open;
@@ -378,7 +382,7 @@ pub(super) fn status_chip(
             .px(8.0)
             .py(4.0)
             .gap(2.0)
-            .children(limited.then(warning))
+            .children(limited.then(warning).or_else(stale))
             .children(english.then(|| {
                 roles::SMALL
                     .wrap(ENGLISH_ONLY, p.ink)
@@ -3772,6 +3776,46 @@ mod tests {
             check_actions(&mut rt, "transcript-scroll");
         }
         isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn stale_notes_only_warn_on_summary_and_yield_to_interruption() {
+        let _scoped = crate::test_paths::scoped();
+        let id = header_fixture(100101, false, true, None);
+        for size in HEADER_VIEWPORTS {
+            let mut rt = reading_page_at(Some(&id), size, None);
+            press_visible(&mut rt, "segment0");
+            assert_eq!(element(&rt, "meeting-status-slot").rect[3], 0.0);
+            rt.update(|s, _| {
+                let m = s.meetings.iter_mut().find(|m| m.id == id).unwrap();
+                m.notes_freshness.english_transcript = core::notes::freshness::Freshness::Stale {
+                    made_from: "previous".into(),
+                };
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            let line = element(&rt, "meeting-stale-notes");
+            assert_eq!(
+                line.text.as_deref(),
+                Some("These notes were made before the transcript changed.")
+            );
+            let [x, _, width, height] = line.rect;
+            assert!(x >= 0.0 && x + width <= size.0 + 1.0 && height > 0.0);
+            press_visible(&mut rt, "meeting-transcript");
+            section_absent(&rt, "meeting-stale-notes");
+            press_visible(&mut rt, "segment0");
+            rt.update(|s, _| {
+                s.meetings
+                    .iter_mut()
+                    .find(|m| m.id == id)
+                    .unwrap()
+                    .interrupted = true;
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            element(&rt, "meeting-interrupted");
+            section_absent(&rt, "meeting-stale-notes");
+        }
     }
 
     #[test]

@@ -409,7 +409,7 @@ fn freshness_queue_receipts_require_successful_publication() {
             let (mut saved, errors) =
                 crate::core::scan_catalog(&root.0, meetings, &root.0.join("peers"));
             assert!(errors.is_empty(), "{errors:?}");
-            saved.pop().unwrap().notes_freshness
+            saved.pop().unwrap()
         };
         fs::write(&source_path, raw("old")).unwrap();
         sweep();
@@ -424,7 +424,7 @@ fn freshness_queue_receipts_require_successful_publication() {
         drain(&root.0, &settings, &mut fake);
         fs::write(&source_path, raw("new revision")).unwrap();
         sweep();
-        assert_eq!(loaded().english_transcript, NotKnownStale);
+        assert_eq!(loaded().notes_freshness.english_transcript, NotKnownStale);
         sweep();
         let snapshot = || {
             fs::read_dir(&folder)
@@ -436,7 +436,12 @@ fn freshness_queue_receipts_require_successful_publication() {
                 .collect::<std::collections::BTreeMap<_, _>>()
         };
         let before = snapshot();
-        let freshness = loaded();
+        let meeting = loaded();
+        assert!(
+            crate::core::export::notes_markdown(&meeting)
+                .contains("These notes were made before the transcript changed.")
+        );
+        let freshness = meeting.notes_freshness;
         assert_eq!(snapshot(), before);
         assert_eq!(freshness.english_transcript, stale);
         assert_eq!(freshness.summary, NotKnownStale);
@@ -445,7 +450,7 @@ fn freshness_queue_receipts_require_successful_publication() {
             serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
         for malformed in [b"{".to_vec(), vec![b' '; 4097]] {
             fs::write(&receipt, malformed).unwrap();
-            assert_eq!(loaded().english_transcript, NotKnownStale);
+            assert_eq!(loaded().notes_freshness.english_transcript, NotKnownStale);
         }
         let path = folder.join("english-transcript.md");
         let loaded_text = fs::read_to_string(&path).unwrap();
