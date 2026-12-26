@@ -4052,9 +4052,7 @@ mod tests {
         assert_eq!(result["data"]["name"], "Acme", "{result}");
     }
 
-    #[test]
-    fn list_tasks_and_projects_use_knowledge_index_and_match_catalog() {
-        let _scoped = ScopedState::new();
+    fn seed_indexed_meetings_fixture() {
         let meetings_root = meetings_dir();
         let mut transcript = String::with_capacity(200 * 64);
         for line in 0..200usize {
@@ -4100,6 +4098,12 @@ mod tests {
         store
             .set_tick("1793955600000-1", "Deliver roadmap item 0-1", true)
             .unwrap();
+    }
+
+    #[test]
+    fn list_tasks_and_projects_use_knowledge_index_and_match_catalog() {
+        let _scoped = ScopedState::new();
+        seed_indexed_meetings_fixture();
 
         let access = Access::local_all();
         let now = chrono::Utc::now();
@@ -4192,6 +4196,20 @@ mod tests {
             }
             _ => panic!("expected row responses"),
         }
+    }
+
+    #[test]
+    #[ignore = "benchmark"]
+    fn measure_agent_tools_indexed() {
+        use std::hint::black_box;
+
+        let _scoped = ScopedState::new();
+        seed_indexed_meetings_fixture();
+
+        let access = Access::local_all();
+        let now = chrono::Utc::now();
+        let _ =
+            call_with_access("list_tasks", json!({"status":"open","limit":50}), &access).unwrap();
 
         let bench_args = meetings_tools::Tasks {
             status: Some("open".into()),
@@ -4205,16 +4223,16 @@ mod tests {
         };
         let before_start = std::time::Instant::now();
         for _ in 0..5 {
-            let _ = task_rows_catalog(&bench_args, &access, None, now).unwrap();
-            let _ = project_rows_catalog(&access, None, now).unwrap();
+            black_box(task_rows_catalog(&bench_args, &access, None, now).unwrap());
+            black_box(project_rows_catalog(&access, None, now).unwrap());
         }
         let before_ms = before_start.elapsed().as_secs_f64() * 1000.0;
 
         let loads_before_bench = catalog_loads();
         let after_start = std::time::Instant::now();
         for _ in 0..5 {
-            let _ = indexed(|view| task_rows_indexed(&bench_args, view, None, now)).unwrap();
-            let _ = indexed(|view| project_rows_indexed(view, None, now)).unwrap();
+            black_box(indexed(|view| task_rows_indexed(&bench_args, view, None, now)).unwrap());
+            black_box(indexed(|view| project_rows_indexed(view, None, now)).unwrap());
         }
         let after_ms = after_start.elapsed().as_secs_f64() * 1000.0;
         let warm_loads = catalog_loads() - loads_before_bench;
