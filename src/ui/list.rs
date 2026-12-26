@@ -2326,7 +2326,17 @@ mod tests {
                 let mut meeting = synthetic_meeting(id, "Moonflower");
                 meeting.summary_raw = "Invented summary".into();
                 meeting.summary.people = names[..n].iter().copied().map(str::to_owned).collect();
-                let mut rt = render_home(home_state(vec![meeting]), width);
+                let mut rt = rune::Runtime::with_text(
+                    home_state(vec![meeting]),
+                    super::super::view,
+                    (width, 900.0),
+                    rune::Env::default(),
+                    rune::text::TextSystem::new(
+                        crate::ui::theme::fonts(),
+                        (crate::ui::theme::SANS, "Inter Variable"),
+                    ),
+                );
+                rt.frame(0.0);
                 settle(&mut rt);
                 if width > 1000.0 {
                     assert_eq!(note_row_shape(&rt, id).0, 36.0);
