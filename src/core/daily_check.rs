@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    fs::{self, OpenOptions},
+    fs,
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
@@ -1056,17 +1056,11 @@ fn daily_codex_validator_rejects_ignored_user_config() {
     assert!(super::runners::validate(&runner).is_err());
 }
 fn log_line(message: &str) {
-    let path = super::log_path();
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(
-            file,
-            "{} daily-check: {message}",
-            Local::now().format("%Y-%m-%dT%H:%M:%S")
-        );
-    }
+    let line = format!(
+        "{} daily-check: {message}\n",
+        Local::now().format("%Y-%m-%dT%H:%M:%S")
+    );
+    let _ = crate::listener::app_log::append(&super::log_path(), &line);
 }
 fn parse_report(
     answer: &str,

@@ -956,7 +956,9 @@ impl Inventory {
             if skip.iter().any(|s| *s == name_str) {
                 continue;
             }
-            if state_root && name == "sidenote.log" && entry.file_type().is_ok_and(|t| t.is_file())
+            if state_root
+                && (name == "sidenote.log" || name == "sidenote.log.old")
+                && entry.file_type().is_ok_and(|t| t.is_file())
             {
                 continue;
             }

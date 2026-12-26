@@ -208,6 +208,7 @@ pub(super) fn start() -> std::thread::JoinHandle<()> {
         let mut unchanged = 0u32;
         let mut last_signature: Option<Signature> = None;
         'poll: while !crate::updates::listener_stopping() {
+            super::app_log::maintain();
             let status = crate::hex_engine::listener_status();
             let entry = status_entry(&status, visible());
             let failed = append(&path, &entry, 1024 * 1024).is_err();

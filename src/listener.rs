@@ -2,7 +2,7 @@ use crate::core::failure::{AtStage, Stage};
 use serde::Deserialize;
 use std::{
     collections::BTreeSet,
-    fs::{self, OpenOptions},
+    fs,
     io::{self, BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream},
     path::PathBuf,
@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod app_log;
 #[cfg(any(windows, test))]
 pub(crate) mod completion;
 pub mod heartbeat;
@@ -95,6 +96,7 @@ pub fn log_area_io_error(refresh: bool, error: &io::Error) {
 }
 /// Existing catch-up and queue drains, owned by the service instead of a window.
 pub(crate) fn service_tick() -> io::Result<()> {
+    app_log::maintain();
     #[cfg(target_os = "linux")]
     if crate::service::role() == crate::service::DeviceRole::Server {
         return native_service_tick();
@@ -135,16 +137,11 @@ fn native_service_tick() -> io::Result<()> {
     failure.map_or(Ok(()), Err)
 }
 pub(crate) fn log_at(path: &std::path::Path, message: &str) {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let line = format!(
-            "{} listener: {message}\n",
-            chrono::Local::now().format("%Y-%m-%dT%H:%M:%S")
-        );
-        let _ = file.write_all(line.as_bytes());
-    }
+    let line = format!(
+        "{} listener: {message}\n",
+        chrono::Local::now().format("%Y-%m-%dT%H:%M:%S")
+    );
+    let _ = app_log::append(path, &line);
 }
 pub(crate) fn pipeline(meeting_id: Option<&str>) -> io::Result<()> {
     let root = crate::core::state_dir();
@@ -1410,7 +1407,7 @@ mod pipeline_tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("listener.lock");
         let open = || {
-            OpenOptions::new()
+            fs::OpenOptions::new()
                 .create(true)
                 .truncate(false)
                 .read(true)

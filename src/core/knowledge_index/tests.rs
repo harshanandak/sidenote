@@ -1104,6 +1104,7 @@ fn only_the_state_root_log_is_ignored() {
     std::fs::create_dir(&nested).unwrap();
     let stamp = || roots.stamp_with_offset("UTC").unwrap();
     let before = stamp();
+    std::fs::write(roots.state.join("sidenote.log.old"), "archive").unwrap();
     let log = roots.state.join("sidenote.log");
     std::fs::write(&log, "one").unwrap();
     std::fs::OpenOptions::new()

@@ -760,6 +760,7 @@ mod tests {
         let r = roots();
         let ignored = [
             "/state/sidenote.log",
+            "/state/sidenote.log.old",
             "/state/local/recorder-heartbeat.json",
             "/state/local/recorder-heartbeat.json.123.tmp",
             "/state/local/status.ndjson",

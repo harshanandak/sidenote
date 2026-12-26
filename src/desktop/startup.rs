@@ -53,7 +53,7 @@ pub fn start(started: Instant) {
     let mut log = LOG.lock().unwrap();
     log.get_or_insert_with(|| {
         let (log, lines) = Log::new(started);
-        let _ = spawn_writer(lines, crate::listener::log_process);
+        let _ = spawn_writer(lines, crate::listener::app_log::startup);
         log
     })
     .submit(PROCESS_START, started);
