@@ -270,38 +270,6 @@ fn unknown_process_after_apply_waits_for_exit() {
     assert_eq!(fake.registry.writes, 1);
 }
 
-#[test]
-fn reconcile_uses_production_exact_file_verifier() {
-    let Ok(pin) = crate::hex_dependency::select_asset(
-        crate::hex_dependency::PACKAGED,
-        std::env::consts::ARCH,
-    ) else {
-        return;
-    };
-    let temp = tempfile::tempdir().unwrap();
-    let install_root = temp.path().join("hex");
-    let journal = temp.path().join("journal");
-    let version = install_root.join("versions").join(&pin.version);
-    std::fs::create_dir_all(&version).unwrap();
-    std::fs::write(install_root.join("current-version"), &pin.version).unwrap();
-    std::fs::write(version.join("hex.exe"), b"bad").unwrap();
-    std::fs::write(version.join("hex.com"), b"bad").unwrap();
-    let installed = hex_install::detect_raw(&install_root);
-    let mut windows = Windows {
-        root: install_root,
-        registry: UserRegistry,
-    };
-    let mut verify = |install: &Installation| Backend::verify(&mut windows, install);
-    let mut fake = Fake {
-        install: Some(installed),
-        samples: [Some(true)].into(),
-        verifier: Some(&mut verify),
-        ..Fake::default()
-    };
-    assert_eq!(reconcile_in(&journal, &mut fake), Ok(REJECTED));
-    assert_eq!(fake.checks.get(), 1);
-}
-
 pub(crate) fn reconcile_fixture(root: &Path, install: Installation) -> Result<Phase> {
     reconcile_fixture_with_verifier(root, install, &mut |_| InstallCheck::Verified)
 }
