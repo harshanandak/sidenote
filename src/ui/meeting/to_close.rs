@@ -391,7 +391,6 @@ fn section_for(s: &State, target: &Target, panel: bool, p: Palette) -> Option<El
             .key("meeting-to-close-heading")
             .h(Space::X26)
             .gap(Space::X7)
-            .child(icons::draw(&icons::CHEVRON_DOWN, Space::X11, p.soft).a11y_hidden())
             .child(roles::NAV.bold().line("To close", p.ink))
             .child(roles::META.line(format!("{total} from this meeting"), p.faint))
     };
@@ -1128,6 +1127,7 @@ mod tests {
     fn summary_card_and_panel_geometry() {
         let _scoped = crate::test_paths::scoped();
         let long = "Confirm the revised delivery window before Friday. ".repeat(12);
+        let long = long.trim_end().to_owned();
         for width in [360.0, 1320.0] {
             for dark in [false, true] {
                 let p = theme::palette(dark);
