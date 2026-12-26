@@ -185,15 +185,24 @@ impl ScanEdits {
         };
         let mut index = Self::default();
         for edit in records.edits.into_values() {
-            if edit.base != edit.text {
-                index.0.entry(edit.meeting.clone()).or_default().push(edit);
-            }
+            index.0.entry(edit.meeting.clone()).or_default().push(edit);
         }
         (index, None)
     }
 
+    pub(super) fn last_change(&self, id: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.0
+            .get(id)?
+            .iter()
+            .filter_map(|edit| edit.history.last().map(|entry| entry.at))
+            .max()
+    }
+
     pub(super) fn selected(&self, id: &str, raw: &str) -> Option<std::sync::Arc<str>> {
         let edits = self.0.get(id)?;
+        if edits.iter().all(|edit| edit.base == edit.text) {
+            return None;
+        }
         let mut value = serde_json::from_str(raw).ok()?;
         Store::overlay_edits(&mut value, edits)
             .0

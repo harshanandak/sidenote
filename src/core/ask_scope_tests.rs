@@ -399,7 +399,86 @@ fn canary_scoped_context_builder_bounds_prompts_and_materialized_views() {
     }
 }
 
+#[test]
+fn summary_versions_follow_the_selected_meeting_in_both_scopes() {
+    let mut meeting = mk_meeting("1700000000022-1", "Planning", "Northwind", "Transcript");
+    let contexts = |m: &Meeting| {
+        let meetings = std::slice::from_ref(m);
+        [
+            all_meetings_context(meetings).text,
+            context_for_scope(meetings, AskScope::Meeting(m.id.clone())).text,
+            crate::core::ask::prompt("", m, &[]),
+            crate::core::companies::CompanyData {
+                people: vec![],
+                meetings: vec![m],
+                open: vec![],
+                ours: vec![],
+                decisions: vec![],
+            }
+            .ask_context(&[], &Pipeline::default(), &Projects::default())
+            .text,
+        ]
+    };
+    let revision = |m: &Meeting| all_meetings_context(std::slice::from_ref(m)).context_revision;
+    let initial = revision(&meeting);
+    let original = contexts(&meeting);
+    let stale = crate::core::notes::freshness::Freshness::Stale {
+        made_from: "old".into(),
+    };
+    meeting.notes_freshness.summary = stale.clone();
+    let changed = revision(&meeting);
+    assert_ne!(changed, initial);
+    assert_eq!(revision(&meeting), changed);
+    let warning = "This summary was made from an earlier transcript.";
+    for (before, after) in original.iter().zip(contexts(&meeting)) {
+        assert!(!before.contains(warning));
+        assert_eq!(after.matches(warning).count(), 1);
+        assert_eq!(after.replace(meeting.freshness_prompt_label(), ""), *before);
+    }
+    meeting.notes_freshness.summary = Default::default();
+    assert_eq!(revision(&meeting), initial);
+    assert_eq!(contexts(&meeting), original);
+    for text in &original {
+        assert!(text.contains("Northwind"));
+        assert!(!text.contains("Summary version:"));
+    }
+    meeting.summary.edited_raw = Some("Contoso".into());
+    meeting.summary.context[0] = "Contoso".into();
+    for text in contexts(&meeting) {
+        assert!(text.contains("Contoso"));
+        assert!(!text.contains("Northwind"));
+        assert!(text.contains("Summary version: user_edited"));
+    }
+    meeting.notes_freshness.summary = stale.clone();
+    for text in contexts(&meeting) {
+        assert_eq!(text.matches(warning).count(), 1);
+        assert_eq!(text.matches("Summary version: user_edited").count(), 1);
+        assert!(text.contains("Contoso"));
+    }
+    meeting.notes_freshness = Default::default();
+    meeting.summary.edited_raw = None;
+    meeting.summary.context[0] = "Northwind".into();
+    assert_eq!(contexts(&meeting), original);
+    meeting.notes_freshness.english_transcript = stale;
+    let scoped = context_for_scope(
+        std::slice::from_ref(&meeting),
+        AskScope::Meeting(meeting.id.clone()),
+    );
+    assert!(scoped.text.contains("authorized-meetings/"));
+    assert!(
+        scoped
+            .text
+            .contains("The English transcript is out of date.")
+    );
+    assert!(matches!(scoped.access, RunnerAccess::Scoped(items) if items.len() == 1));
+    assert_ne!(revision(&meeting), initial);
+}
+
 fn all_meetings_context(meetings: &[Meeting]) -> ScopedContext {
+    context_for_scope(meetings, AskScope::AllMeetings)
+}
+
+fn context_for_scope(meetings: &[Meeting], scope: AskScope) -> ScopedContext {
     let suppressed = BTreeSet::new();
     let pipeline = Pipeline::default();
     let projects = Projects::default();
@@ -408,7 +487,7 @@ fn all_meetings_context(meetings: &[Meeting]) -> ScopedContext {
             &ScopeRequest {
                 workspace_id: PERSONAL_WORKSPACE_ID,
                 thread_id: "thread-endpoint-locality".into(),
-                scope: AskScope::AllMeetings,
+                scope,
             },
             &ScopeInputs {
                 active_workspace_id: PERSONAL_WORKSPACE_ID,
@@ -505,6 +584,37 @@ fn canary_context_revision_invalidates_sessions_and_local_threads_refuse_cloud()
             )
             .unwrap()
     };
+
+    let empty = build_for(std::slice::from_ref(&m1), &BTreeSet::new());
+    assert!(!empty.text.contains("Your notes"));
+    m1.notes = "Northwind blue proof".into();
+    let mut hidden = m2.clone();
+    hidden.notes = "Contoso private proof".into();
+    let saved = build_for(&[m1.clone(), hidden], &BTreeSet::from([m2.id.clone()]));
+    for rendered in [
+        prompt("RULES", &saved, &[]),
+        super::builder::provider_prompt("RULES", &saved, &[]),
+    ] {
+        assert!(rendered.contains("Your notes"));
+        assert!(rendered.contains("Northwind blue proof"));
+        assert!(!rendered.contains("Contoso private proof"));
+    }
+    m1.notes = "Northwind green proof".into();
+    let edited = build_for(std::slice::from_ref(&m1), &BTreeSet::new());
+    assert_ne!(saved.context_revision, edited.context_revision);
+    assert!(!edited.text.contains("blue proof"));
+    assert!(edited.text.contains("green proof"));
+    m1.notes = "界".repeat(20_000);
+    let clipped = all_meetings_context(std::slice::from_ref(&m1));
+    m1.notes.push_str("changed beyond the cut");
+    let changed = all_meetings_context(std::slice::from_ref(&m1));
+    assert_eq!(clipped.text, changed.text);
+    assert_ne!(clipped.context_revision, changed.context_revision);
+    assert!(super::builder::provider_prompt("RULES", &changed, &[]).contains("Your notes"));
+    m1.notes.clear();
+    let cleared = build_for(std::slice::from_ref(&m1), &BTreeSet::new());
+    assert_eq!(empty.context_revision, cleared.context_revision);
+    assert!(!cleared.text.contains("green proof"));
 
     let ctx_both = build_for(&[m1.clone(), m2.clone()], &BTreeSet::new());
     let ctx_one = build_for(&[m1.clone(), m2.clone()], &BTreeSet::from([m2.id.clone()]));
