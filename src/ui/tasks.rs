@@ -1776,8 +1776,10 @@ impl State {
                     .any(|input| !input.text.trim().is_empty()))
     }
 
-    fn keep_new_task(&mut self) {
+    /// Drops the question about a new task or a company, and the close or install behind it.
+    fn keep_editing(&mut self) {
         self.tasks.add_asking = false;
+        self.companies.asking = None;
         self.tasks.closing = None;
     }
 
@@ -1791,14 +1793,21 @@ impl State {
     }
 
     fn asking_about_draft(&self) -> bool {
-        self.personal.asking_to_quit() || self.memory.close_guard.open || self.tasks.add_asking
+        self.personal.asking_to_quit()
+            || self.memory.close_guard.open
+            || self.companies.asking.is_some()
+            || self.tasks.add_asking
     }
 
     /// Gives `next` back once no draft is unsaved. Otherwise keeps it for the answer or the
     /// save it now waits for, in place of anything kept earlier.
     pub(super) fn drafts_settled(&mut self, next: AfterSave) -> Option<AfterSave> {
-        self.keep_new_task();
-        if self.personal.allow_quit() && self.memory_close() && self.task_close() {
+        self.keep_editing();
+        if self.personal.allow_quit()
+            && self.memory_close()
+            && self.company_close()
+            && self.task_close()
+        {
             return Some(next);
         }
         if self.asking_about_draft() || (self.edit_busy && !self.personal.dirty()) {
@@ -1850,6 +1859,7 @@ impl State {
             || self.personal.busy
             || self.memory.has_unsaved_draft()
             || self.memory.close_guard.saving
+            || self.unsaved_company_form().is_some()
             || self.new_task_typed()
         {
             let _ = answer.send(false);
@@ -1867,8 +1877,10 @@ impl State {
     }
 
     pub(super) fn task_close_tick(&mut self, tx: &mut Tx) -> bool {
-        if self.tasks.add_asking && !self.new_task_typed() {
-            self.keep_new_task();
+        if (self.tasks.add_asking && !self.new_task_typed())
+            || (self.companies.asking.is_some() && !self.asking_about_company())
+        {
+            self.keep_editing();
             return true;
         }
         if self.edit_busy || self.asking_about_draft() || self.tasks.closing.is_none() {
@@ -4626,33 +4638,48 @@ fn add_panel(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> (El, El) {
 
 /// Asks about a half-typed new task before the app closes or installs an update.
 pub(super) fn new_task_prompt(s: &State, p: Palette, layer: &mut Vec<El>) {
+    if s.tasks.add_asking && s.new_task_typed() {
+        discard_prompt(
+            ("add-close", "add-title"),
+            State::discard_new_task,
+            p,
+            layer,
+        );
+    }
+}
+
+/// The question over a form whose text would be lost. Its keys start with `key`, and closing
+/// it gives focus back to `trigger`.
+pub(super) fn discard_prompt(
+    (key, trigger): (&str, &str),
+    discard: fn(&mut State, &mut Tx),
+    p: Palette,
+    layer: &mut Vec<El>,
+) {
     use super::kit::{
         button::{ButtonVariant, button},
         dialog::dialog,
         tokens::Space,
     };
-    if !s.tasks.add_asking || !s.new_task_typed() {
-        return;
-    }
     let question = "Discard unsaved changes?";
     dialog(
-        ("add-close-dialog", question, "add-title"),
+        (&format!("{key}-dialog"), question, trigger),
         [
             roles::READ.wrap(question, p.ink),
             row()
                 .gap(Space::X8)
                 .child(
                     button("Keep editing", ButtonVariant::Ghost, p)
-                        .key("add-close-keep")
-                        .on_press(State::keep_new_task),
+                        .key(format!("{key}-keep"))
+                        .on_press(State::keep_editing),
                 )
                 .child(
                     button("Discard", ButtonVariant::Primary, p)
-                        .key("add-close-discard")
-                        .on_press(State::discard_new_task),
+                        .key(format!("{key}-discard"))
+                        .on_press(discard),
                 ),
         ],
-        State::keep_new_task,
+        State::keep_editing,
         p,
         layer,
     );
