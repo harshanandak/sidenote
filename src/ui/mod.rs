@@ -1029,6 +1029,7 @@ impl State {
         };
         let mut prefs = core::UiPrefs::load(&store.root);
         let people = people::PeopleUi::load(&store.root, known, &mut prefs, &config);
+        startup::observe(startup::STORES_READY, Instant::now());
         let recent = if previewing {
             None
         } else {
@@ -1073,7 +1074,11 @@ impl State {
             movement_mode: prefs.movement_mode,
             theme_choice_save_failed: false,
             annotations: annotations::Annotations::default().with_view(prefs.annotations_view),
-            meeting_ui: meeting::ReadingUi::new(&store.root),
+            meeting_ui: if previewing {
+                meeting::ReadingUi::preview(prefs.meeting_side_panel_open)
+            } else {
+                meeting::ReadingUi::new(&store.root)
+            },
             transcribe: Default::default(),
             people,
             companies,
@@ -1265,6 +1270,7 @@ impl State {
         if !previewing && s.config.features.memory {
             s.refresh_memory(true);
         }
+        startup::observe(startup::STATE_READY, Instant::now());
         response_time::startup_ready();
         startup::probe::mark(startup::probe::Stage::ConstructorComplete, Instant::now);
         s
@@ -3730,7 +3736,19 @@ fn setup(s: &mut State, waker: Waker) {
     if previewing {
         s.launch_deferred_init();
     }
+    startup::observe(startup::SETUP_READY, Instant::now());
     startup::probe::mark(startup::probe::Stage::SetupComplete, Instant::now);
+}
+
+fn first_drawn_frame(first_frame: &mut bool, outcome: rune::FrameOutcome, at: Instant) -> bool {
+    if *first_frame || outcome != rune::FrameOutcome::Drawn {
+        return false;
+    }
+    *first_frame = true;
+    startup::probe::mark(startup::probe::Stage::Encoded, || at);
+    startup::observe(startup::FIRST_PAINT, at);
+    refresh::first_frame();
+    true
 }
 
 /// A launch preview already started its refresh in `setup`, so only a window that opened on
@@ -4846,6 +4864,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         root
     };
+    static FIRST_VIEW: std::sync::Once = std::sync::Once::new();
+    FIRST_VIEW.call_once(|| startup::observe(startup::VIEW_READY, Instant::now()));
     startup::probe::mark(startup::probe::Stage::ViewBuilt, Instant::now);
     root
 }
@@ -5634,7 +5654,7 @@ pub fn spec() -> AppSpec<State> {
 
 /// The saved first screen, or an empty one when none can be read, so a real window never waits
 /// for the meeting scan. `None` means the caller needs real data in its first frame.
-fn launch_snapshot_cached() -> Option<core::launch_snapshot::Snapshot> {
+fn launch_snapshot_cached() -> Option<&'static core::launch_snapshot::Snapshot> {
     static SNAPSHOT: std::sync::OnceLock<Option<core::launch_snapshot::Snapshot>> =
         std::sync::OnceLock::new();
     SNAPSHOT
@@ -5652,17 +5672,34 @@ fn launch_snapshot_cached() -> Option<core::launch_snapshot::Snapshot> {
                 )
             }
         })
-        .clone()
+        .as_ref()
 }
 
-fn launch_window_size() -> (f32, f32) {
-    launch_snapshot_cached()
+fn snapshot_size(snapshot: Option<&core::launch_snapshot::Snapshot>) -> (f32, f32) {
+    snapshot
         .and_then(|s| s.window_size())
         .unwrap_or(DEFAULT_SIZE)
 }
 
+#[test]
+fn window_size_borrows_the_cached_preview() {
+    let mut snapshot = core::launch_snapshot::Snapshot::empty();
+    assert_eq!(snapshot_size(Some(&snapshot)), DEFAULT_SIZE);
+    snapshot.window_width = 900.0;
+    snapshot.window_height = 720.0;
+    assert_eq!(snapshot_size(Some(&snapshot)), (900.0, 720.0));
+    assert_eq!(snapshot_size(None), DEFAULT_SIZE);
+}
+
+fn launch_window_size() -> (f32, f32) {
+    let size = snapshot_size(launch_snapshot_cached());
+    startup::observe(startup::SNAPSHOT_READY, Instant::now());
+    size
+}
+
 fn launch_init() -> State {
-    if let Some(snapshot) = launch_snapshot_cached() {
+    startup::observe(startup::STATE_BEGIN, Instant::now());
+    if let Some(snapshot) = launch_snapshot_cached().cloned() {
         return State::new_in_preview(
             None,
             core::Config::default()
@@ -7609,11 +7646,7 @@ pub fn run() {
         if f.outcome() == rune::FrameOutcome::Drawn {
             sidenote::response_time::frame(f.at());
         }
-        if !first_frame && f.outcome() == rune::FrameOutcome::Drawn {
-            first_frame = true;
-            startup::probe::mark(startup::probe::Stage::Encoded, || f.at());
-            startup::observe(startup::FIRST_PAINT, f.at());
-            refresh::first_frame();
+        if first_drawn_frame(&mut first_frame, f.outcome(), f.at()) {
             refresh_handle.update(|s, _| first_frame_launch(s));
             if let Some(path) = &trace {
                 let micros = std::time::SystemTime::now()
@@ -7725,6 +7758,7 @@ mod launch_snapshot_tests {
             return;
         }
         crate::test_paths::isolate();
+        assert!(sidenote::desktop::start_interactive(Instant::now(), false));
         let root = core::state_dir();
         let mut config = core::Config::load_in(&root).unwrap();
         config.features.people = true;
@@ -7842,6 +7876,31 @@ mod launch_snapshot_tests {
             Some(1),
             "the real catalog was not recorded for People"
         );
+        hex::TEST_WINDOW_SHOWN.set(Some(true));
+        window::note_shown();
+        let mut drawn = false;
+        assert!(first_drawn_frame(
+            &mut drawn,
+            rune::FrameOutcome::Drawn,
+            Instant::now()
+        ));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let log = std::fs::read_to_string(core::log_path()).unwrap_or_default();
+            if [
+                "process_start",
+                "window_shown",
+                "first_paint",
+                "data_loaded",
+            ]
+            .iter()
+            .all(|stage| log.contains(&format!("startup stage={stage} ")))
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "missing launch stage: {log}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         super::isolated_process::acknowledge_pass();
     }
 

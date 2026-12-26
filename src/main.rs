@@ -184,6 +184,8 @@ fn main() {
     }
     #[cfg(windows)]
     {
+        #[cfg(feature = "desktop")]
+        let update_begin = std::time::Instant::now();
         sidenote::updates::init_logging();
         velopack::VelopackApp::build()
             .set_auto_apply_on_startup(false)
@@ -210,6 +212,9 @@ fn main() {
             })
             .on_restarted(|_| sidenote::updates::restarted())
             .run();
+        #[cfg(feature = "desktop")]
+        let _ =
+            sidenote::desktop::startup::UPDATE_TIMES.set((update_begin, std::time::Instant::now()));
     }
     #[cfg(feature = "desktop")]
     if args.iter().any(|arg| arg == "--response-times") {

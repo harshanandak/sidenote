@@ -38,6 +38,7 @@ struct CachedSavedParts {
 
 pub struct ReadingUi {
     pub custom: bool,
+    pub instructions_pending: bool,
     summary_template_standard: Option<(String, bool)>,
     pub tabs: bool,
     pub(super) side_panel_open: bool,
@@ -66,6 +67,15 @@ impl ReadingUi {
         let side_panel_open = core::UiPrefs::load(root).meeting_side_panel_open;
         Self {
             custom,
+            instructions_pending: false,
+            ..Self::preview(side_panel_open)
+        }
+    }
+
+    pub(super) fn preview(side_panel_open: bool) -> Self {
+        Self {
+            custom: false,
+            instructions_pending: true,
             summary_template_standard: None,
             tabs: false,
             side_panel_open,

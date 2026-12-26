@@ -5,6 +5,14 @@ use std::io;
 pub mod startup;
 use startup::probe;
 
+pub fn start_interactive(process_started: std::time::Instant, headless: bool) -> bool {
+    if headless || probe::active() {
+        return false;
+    }
+    startup::start(process_started);
+    true
+}
+
 pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     if crate::service::role() != crate::service::DeviceRole::Full {
         eprintln!("UNAVAILABLE_ON_PLATFORM");
@@ -27,6 +35,7 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     let reconcile = crate::hex_reconcile::enable_startup;
     #[cfg(not(windows))]
     let reconcile = || {};
+    let desktop_begin = std::time::Instant::now();
     let _instance = match launch_instance(
         headless || probe::active(),
         false,
@@ -46,6 +55,7 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
             return;
         }
     };
+    let instance_ready = std::time::Instant::now();
     #[cfg(windows)]
     let _update_window = if probe::active() {
         let guard =
@@ -73,8 +83,16 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
         }
     };
     probe::mark(probe::Stage::LocksAcquired, std::time::Instant::now);
-    if !headless && !probe::active() {
-        startup::start(process_started);
+    let locks_ready = std::time::Instant::now();
+    if start_interactive(process_started, headless) {
+        #[cfg(windows)]
+        if let Some(&(begin, end)) = startup::UPDATE_TIMES.get() {
+            startup::observe(startup::UPDATE_BEGIN, begin);
+            startup::observe(startup::UPDATE_END, end);
+        }
+        startup::observe(startup::DESKTOP_BEGIN, desktop_begin);
+        startup::observe(startup::INSTANCE_READY, instance_ready);
+        startup::observe(startup::WINDOW_LOCK_READY, locks_ready);
         let pass = crate::recorder::RecoveryPass::begin();
         let _ = std::thread::Builder::new()
             .name("meeting-recovery".into())
@@ -98,6 +116,7 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     }
     #[cfg(windows)]
     let _shortcut = (!headless && !probe::active()).then(platform::meeting_shortcut::desktop);
+    startup::observe(startup::SCREENS_BEGIN, std::time::Instant::now());
     open_screens();
     if probe::active() {
         probe::fail("STARTUP_PROBE_NATIVE_FRAME_UNAVAILABLE");
@@ -105,6 +124,7 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     crate::recorder::cancel_speaker_passes(std::time::Duration::from_secs(3));
     // Stop Ask and Memory helpers before exiting so their processes and scratch folders go with them.
     crate::core::ask::cancel_all(std::time::Duration::from_secs(3));
+    startup::flush();
     std::process::exit(0);
 }
 
