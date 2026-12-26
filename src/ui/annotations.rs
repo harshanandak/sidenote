@@ -1019,7 +1019,7 @@ impl State {
                 super::ask_settings::QuestionOwner::Shared,
                 self.question_owner(),
             );
-            self.load_saved();
+            self.reload_saved();
             self.meeting_tab = super::meeting::Tab::Steps;
             self.annotations.leave_page();
             self.nav_done();

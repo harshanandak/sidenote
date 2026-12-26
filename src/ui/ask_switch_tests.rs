@@ -10043,3 +10043,79 @@ fn meeting_switch_drops_late_answer_for_closed_meeting() {
     assert!(rt.state.saved.checked.is_empty());
     assert_eq!(rt.state.question.text, "Home draft");
 }
+
+#[test]
+fn home_and_scope_reads_keep_drafts_and_new_saves() {
+    if in_parent("home_and_scope_reads_keep_drafts_and_new_saves") {
+        return;
+    }
+    for home in [true, false] {
+        let mut rt = page();
+        let s = &mut rt.state;
+        s.store
+            .save(
+                core::ALL_KEY,
+                &Saved {
+                    messages: vec![Message {
+                        role: "assistant".into(),
+                        text: "Earlier answer".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        {
+            let reads = core::file_reads::Scope::begin();
+            if home {
+                s.go_home();
+            } else {
+                s.set_ask_scope(true);
+            }
+            assert_eq!(reads.stats().reads, 0);
+        }
+        s.question = TextEdit::new("Keep this draft");
+        s.store
+            .append_message(
+                core::ALL_KEY,
+                Message {
+                    role: "assistant".into(),
+                    text: "Later answer".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        s.finish_meeting_switch();
+        assert_eq!(s.saved.messages.last().unwrap().text, "Later answer");
+        assert_eq!(s.question.text, "Keep this draft");
+    }
+}
+
+#[test]
+fn switching_back_discards_the_all_meetings_reply() {
+    if in_parent("switching_back_discards_the_all_meetings_reply") {
+        return;
+    }
+    let mut rt = page();
+    let s = &mut rt.state;
+    s.store
+        .save(
+            core::ALL_KEY,
+            &Saved {
+                messages: vec![Message {
+                    role: "assistant".into(),
+                    text: "Only on Home".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    s.set_ask_scope(true);
+    s.set_ask_scope(false);
+    s.question = TextEdit::new("Meeting draft");
+    s.finish_meeting_switch();
+    assert_eq!(s.ask_key(), MEETING);
+    assert!(s.saved.messages.is_empty());
+    assert_eq!(s.question.text, "Meeting draft");
+}

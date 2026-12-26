@@ -245,7 +245,7 @@ impl State {
         }
         self.ask_settings.scope_open = false;
         self.ask_settings.warm_signature.clear();
-        self.load_saved();
+        self.reload_saved();
     }
     pub fn set_ask_target(&mut self, scope: core::ask_scope::AskScope) {
         match scope {
@@ -258,7 +258,7 @@ impl State {
                 self.ask_settings.before_project = None;
                 self.ask_settings.scope_open = false;
                 self.ask_settings.warm_signature.clear();
-                self.load_saved();
+                self.reload_saved();
             }
             core::ask_scope::AskScope::Organization(_) | core::ask_scope::AskScope::None => {}
         }
@@ -272,7 +272,7 @@ impl State {
     /// Puts back the scope from before the project page, unless another was chosen there.
     pub(super) fn leave_project_ask(&mut self) {
         if self.restore_project_scope() {
-            self.load_saved();
+            self.reload_saved();
         }
     }
     pub(super) fn restore_project_scope(&mut self) -> bool {
@@ -1255,6 +1255,7 @@ mod tests {
         assert_eq!(state.ask_key(), core::ALL_KEY);
         assert!(!state.ask_current_live());
         state.set_ask_scope(false);
+        state.finish_meeting_switch();
         assert_eq!(state.ask_key(), live_key);
         assert_eq!(
             state.saved.messages.last().unwrap().text,

@@ -877,7 +877,7 @@ impl State {
             self.companies.restore_form();
         }
         self.switch_question_draft(from, self.question_owner());
-        self.load_saved();
+        self.reload_saved();
         self.nav_done();
     }
     pub(super) fn resolve_selected_org(&mut self) {
