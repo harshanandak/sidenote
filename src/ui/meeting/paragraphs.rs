@@ -160,6 +160,10 @@ pub(super) struct PreparedTranscript {
 pub(super) struct ParagraphCache {
     structural: Option<Box<(TranscriptInput<'static>, StructuralTranscript)>>,
     entry: Option<Box<(TranscriptInput<'static>, Arc<PreparedTranscript>)>>,
+    #[cfg(test)]
+    pub(super) structural_builds: usize,
+    #[cfg(test)]
+    pub(super) haystack_builds: usize,
 }
 
 impl ParagraphCache {
@@ -178,6 +182,10 @@ impl ParagraphCache {
             .as_ref()
             .is_some_and(|cached| cached.0.same_structure(&input));
         if !reuse {
+            #[cfg(test)]
+            {
+                self.structural_builds += 1;
+            }
             let structural = StructuralTranscript::new(&input, routed);
             let owned = TranscriptInput {
                 filter: Cow::Borrowed(""),
@@ -185,13 +193,14 @@ impl ParagraphCache {
             };
             self.structural = Some(Box::new((owned, structural)));
         }
-        let prepared = Arc::new(
-            self.structural
-                .as_mut()
-                .unwrap()
-                .1
-                .apply_filter(input.filter.as_ref()),
-        );
+        let structural = &mut self.structural.as_mut().unwrap().1;
+        #[cfg(test)]
+        let had_haystacks = structural.haystacks.is_some();
+        let prepared = Arc::new(structural.apply_filter(input.filter.as_ref()));
+        #[cfg(test)]
+        if !had_haystacks && structural.haystacks.is_some() {
+            self.haystack_builds += 1;
+        }
         self.entry = Some(Box::new((input.into_owned(), Arc::clone(&prepared))));
         prepared
     }

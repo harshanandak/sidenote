@@ -195,6 +195,8 @@ fn filter_keystrokes_reuse_structural_grouping_and_haystacks_on_long_transcript(
 
     let mut cache = ParagraphCache::default();
     let seed = cache.prepare(None, input(&lines, &[]));
+    assert_eq!(cache.structural_builds, 1);
+    assert_eq!(cache.haystack_builds, 0);
     for &q in &queries {
         let expected_mask = reference_filter_mask(&seed, q);
         let mut req_actual = input(&lines, &[]);
@@ -211,6 +213,8 @@ fn filter_keystrokes_reuse_structural_grouping_and_haystacks_on_long_transcript(
             );
         }
     }
+    assert_eq!(cache.structural_builds, 1);
+    assert_eq!(cache.haystack_builds, 1);
 }
 
 #[test]
