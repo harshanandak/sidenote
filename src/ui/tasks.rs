@@ -4750,7 +4750,7 @@ fn panel(s: &State, k: &Kit, p: Palette, overlay: bool, layer: &mut Vec<El>) -> 
                 },
                 p,
             ),
-            super::ask::detail_scroll(s, body, "tasks-panel-scroll", overlay),
+            super::widgets::scroll(body, "tasks-panel-scroll"),
             foot,
             p,
         )
@@ -4826,18 +4826,13 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     } else {
         list
     };
-    let scroll = if covering {
-        "tasks-panel-scroll"
-    } else {
-        "tasks-scroll"
-    };
     let primary = col()
         .key("tasks-primary")
         .grow(1.0)
         .min_h(0.0)
         .min_w(0.0)
         .child(list.key("tasks-content"))
-        .child(super::ask::overlay(s, k, p, scroll, layer));
+        .child(super::ask::overlay(s, k, p, layer));
     let body = row()
         .key("tasks-body")
         .w_full()
@@ -4987,7 +4982,7 @@ fn list_column(
             .px(SIDE_GUTTER)
             .child(doc.max_w(900.0).w_full())
     };
-    let viewport = super::ask::page_scroll(s, content, "tasks-scroll");
+    let viewport = super::widgets::scroll(content, "tasks-scroll");
     let viewport = if wide { viewport.scroll_xy() } else { viewport };
     col().grow(1.0).min_w(0.0).min_h(0.0).child(viewport)
 }

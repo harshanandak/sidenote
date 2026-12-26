@@ -98,7 +98,8 @@ fn element(rt: &Runtime<State>, key: &str) -> ElementInfo {
     rt.elements()
         .into_iter()
         .find(|e| {
-            e.key.as_deref() == Some(key)
+            !e.exiting
+                && e.key.as_deref() == Some(key)
                 && (ancestor.is_empty() || e.path.split('/').any(|part| part == ancestor))
         })
         .unwrap_or_else(|| panic!("missing {key} under {ancestor:?}"))
@@ -454,9 +455,50 @@ fn phone_transcript_stacks_speaker_and_time_above_text() {
         );
         assert!(body_y >= speaker.rect[1] + speaker.rect[3] - 0.5);
         assert_eq!(body_y + body_h + Space::X7, y + h);
-        assert!(body_h >= 40.0 && body_h % 20.0 == 0.0);
+        assert!(body_h >= 42.0 && body_h % 21.0 == 0.0);
         assert_eq!(words.visible, words.rect);
         assert_eq!(words.text.as_deref(), Some(lines[0].text.as_str()));
+    }
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn wrapped_turns_align_timestamps_and_scroll_to_the_last_line() {
+    if isolated() {
+        return;
+    }
+    let words = "Trace the blue route around the northern harbor. ".repeat(4);
+    for width in [1320.0, 360.0] {
+        let lines = (0..80)
+            .map(|i| {
+                let who = if i % 2 == 0 { "Guide" } else { "Mapper" };
+                line(Some(i), who, &words)
+            })
+            .collect();
+        let mut rt = page(lines, (width, 900.0), false);
+        let speaker = element(&rt, "line-0/transcript-speaker");
+        let time = element(&rt, "line-0/transcript-time");
+        let baseline = |e: &ElementInfo, style| {
+            e.rect[1]
+                + rune::text::measure_line_metrics(e.text.as_deref().unwrap(), style, None)[0]
+                    .baseline
+        };
+        let name_y = baseline(&speaker, roles::COMPACT_SECTION.style());
+        let time_y = baseline(&time, reading_time_style());
+        assert!(
+            (name_y - time_y).abs() <= 1.0,
+            "{width}: {name_y} vs {time_y}"
+        );
+        assert!((time.rect[0] - speaker.rect[0] - speaker.rect[2] - Space::X8).abs() <= 0.5);
+        let body = element(&rt, "line-0/transcript-words");
+        assert_eq!(body.text_style.as_ref().unwrap().size, 13.5);
+        assert!(body.rect[3] >= 42.0);
+        assert!(body.rect[1] + body.rect[3] <= element(&rt, "line-1").rect[1]);
+        rt.update(|_, tx| {
+            tx.scroll_center_in_instant("transcript-scroll", "line-79/transcript-words");
+        });
+        settle(&mut rt);
+        assert_fully_visible(&element(&rt, "line-79/transcript-words"), "last turn");
     }
     isolated_process::acknowledge_pass();
 }
@@ -466,7 +508,7 @@ fn saved_transcript_words_follow_the_line_height_setting() {
     if isolated() {
         return;
     }
-    for (size, usual, tallest) in [((1320.0, 820.0), 21.0, 26.0), ((390.0, 780.0), 20.0, 25.0)] {
+    for (size, usual, tallest) in [((1320.0, 820.0), 21.0, 26.0), ((390.0, 780.0), 21.0, 26.0)] {
         let mut rt = page(vec![line(Some(12), "Guide", "Print the map.")], size, false);
         assert_eq!(element(&rt, "transcript-words").rect[3], usual, "{size:?}");
         rt.update(|s, _| s.line_height_tenths = core::MAX_LINE_HEIGHT_TENTHS);

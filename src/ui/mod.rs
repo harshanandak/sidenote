@@ -3882,7 +3882,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             s.ask_open_pending = None;
             ask_open
         };
-    changed |= ask::poll_scroll(s, tx);
+    changed |= ask_settings::local_picker::poll(s, tx);
     if s.ask_open != ask_open {
         if s.question.focused {
             s.ask_settings.warm_signature.clear();

@@ -1986,8 +1986,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             .w_full()
             .grow(1.0)
             .min_h(crate::ui::kit::tokens::Space::X0)
-            .child(ask::page_scroll(
-                s,
+            .child(super::widgets::scroll(
                 page_shell(doc, None, p),
                 "companies-scroll",
             ))
@@ -2038,7 +2037,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     if s.companies.merging {
         doc = doc.child(cards::panel(p).child(merge_dialog(s, p)));
     }
-    doc = doc.child(ask::overlay(s, k, p, "companies-scroll", layer));
+    doc = doc.child(ask::overlay(s, k, p, layer));
     let mut shortcuts = row().key("company-shortcuts").w_full().flex_wrap().gap(6.0);
     for (i, q) in [
         "Where do things stand?",
@@ -2218,8 +2217,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(ask::page_scroll(
-            s,
+        .child(super::widgets::scroll(
             page_shell(doc, None, p),
             "companies-scroll",
         ))
