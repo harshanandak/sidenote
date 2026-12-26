@@ -1017,8 +1017,7 @@ fn ask_menu_row(name: impl Into<String>, p: Palette, detail: Option<&str>) -> El
     ask_menu_focus(menu_row(name, p, detail, None, None), p)
 }
 
-/// Model row in Ask options: keeps the detail on one truncated line so long ids never
-/// wrap past the row's 42 px height, while exposing the full id to assistive tech and tooltips.
+/// Keep long model IDs on one line and expose the full ID to assistive tech and tooltips.
 fn ask_model_row(name: impl Into<String>, p: Palette, detail: &str) -> El {
     use crate::ui::kit::tokens::{Radius, Size, Space};
     let name = name.into();
@@ -1387,9 +1386,7 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
                 scope_choices(s, p, &mut menu);
                 menu.item(ask_menu_separator(p));
             }
-            let model = ask_model_row("More models", p, &picker_label(s))
-                .key("ask-options-model")
-                .h(DOCK_BUTTON);
+            let model = ask_model_row("More models", p, &picker_label(s)).key("ask-options-model");
             let connected = s.ask_settings.connection.settings.enabled;
             menu.item(if connected && s.asks.contains_key(&s.ask_key()) {
                 ask_menu_disabled(model)
@@ -1409,7 +1406,6 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
             menu.item(
                 ask_menu_row("Mode", p, Some("Read only"))
                     .key("ask-options-mode")
-                    .h(DOCK_BUTTON)
                     .on_press(open(Mode, "ask-options-read-only")),
             );
             let first_prompt = prompt_list(s)
@@ -1419,15 +1415,12 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
             menu.item(
                 ask_menu_row("Prompts", p, Some("Saved prompts"))
                     .key("ask-options-prompts")
-                    .h(DOCK_BUTTON)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
                         s.ask_settings.options_section = Some(Prompts);
                         tx.focus_when_shown(first_prompt.clone(), tx.by_keys());
                     }),
             );
-            let history = ask_menu_row("History", p, Some("Past chats"))
-                .key("ask-options-history")
-                .h(DOCK_BUTTON);
+            let history = ask_menu_row("History", p, Some("Past chats")).key("ask-options-history");
             menu.item(if s.saved.messages.is_empty() {
                 ask_menu_disabled(history)
             } else {
@@ -3430,12 +3423,12 @@ fn overlay_at(
     let token_width = (input_room.max(0.0) / 3.0).min(ORDINARY_ASK_WIDTH / 4.0);
     let project = matches!(s.hub.open, Some(super::nav::HubPage::ProjectDetail))
         && matches!(s.active_scoped_ask(), Some(AskScope::Project(_)));
-    let fits = |room: f32| {
-        rune::text::measure_line_metrics(&ask_label, input_style(), Some(room.max(1.0))).len() == 1
+    let fits = |label: &str, room: f32| {
+        rune::text::measure_line_metrics(label, input_style(), Some(room.max(1.0))).len() == 1
     };
     let room = input_room - Space::X12;
-    let (pill, input_token) = if project && (compact || !fits(room - token_width)) {
-        if !fits(room) {
+    let (pill, input_token) = if project && (compact || !fits(&ask_label, room - token_width)) {
+        if !fits(&ask_label, room) {
             ask_label = "Ask about this project".into();
         }
         let token_row = row()
@@ -3448,9 +3441,14 @@ fn overlay_at(
     } else {
         (pill, scope_token(s, p, token_width))
     };
+    let placeholder = if lead.is_some() && s.ask_current_live() && !fits(&ask_label, room) {
+        "Ask here"
+    } else {
+        ask_label.as_str()
+    };
     let input = TextInput::new(&s.question)
         .plain()
-        .placeholder(format!("\u{2009}{ask_label}"))
+        .placeholder(format!("\u{2009}{placeholder}"))
         .label(ask_label)
         .height(DOCK_BUTTON)
         .animate_edit_layout()
