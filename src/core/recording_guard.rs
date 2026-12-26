@@ -519,7 +519,7 @@ pub fn hidden(root: &Path, folder: &Path, id: &str) -> bool {
     }
     let rev = revision::input(folder).ok();
     if rev.is_some() && state.input_revision == rev {
-        super::file_reads::cache_receipt_eligible(folder);
+        super::file_reads::cache_eligibility(folder, Eligibility::Eligible);
         return false;
     }
     let unknown_key = rev.zip(revision::file(&path).ok());
@@ -648,7 +648,7 @@ pub fn short_recordings(root: &Path, meetings: &Path) -> io::Result<Vec<ShortRec
             Err(_) if receipt_damaged(root, &id) => continue,
             state => state?,
         };
-        if state.kept || super::file_reads::cached_receipt_eligible(&folder) {
+        if state.kept {
             continue;
         }
         if read_only && let Some(cached) = super::file_reads::cached_eligibility(&folder) {

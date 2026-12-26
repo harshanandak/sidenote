@@ -1881,6 +1881,17 @@ impl Session {
         self.publish(changes, BTreeSet::new())
     }
 }
+fn store_index_key(name: &str) -> String {
+    #[cfg(windows)]
+    {
+        name.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        name.to_owned()
+    }
+}
+
 pub(super) struct StoreIndex {
     state_hashes: std::collections::HashSet<String>,
     legacy_files: std::collections::HashSet<String>,
@@ -1898,7 +1909,7 @@ impl StoreIndex {
                 continue;
             }
             for folder in entries(&owner.path())? {
-                state_hashes.insert(folder.file_name().to_string_lossy().into_owned());
+                state_hashes.insert(store_index_key(&folder.file_name().to_string_lossy()));
             }
         }
         if let Some(loaded) = trust {
@@ -1906,19 +1917,19 @@ impl StoreIndex {
                 let Some((_, folder_hash, _)) = split_pinned_rel_path(rel) else {
                     return Err(incomplete_history_error(rel, "unsupported pin path"));
                 };
-                state_hashes.insert(folder_hash.to_owned());
+                state_hashes.insert(store_index_key(folder_hash));
             }
         }
         let mut legacy_files = std::collections::HashSet::new();
         for entry in entries(root)? {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if let Some((stem, rest)) = name.split_once(".sync-conflict-")
+            let key = store_index_key(&entry.file_name().to_string_lossy());
+            if let Some((stem, rest)) = key.split_once(".sync-conflict-")
                 && rest.ends_with(".json")
             {
                 legacy_files.insert(format!("{stem}.json"));
             }
-            if name.ends_with(".json") {
-                legacy_files.insert(name);
+            if key.ends_with(".json") {
+                legacy_files.insert(key);
             }
         }
         let has_preview = super::relay_preview::get(root)?.is_some();
@@ -1931,8 +1942,10 @@ impl StoreIndex {
 
     pub(super) fn may_exist(&self, store: &str) -> bool {
         (self.has_preview && super::relay_preview::shared::domain(store).is_some())
-            || self.legacy_files.contains(store)
-            || self.state_hashes.contains(&hash(store.as_bytes()))
+            || self.legacy_files.contains(&store_index_key(store))
+            || self
+                .state_hashes
+                .contains(&store_index_key(&hash(store.as_bytes())))
     }
 }
 

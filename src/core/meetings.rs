@@ -617,14 +617,6 @@ impl Meeting {
             .ok_or("Missing meeting id")?
             .to_string_lossy()
             .into_owned();
-        let folder_entries = super::file_reads::refreshing()
-            .then(|| super::file_reads::entries(folder).ok())
-            .flatten();
-        let has_optional = |name: &str| {
-            folder_entries
-                .as_ref()
-                .is_none_or(|entries| entries.iter().any(|e| e.file_name() == name))
-        };
         let summary_bytes = match super::file_reads::read(
             &folder.join("english-summary.json"),
             super::file_reads::SUMMARY_MAX,
@@ -634,17 +626,13 @@ impl Meeting {
                 if e.kind() == io::ErrorKind::NotFound
                     && (pending || folder.join(super::live::NOTES_FILE).is_file()) =>
             {
-                if has_optional("previous-summary.json") {
-                    match super::file_reads::read(
-                        &folder.join("previous-summary.json"),
-                        super::file_reads::SUMMARY_MAX,
-                    ) {
-                        Ok(raw) => Some(raw),
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                        Err(e) => return Err(e.into()),
-                    }
-                } else {
-                    None
+                match super::file_reads::read(
+                    &folder.join("previous-summary.json"),
+                    super::file_reads::SUMMARY_MAX,
+                ) {
+                    Ok(raw) => Some(raw),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                    Err(e) => return Err(e.into()),
                 }
             }
             Err(e) => return Err(e.into()),
@@ -697,10 +685,7 @@ impl Meeting {
         } else {
             None
         };
-        let quick_title = if chosen.is_none()
-            && summary_title.trim().is_empty()
-            && has_optional("quick-title.json")
-        {
+        let quick_title = if chosen.is_none() && summary_title.trim().is_empty() {
             quick_title_in(folder)?
         } else {
             None
@@ -754,11 +739,7 @@ impl Meeting {
         } else {
             (names.render_saved(transcript_raw), None)
         };
-        let labels = if has_optional(super::speaker_labels::FILE) {
-            super::speaker_labels::Labels::load(folder)
-        } else {
-            super::speaker_labels::Labels::default()
-        };
+        let labels = super::speaker_labels::Labels::load(folder);
         let transcript_raw = if joined.is_some() && joined_rows.is_none() {
             transcript_raw
         } else {
@@ -768,10 +749,24 @@ impl Meeting {
         let routed: Option<super::meeting_router::Transcript> =
             if folder.parent().is_some_and(|p| p == meetings_dir()) {
                 let transcripts_root = state_dir().join("local/transcripts");
-                let maybe_present = !super::file_reads::refreshing()
-                    || super::file_reads::entries(&transcripts_root)
-                        .ok()
-                        .is_none_or(|entries| entries.iter().any(|e| e.file_name() == id.as_str()));
+                let maybe_present = if super::file_reads::refreshing() {
+                    match super::file_reads::entries(&transcripts_root) {
+                        Ok(entries) => entries.iter().any(|e| {
+                            #[cfg(windows)]
+                            {
+                                e.file_name().to_string_lossy().eq_ignore_ascii_case(&id)
+                            }
+                            #[cfg(not(windows))]
+                            {
+                                e.file_name() == id.as_str()
+                            }
+                        }),
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+                        Err(_) => true,
+                    }
+                } else {
+                    true
+                };
                 if maybe_present {
                     let path = transcripts_root
                         .join(&id)
@@ -810,11 +805,7 @@ impl Meeting {
             .filter(|n| *n != 0)
             .and_then(DateTime::from_timestamp_millis)
             .map(|t| t.with_timezone(&Local));
-        let notes = if has_optional(super::live::NOTES_FILE) {
-            super::live::read_notes(folder)
-        } else {
-            String::new()
-        };
+        let notes = super::live::read_notes(folder);
         let mut meeting = Self {
             folder: folder.to_owned(),
             device: None,
