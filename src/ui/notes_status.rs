@@ -27,6 +27,24 @@ pub fn read(root: &Path, meetings: &[Meeting]) -> BTreeMap<String, Job> {
             .map(|m| m.id.as_str()),
     )
 }
+/// A catalog scan can start before admission reads a newer receipt for the same meeting.
+pub(super) fn reconcile_progress(
+    root: &Path,
+    current: &BTreeMap<String, Job>,
+    scanned: &mut BTreeMap<String, Job>,
+) {
+    for (id, job) in scanned {
+        if job.state == JobState::Queued
+            && current
+                .get(id)
+                .is_some_and(|old| old.state == JobState::Running)
+            && let Some(latest) = core::notes::status_record(root, id)
+        {
+            *job = latest;
+        }
+    }
+}
+
 pub fn is_failure(state: &JobState) -> bool {
     matches!(
         state,
@@ -359,14 +377,6 @@ fn phase_banner(s: &State, id: &str, phase: Phase, p: Palette) -> Option<Meeting
             s,
             p,
         )),
-        _ if can_request => Some(request_button(
-            "Generate notes",
-            id,
-            Request::MakeNotes,
-            "notes-state-make",
-            s,
-            p,
-        )),
         _ => None,
     };
     Some(MeetingBanner {
@@ -383,7 +393,7 @@ fn phase_banner(s: &State, id: &str, phase: Phase, p: Palette) -> Option<Meeting
                     .filter(|_| failed)
                     .map(|error| roles::SMALL.wrap(error, p.warn).role("alert")),
             ),
-        generates: override_short || (phase == Phase::Requested && can_request),
+        generates: override_short || failed,
         error: false,
         progress: false,
     })
@@ -395,6 +405,9 @@ pub(super) fn multipart_banner(
     p: Palette,
 ) -> Option<MeetingBanner> {
     let id = &session.id;
+    if s.notes_blocked_by_parts(id) {
+        return None;
+    }
     let meeting = s.meetings.iter().find(|m| m.id == *id);
     let phase = phase_for(s, id, Some(session), meeting);
     if phase == Phase::Job {
@@ -431,7 +444,7 @@ pub(in crate::ui) struct MeetingBanner {
 
 fn job_banner_generates(job: &Job) -> bool {
     match job.state {
-        JobState::NeedsClick | JobState::TooLong { .. } => true,
+        JobState::TooLong { .. } => true,
         JobState::HelperMissing
         | JobState::BackendError { .. }
         | JobState::HelperAuth { .. }
@@ -447,6 +460,9 @@ fn job_banner_generates(job: &Job) -> bool {
 
 pub(in crate::ui) fn meeting_banner(s: &State, m: &Meeting, p: Palette) -> Option<MeetingBanner> {
     let id = &m.id;
+    if s.notes_blocked_by_parts(id) {
+        return None;
+    }
     match meeting_phase(s, m) {
         Phase::Job | Phase::Idle => {
             let job = local_job(s, m)?;
@@ -597,17 +613,6 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
                 )
                 .on_press(State::open_ai_notes_from_page),
             )
-        }
-        JobState::NeedsClick => {
-            has_action = true;
-            buttons = buttons.child(request_button(
-                "Generate notes",
-                id,
-                Request::MakeNotes,
-                "notes-state-make",
-                s,
-                p,
-            ))
         }
         JobState::BackendError { .. } if job.transcript_unavailable() => {}
         JobState::HelperMissing
@@ -1350,6 +1355,33 @@ mod tests {
         }
     }
     #[test]
+    fn a_late_queued_scan_checks_the_current_receipt() {
+        let _scope = crate::test_paths::scoped();
+        let root = core::state_dir();
+        let jobs = root.join("local/notes-jobs");
+        std::fs::create_dir_all(&jobs).unwrap();
+        let id = "1800000000000-2";
+        let current = BTreeMap::from([(
+            id.to_owned(),
+            Job {
+                state: JobState::Running,
+                ..Job::queued()
+            },
+        )]);
+        let claim = std::fs::File::create(jobs.join(format!("{id}.lock"))).unwrap();
+        claim.lock().unwrap();
+        for (record, expected) in [
+            (r#"{"state":"running"}"#, JobState::Running),
+            (r#"{"state":"queued"}"#, JobState::Queued),
+        ] {
+            std::fs::write(jobs.join(format!("{id}.json")), record).unwrap();
+            let mut scanned = BTreeMap::from([(id.to_owned(), Job::queued())]);
+            reconcile_progress(&root, &current, &mut scanned);
+            assert_eq!(scanned[id].state, expected);
+        }
+    }
+
+    #[test]
     fn job_state_ignores_untrusted_message_text() {
         let raw = r#"{"state":"backend_error","next_try_ms":null,"exit":1,"helper":"codex","message":"PRIVATE MEETING TEXT","updated_at":2}"#;
         let job: Job = serde_json::from_str(raw).unwrap();
@@ -1359,6 +1391,7 @@ mod tests {
 
     #[test]
     fn idle_requested_and_needs_click_render_generate_notes_at_normal_width() {
+        let _scope = crate::test_paths::scoped();
         const ID: &str = "1800000000000-2";
         fn assert_generate(rt: &rune::Runtime<State>) {
             let texts: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
@@ -1368,7 +1401,7 @@ mod tests {
             let make = rt
                 .elements()
                 .into_iter()
-                .find(|e| e.key.as_deref() == Some("notes-state-make"))
+                .find(|e| !e.exiting && e.key.as_deref() == Some("meeting-generate"))
                 .unwrap();
             assert_eq!(make.label.as_deref(), Some("Generate notes"));
             assert!(
@@ -1384,19 +1417,22 @@ mod tests {
                 requested_parts: 1,
                 ..Default::default()
             };
-            multipart_banner(s, &session, super::super::theme::palette(false))
-                .unwrap()
-                .element
+            let p = super::super::theme::palette(false);
+            col()
+                .child(multipart_banner(s, &session, p).unwrap().element)
+                .children(super::super::live::generate_pill(s, p))
         }
         fn meeting_view(s: &State, _: &mut rune::Cx<State>) -> El {
             let m = s.meetings.iter().find(|m| m.id == ID).unwrap();
-            meeting_banner(s, m, super::super::theme::palette(false))
-                .unwrap()
-                .element
+            let p = super::super::theme::palette(false);
+            col()
+                .child(meeting_banner(s, m, p).unwrap().element)
+                .children(super::super::live::generate_pill(s, p))
         }
         let configured = || {
             let mut s = State::new();
             s.meetings.clear();
+            s.selected = Some(ID.into());
             s.ai_notes.settings = Some(core::notes::NotesSettings {
                 helper: Some(Helper::Claude),
                 enabled_at_ms: Some(1),
@@ -1404,8 +1440,17 @@ mod tests {
             });
             s
         };
+        let mut initial = configured();
+        let mut live = super::super::live::Live::scene(super::super::live::Phase::Making, None);
+        live.session = Some(core::meeting_parts::Meeting {
+            id: ID.into(),
+            phase: core::meeting_parts::Phase::Ended,
+            requested_parts: 1,
+            ..Default::default()
+        });
+        initial.live = Some(live);
         let mut rt = rune::Runtime::new(
-            configured(),
+            initial,
             multipart_view,
             (480.0, 240.0),
             rune::Env::default(),
@@ -1417,6 +1462,11 @@ mod tests {
         let folder = temp.path().join(ID);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
+        std::fs::write(
+            folder.join("english-transcript.md"),
+            "[00:00] Them: Northwind",
+        )
+        .unwrap();
         let mut state = configured();
         state.meetings.push(Meeting::load_pending(&folder).unwrap());
         state.ai_notes.jobs.insert(

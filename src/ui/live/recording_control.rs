@@ -196,14 +196,38 @@ fn meeting_views(
     (shown, other)
 }
 
+fn page_controls(
+    s: &State,
+    shown: &meeting_state::MeetingView,
+    elsewhere: Option<&meeting_state::MeetingView>,
+) -> Vec<meeting_state::Control> {
+    let mut controls = meeting_state::controls(shown, elsewhere);
+    if matches!(
+        shown.state,
+        meeting_state::MeetingState::Idle
+            | meeting_state::MeetingState::NotesReady { stale: false }
+    ) && let Some(id) = &shown.id
+        && s.meetings
+            .iter()
+            .any(|m| &m.id == id && crate::ui::meeting::reading::saved_generate_offered(s, m))
+    {
+        controls.push(meeting_state::Control::Generate(id.clone()));
+    }
+    controls
+}
+
 fn generate_control_blocked(s: &State, control: &meeting_state::Control) -> bool {
     let meeting_state::Control::Generate(id) = control else {
         return false;
     };
-    let Some(saved) = s.meetings.iter().find(|m| &m.id == id) else {
-        return false;
-    };
-    if saved.device.is_some() || crate::ui::meeting::reading::summary_pane_generates(s, saved) {
+    if s.notes_blocked_by_parts(id) {
+        return true;
+    }
+    if let Some(saved) = s.meetings.iter().find(|m| &m.id == id)
+        && (saved.device.is_some()
+            || crate::ui::notes_status::meeting_banner(s, saved, crate::ui::theme::palette(false))
+                .is_some_and(|banner| banner.generates))
+    {
         return true;
     }
     s.on_live()
@@ -591,7 +615,7 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         widgets::{ButtonRole, icon_button},
     };
     let (shown, elsewhere) = meeting_views(s);
-    let controls = meeting_state::controls(&shown, elsewhere.as_ref());
+    let controls = page_controls(s, &shown, elsewhere.as_ref());
     let foreign_stop = foreign_stop_shown(s, &shown);
     let icons_only = matches!(
         shown.state,
@@ -725,7 +749,7 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
 
 fn next_step(s: &State) -> Option<(meeting_state::MeetingView, meeting_state::Control)> {
     let (shown, elsewhere) = meeting_views(s);
-    meeting_state::controls(&shown, elsewhere.as_ref())
+    page_controls(s, &shown, elsewhere.as_ref())
         .into_iter()
         .find_map(|control| {
             if matches!(

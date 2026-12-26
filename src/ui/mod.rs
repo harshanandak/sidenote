@@ -3095,7 +3095,7 @@ impl State {
                     saved,
                     profile,
                     check,
-                    notes_jobs,
+                    mut notes_jobs,
                     recent_meeting,
                     ..
                 } = *data;
@@ -3187,6 +3187,11 @@ impl State {
                     self.ask_settings.last_end_ms = Some(ended);
                     self.ask_settings.last_live = Some(source);
                 }
+                notes_status::reconcile_progress(
+                    &self.store.root,
+                    &self.ai_notes.jobs,
+                    &mut notes_jobs,
+                );
                 self.ai_notes.jobs = notes_jobs;
                 self.scan_errors = errors;
                 if result.options.people {

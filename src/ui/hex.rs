@@ -630,6 +630,7 @@ pub struct HexState {
     pub error: Option<&'static str>,
     pub(super) notes_error: Option<(String, &'static str)>,
     /// A notes message that carries a part's saved reason, so it cannot be `'static`.
+    pub(super) parts_unusable: bool,
     pub(super) parts_notice: Option<(String, String)>,
     pub(super) summary_refusal: Option<(String, &'static str)>,
     row_errors: HashMap<String, String>,
@@ -732,6 +733,7 @@ impl Default for HexState {
             data_loading: false,
             error: None,
             notes_error: None,
+            parts_unusable: false,
             parts_notice: None,
             summary_refusal: None,
             row_errors: HashMap::new(),
