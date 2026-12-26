@@ -3562,7 +3562,7 @@ mod meeting_agent_tests {
             state,
             |s: &State, _| {
                 let p = super::super::theme::palette(true);
-                overlay(s, &super::super::theme::kit(&p), p, None, &mut Vec::new())
+                overlay(s, &super::super::theme::kit(&p), p, &mut Vec::new())
             },
             (360.0, 900.0),
             rune::Env::default(),
@@ -3671,7 +3671,6 @@ mod meeting_agent_tests {
                         s,
                         &super::super::theme::kit(&p),
                         p,
-                        None,
                         &mut Vec::new(),
                     ))
                     .child(
