@@ -10032,6 +10032,7 @@ fn meeting_switch_drops_late_answer_for_closed_meeting() {
     rt.state.question = TextEdit::new("Home draft");
     wake.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(!rt.state.poll_meeting_switch());
+    assert!(rt.state.transcribe.status.is_none());
     assert!(rt.state.saved.checked.is_empty());
     assert_eq!(rt.state.question.text, "Home draft");
 }

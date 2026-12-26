@@ -1294,6 +1294,14 @@ impl State {
     }
 
     fn load_saved(&mut self) {
+        if let Some(id) = self
+            .current()
+            .filter(|m| meeting::transcribe_again::needs_check(m))
+            .map(|m| m.id.clone())
+        {
+            self.begin_meeting_switch(&id);
+            return;
+        }
         self.meeting_switch.cancel();
         if let Some(handle) = &self.scan_tx {
             handle.invalidate_transcript();
