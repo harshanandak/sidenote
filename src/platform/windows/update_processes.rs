@@ -204,7 +204,7 @@ fn inspect(
     root: &Path,
     open: impl Fn(u32, u32) -> io::Result<OwnedHandle>,
 ) -> io::Result<Option<Blocker>> {
-    inspect_with(pid, root, open, image_path, std::fs::canonicalize)
+    inspect_with(pid, root, open, image_path, Path::canonicalize)
 }
 
 fn inspect_with(
