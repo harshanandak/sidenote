@@ -2746,6 +2746,7 @@ fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
         None => 0,
     };
     s.check.keyboard = true;
+    tx.blur();
     let key = keys[next].clone();
     tx.scroll_into_view(format!("frow-{}", shown[next]));
     if s.check.panel {

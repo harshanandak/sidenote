@@ -757,7 +757,6 @@ fn home_row(
     };
     let main = pressable(row().items_center().child(text_col))
         .key(format!("meeting-{}", m.id))
-        .press_on_return()
         .label(title)
         .grow(1.0)
         .min_w(0.0)
@@ -903,7 +902,6 @@ fn annotation_row(
     };
     let main = pressable(row().items_center().child(text_col))
         .key(format!("note-{catalog_id}"))
-        .press_on_return()
         .label(&note.title)
         .grow(1.0)
         .min_w(0.0)

@@ -1441,12 +1441,20 @@ fn prepare_listener() -> Result<(), String> {
     Ok(())
 }
 /// Runs on the window's worker, including recovery after a failed asynchronous apply.
+/// `admit` runs just before the handoff; a refusal leaves the update for the next start.
 pub fn window_start(
     publish: impl Fn(Phase),
     publish_listener: impl Fn(ListenerStatus),
+    admit: impl FnOnce() -> bool,
 ) -> Result<(), String> {
     let resume_apply = with_restart_repair(|| prepare_window(publish_listener))?;
-    apply_at_startup(resume_apply, publish, apply_with_intent)
+    apply_at_startup(
+        resume_apply,
+        publish,
+        |intent, from_window, args, publish| {
+            apply_with_intent(intent, from_window, args, publish, admit)
+        },
+    )
 }
 
 fn prepare_window(publish_listener: impl Fn(ListenerStatus)) -> Result<bool, String> {
@@ -2200,7 +2208,13 @@ pub fn apply(
     restart_args: Vec<String>,
     publish: impl FnMut(Phase),
 ) -> Result<(), String> {
-    apply_with_intent(ApplyIntent::Manual, from_window, restart_args, publish)
+    apply_with_intent(
+        ApplyIntent::Manual,
+        from_window,
+        restart_args,
+        publish,
+        || true,
+    )
 }
 
 fn apply_with_intent(
@@ -2208,6 +2222,7 @@ fn apply_with_intent(
     from_window: bool,
     mut restart_args: Vec<String>,
     mut publish: impl FnMut(Phase),
+    admit: impl FnOnce() -> bool,
 ) -> Result<(), String> {
     if !installed() {
         return Ok(());
@@ -2221,7 +2236,7 @@ fn apply_with_intent(
     }) {
         restart_args.extend(pair.iter().cloned());
     }
-    let result = apply_install_attempt(intent, from_window, restart_args, &mut publish);
+    let result = apply_install_attempt(intent, from_window, restart_args, &mut publish, admit);
     deferred_when_busy(intent, result)
 }
 
@@ -2230,6 +2245,7 @@ fn apply_install_attempt(
     from_window: bool,
     restart_args: Vec<String>,
     publish: &mut dyn FnMut(Phase),
+    admit: impl FnOnce() -> bool,
 ) -> Result<(), String> {
     // A recording refuses at once; the drain wait is only for routine work.
     recording_idle()?;
@@ -2239,6 +2255,9 @@ fn apply_install_attempt(
         listener_stopping,
         report,
         move |guard| {
+            if !admit() {
+                return Ok(());
+            }
             let outcome = apply_ready(
                 from_window,
                 publish,
@@ -2554,7 +2573,7 @@ fn finish_cli(status: &Status, make_report: impl FnOnce(&Status) -> serde_json::
 
 pub fn cli(args: &[std::ffi::OsString]) -> i32 {
     let result = if args.iter().any(|a| a == "--update-window-start") {
-        window_start(|_| {}, |_| {}).map(|_| load())
+        window_start(|_| {}, |_| {}, || true).map(|_| load())
     } else if args.iter().any(|a| a == "--update-probe") {
         recording_idle().map(|_| load())
     } else if args.iter().any(|a| a == "--update-apply") {
