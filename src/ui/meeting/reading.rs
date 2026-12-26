@@ -3958,6 +3958,14 @@ mod tests {
                 );
                 assert!(!text.contains("Checking the recording…"), "{text}");
                 if let Some(reason) = expected {
+                    let [_, y, _, h] = element(rt, "meeting-transcript").rect;
+                    let [left, top, _, _] = element(rt, "meeting-missing-transcript").rect;
+                    assert!(top - y - h >= crate::ui::kit::tokens::Space::X16);
+                    if audio {
+                        let [x, _, width, _] = element(rt, "meeting-transcribe").rect;
+                        assert!((x - left).abs() < 1.0);
+                        assert!(width < 240.0);
+                    }
                     assert_eq!(text.matches(reason).count(), 1, "{text}");
                     assert!(!text.contains("Generate notes"), "{text}");
                 } else {
@@ -3986,6 +3994,15 @@ mod tests {
                 check(&rt);
                 if audio {
                     press_visible(&mut rt, "meeting-transcribe");
+                    let dialog = "transcribe-dialog";
+                    assert_eq!(
+                        element(&rt, dialog).label.as_deref(),
+                        Some("Transcribe meeting")
+                    );
+                    let copy = text_under(&rt, dialog).join(" ");
+                    assert!(copy.contains("Transcribe meeting"));
+                    assert!(copy.contains("Choose the recording’s language."));
+                    assert!(!copy.contains("restore the current transcript"));
                     assert!(rt.state.transcribe.picker.is_some());
                 }
             }
@@ -4418,7 +4435,7 @@ mod tests {
                 }
                 let end = thumb(&rt);
                 assert!(end[1] > start[1] && end[1] + end[3] >= top + height - 8.);
-                let [_, y, _, h] = element(&rt, "summary-input-point-7-0").rect;
+                let [_, y, _, h] = element(&rt, "summary-input-point-7-0-0").rect;
                 assert!(y >= top && y + h <= top + height + 0.5);
             }
         }
