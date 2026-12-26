@@ -38,6 +38,7 @@ pub(super) struct Picker {
 }
 
 struct Run {
+    first: bool,
     meeting: String,
     language: &'static str,
     handle: Handle,
@@ -81,7 +82,9 @@ impl State {
     }
 
     fn transcribe_busy(&self) -> Option<&'static str> {
-        if self.transcribe.run.is_some() {
+        if self.transcribe.run.as_ref().is_some_and(|run| run.first) {
+            Some("A meeting is being transcribed")
+        } else if self.transcribe.run.is_some() {
             Some("A meeting is being transcribed again")
         } else if self.transcribe.restoring {
             Some("Restoring\u{2026}")
@@ -125,19 +128,25 @@ impl State {
             .iter()
             .find(|m| m.id == picker.meeting)
             .cloned();
+        let first = picker.trigger == "meeting-transcribe";
         self.transcribe.picker = None;
         let Some(meeting) = meeting else {
             return;
         };
         let handle = Handle::default();
         self.transcribe.run = Some(Run {
+            first,
             meeting: meeting.id.clone(),
             language: language.name,
             handle: handle.clone(),
             shown: 0,
         });
         tx.announce(
-            format!("Transcribing again in {}", language.name),
+            if first {
+                format!("Transcribing in {}", language.name)
+            } else {
+                format!("Transcribing again in {}", language.name)
+            },
             rune::LiveRegion::Polite,
         );
         let started = self.transcribe_work(move || {
@@ -181,19 +190,32 @@ impl State {
                 };
                 match result {
                     Ok(complete) => {
-                        let mut words = format!("Transcribed again in {}.", run.language);
+                        let mut words = if run.first {
+                            format!("Transcribed in {}.", run.language)
+                        } else {
+                            format!("Transcribed again in {}.", run.language)
+                        };
                         if !complete {
                             words.push_str(" Some audio could not be transcribed.");
                         }
-                        if self
-                            .meetings
-                            .iter()
-                            .any(|m| m.id == run.meeting && m.has_summary())
+                        if !run.first
+                            && self
+                                .meetings
+                                .iter()
+                                .any(|m| m.id == run.meeting && m.has_summary())
                         {
                             words.push_str(" The summary still uses the old transcript.");
                         }
                         words
                     }
+                    Err(Failure::Cancelled) if run.first => "Stopped.".into(),
+                    Err(Failure::Failed(words)) if run.first => words
+                        .replace(" The transcript has not changed.", "")
+                        .replace(" Its transcript has not changed.", "")
+                        .replace("transcribe this meeting again", "transcribe this meeting")
+                        .replace("transcribed again", "transcribed")
+                        .replace("transcribe it again", "transcribe it")
+                        .replace("Transcribe it again", "Transcribe it"),
                     Err(Failure::Cancelled) => "Stopped. The transcript has not changed.".into(),
                     Err(Failure::Failed(words)) => words,
                 }
@@ -291,7 +313,7 @@ pub(in crate::ui) fn missing_reason(s: &State, m: &Meeting) -> Option<&'static s
 }
 
 pub(super) fn missing_notice(s: &State, m: &Meeting, message: &'static str, p: Palette) -> El {
-    let mut notice = col().gap(crate::ui::kit::tokens::Space::X8).child(
+    let mut notice = col().items_start().pt(Space::X16).gap(Space::X8).child(
         roles::SMALL
             .wrap(message, p.ink)
             .key("meeting-missing-transcript"),
@@ -468,12 +490,20 @@ pub(in crate::ui) fn overlay(s: &State, k: &DialogKit, p: Palette, layer: &mut V
     if chosen.is_none() {
         go = go.disabled(true).focusable(false).layer_opacity(0.5);
     }
-    let top = [
-        roles::SECTION.wrap("Transcribe in another language", p.ink),
-        roles::SMALL.wrap(
+    let (title, description) = if picker.trigger == "meeting-transcribe" {
+        (
+            "Transcribe meeting",
+            "Choose the recording’s language. Sidenote transcribes the audio on this device.",
+        )
+    } else {
+        (
+            "Transcribe in another language",
             "Reads the saved audio again on this device. Your notes stay as they are, and you can restore the current transcript.",
-            p.soft,
-        ),
+        )
+    };
+    let top = [
+        roles::SECTION.wrap(title, p.ink),
+        roles::SMALL.wrap(description, p.soft),
         dialog_field(
             &picker.search,
             (FIELD, "Search languages"),
@@ -494,11 +524,7 @@ pub(in crate::ui) fn overlay(s: &State, k: &DialogKit, p: Palette, layer: &mut V
         )
         .child(go);
     dialog(
-        (
-            "transcribe-dialog",
-            "Transcribe in another language",
-            &picker.trigger,
-        ),
+        ("transcribe-dialog", title, &picker.trigger),
         top.into_iter().chain(more).chain([actions]),
         close,
         p,
@@ -513,6 +539,7 @@ pub(in crate::ui) fn scene(s: &mut State, running: bool) {
     };
     if running {
         s.transcribe.run = Some(Run {
+            first: false,
             meeting: id,
             language: "Hindi",
             handle: Handle::default(),

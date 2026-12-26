@@ -478,7 +478,7 @@ impl State {
                 .as_deref()
                 .is_some_and(|origin| origin.starts_with("pt-") || origin.starts_with("todo-"))
         {
-            self.back = None;
+            self.back = self.citation_returns.last().map(|(key, _)| key.clone());
         }
         let timing = if self.meeting_tab != tab {
             super::Operation::new(super::TimedAction::Tab)

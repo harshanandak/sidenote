@@ -2764,6 +2764,7 @@ mod tests {
         }
         let mut rt = projects_home(false, false);
         settle_areas(&mut rt);
+        settle_memory(&mut rt);
         let path = sidenote::core::state_dir().join("projects.json");
         std::fs::remove_file(&path).unwrap();
         rt.update(|s, _| s.refresh_areas());
