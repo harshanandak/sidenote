@@ -51,8 +51,36 @@ pub(super) fn takes_page_key(m: &MemState, event: &KeyEvent, shown: EffectiveLay
     !m.panel && !typing && plain && m.layout() == shown
 }
 
-pub(super) fn layout_control(s: &State, narrow: bool, p: Palette) -> El {
+pub(super) fn layout_control(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let m = &s.memory;
+    use crate::ui::widgets::{ButtonRole, icon_button, menu_row, menu_surface, menu_trigger};
+    let trigger = menu_trigger(
+        icon_button(
+            &icons::MORE,
+            "Memory views and filters",
+            "memory-layout",
+            ButtonRole::Ghost,
+            p,
+        ),
+        m.more_open || m.filter_menu || m.person_menu,
+        p,
+        |s| {
+            let m = &mut s.memory;
+            m.more_open = !(m.more_open || m.filter_menu || m.person_menu);
+            m.filter_menu = false;
+            m.person_menu = false;
+            m.person_query = TextEdit::default();
+        },
+    );
+    if m.filter_menu {
+        return landing::filter_menu(s, k, trigger, layer);
+    }
+    if m.person_menu {
+        return ledger::person_menu(s, k, p, trigger, layer);
+    }
+    if !m.more_open {
+        return trigger;
+    }
     let pick = m.layout();
     let options = [
         (LayoutChoice::List, EffectiveLayout::List, "List", "List"),
@@ -70,51 +98,52 @@ pub(super) fn layout_control(s: &State, narrow: bool, p: Palette) -> El {
             "By person",
         ),
     ];
-    let segments =
-        options
-            .iter()
-            .enumerate()
-            .map(|(index, (choice, effective, key_suffix, label))| {
-                let choice = *choice;
-                let selected = pick == *effective;
-                segment(
-                    "memory-layout",
-                    segment_label(*label, selected, SegmentedVariant::Compact, p).a11y_hidden(),
-                    None,
-                    selected,
-                    SegmentedVariant::Compact,
-                    p,
-                )
-                .key(format!("memory-layout-{key_suffix}"))
-                .label((*label).to_string())
+    let mut rows = col().w_full();
+    for (choice, effective, suffix, label) in options {
+        let selected = pick == effective;
+        rows = rows.child(
+            menu_row(label, p, None, None, selected.then_some("✓"))
+                .key(format!("memory-layout-{suffix}"))
                 .checked(selected)
-                .position_in_set(index + 1, options.len())
-                .focus_selected(selected)
-                .focus_ring(Space::X2, Space::X1, p.accent)
-                .hover(p.button_hover)
-                .on_press(move |s: &mut State| s.set_memory_layout(choice))
-                .on_key(move |s: &mut State, event, tx| {
-                    if event.key == Key::Enter
-                        && event.mods == rune::Mods::default()
-                        && !tx.key_repeat()
-                    {
-                        s.set_memory_layout(choice);
-                        true
-                    } else {
-                        false
-                    }
-                })
-            });
-    row()
-        .key("memory-layout")
-        .gap(Space::X8)
-        .items_center()
-        .children((!narrow).then(|| roles::META.line("View", p.faint).a11y_hidden()))
+                .on_press(move |s: &mut State| {
+                    s.memory.more_open = false;
+                    s.set_memory_layout(choice);
+                }),
+        );
+    }
+    rows = rows
         .child(
-            segmented_track(segments, SegmentedVariant::Compact, p)
-                .key("memory-layout-segments")
-                .label("View"),
+            menu_row("Person", p, None, None, None)
+                .key("memory-person-pill")
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    s.memory.more_open = false;
+                    s.memory.person_menu = true;
+                    tx.focus_when_shown("memory-person-search", true);
+                }),
         )
+        .child(
+            menu_row("Filter", p, None, None, None)
+                .key("memory-filter")
+                .on_press(|s: &mut State| {
+                    s.memory.more_open = false;
+                    s.memory.filter_menu = true;
+                }),
+        );
+    menu_surface(
+        k,
+        p,
+        layer,
+        rows,
+        (
+            "memory-more",
+            "memory-layout",
+            rune::Side::Bottom,
+            rune::Align::End,
+            240.0,
+        ),
+        |s| s.memory.more_open = false,
+    );
+    trigger
 }
 
 pub(super) fn pending_only(tab: Tab) -> bool {
@@ -250,14 +279,7 @@ fn compute_filter_counts(m: &MemState, query: &str) -> FilterCounts {
     ]
 }
 
-pub(super) fn toolbar(
-    s: &State,
-    k: &Kit,
-    p: Palette,
-    layer: &mut Vec<El>,
-    counts: &FilterCounts,
-    narrow: bool,
-) -> El {
+pub(super) fn toolbar(s: &State, p: Palette, counts: &FilterCounts) -> El {
     let m = &s.memory;
     let to_close_count = counts[0].2 + counts[1].2;
     let kept_count = counts[3].2;
@@ -320,16 +342,13 @@ pub(super) fn toolbar(
         .role("tablist")
         .label("Memory sections")
         .focus_group();
-    let divider = el().w(Space::X1).h(Space::X16).fill(p.line).a11y_hidden();
     let row2 = row()
         .w_full()
         .flex_wrap()
         .gap(Space::X8)
         .items_center()
         .child(seg)
-        .children((!narrow).then_some(divider))
-        .child(ledger::person_pill(s, k, p, layer))
-        .child(landing::chips(s, k, p, layer))
+        .child(landing::chips(s, p))
         .children(s.memory.diary_claim_only.then(|| {
             button("Saved claims from Diary ×", "memory-clear-diary", false, p)
                 .label("Clear Saved claims from Diary")
@@ -354,7 +373,6 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut state = State::new_in(Some(core::StateStore::new(root.path().to_owned())), false);
         let palette = theme::palette(false);
-        let kit = theme::kit(&palette);
         let apply_records = |m: &mut MemState, records: &[MemoryRecord]| {
             m.apply_file(MemoryView {
                 file: MemoryFile {
@@ -385,14 +403,7 @@ mod tests {
             .take(12)
         {
             state.memory.tab = tab;
-            let _ = toolbar(
-                &state,
-                &kit,
-                palette,
-                &mut Vec::new(),
-                &filter_counts(&state.memory),
-                false,
-            );
+            let _ = toolbar(&state, palette, &filter_counts(&state.memory));
         }
         assert_eq!(FILTER_COUNT_SEARCHES.get(), 1, "12 toolbar rebuilds");
 
@@ -572,6 +583,7 @@ mod tests {
         settle(&mut rt);
         assert_eq!(rt.state.memory.shown_ids(), ["conflict", "sample", "saved"]);
 
+        press(&mut rt, "memory-layout");
         assert!(rt.find("memory-layout-List").is_some());
         press(&mut rt, "memory-layout-List");
         press(&mut rt, "memory-collapse-Decision");

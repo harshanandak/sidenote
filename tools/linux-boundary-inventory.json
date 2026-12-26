@@ -677,6 +677,8 @@
 
   "src/ui/kit/tokens.rs": "249af005d0ea90cd1589f1ea24706fa3565ead9e3cf996b30b4f8c6d3f6dd4d7",
 
+  "src/ui/launch_writer.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
+
   "src/ui/live.rs": "f748e5df92ca508e827f0a1f8ae30f3f4e32d1e54b647d8592fa753e605768ea",
 
   "src/ui/live/parts.rs": "4822d53705f86ed9cd4d63fad00d2798aa67d5aa3f5cf58aae524e1b292c4ebc",
@@ -689,7 +691,7 @@
 
   "src/ui/meeting/reading.rs": "16f71c653c03abf204ff1c6fcd2542df561b78d595c917e36c20f1acbb7b2470",
 
-  "src/ui/meeting/speaker_names.rs": "413776ed7201f321261543a14f79988419a2ff776e5770b3876fae5cf2a1691f",
+  "src/ui/meeting/speaker_names.rs": "fb5c3b4c5e53fb422340f165b305f05691fab15ef912aa0056ffc69cbd74f7c9",
 
   "src/ui/meeting/transcribe_again.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
 
