@@ -3554,10 +3554,14 @@ fn assert_short_meeting_ask_clearance(rt: &Runtime<State>, transcript_tab: &str)
         20.0
     );
 
-    let controls: &[_] = if rt.state.meeting_tab == meeting::Tab::Transcript {
-        &[transcript_tab, "transcript-toolbar", "transcript-footer"]
-    } else {
-        &[transcript_tab]
+    let controls: &[_] = match (rt.state.meeting_tab, rt.state.meeting_ui.tabs) {
+        (meeting::Tab::Transcript, true) => {
+            &[transcript_tab, "transcript-toolbar", "transcript-footer"]
+        }
+        (meeting::Tab::Transcript, false) => {
+            &[transcript_tab, "transcript-counts", "transcript-footer"]
+        }
+        _ => &[transcript_tab],
     };
     for key in controls {
         let control = element(rt, key);

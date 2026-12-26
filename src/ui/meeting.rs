@@ -2421,7 +2421,9 @@ mod tests {
     fn goto_submit(rt: &mut Runtime<State>, stamp: &str) {
         if !rt.state.meeting_ui.time_open {
             let id = rt.state.selected.clone().unwrap();
-            goto_press(rt, &format!("more-meeting-{id}-button"));
+            let menu = format!("more-meeting-{id}");
+            goto_press(rt, &format!("{menu}-button"));
+            assert_eq!(rt.state.more_menu.as_deref(), Some(menu.as_str()));
             goto_press(rt, "transcript-time-toggle");
             assert!(rt.state.transcript_jump.focused);
         }
@@ -2511,6 +2513,7 @@ mod tests {
         });
         assert_eq!(rt.state.selected.as_deref(), Some(id));
         assert!(!rt.state.meeting_ui.time_open);
+        super::super::isolated_process::acknowledge_pass();
     }
 
     #[test]
@@ -2533,6 +2536,7 @@ mod tests {
         assert!(!rt.state.meeting_ui.time_open);
         assert_eq!(rt.state.notice, None);
         assert!(!goto_notice_shown(&rt));
+        goto_land(&mut rt);
 
         goto_submit(&mut rt, "2:30");
         assert_eq!(rt.state.highlight, Some(14));

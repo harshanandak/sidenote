@@ -369,6 +369,7 @@ fn chip_with(
                     p.faint
                 },
             )
+            .shrink()
             .max_w(190.0),
         )
         .children((!quiet && (s.selected.is_some() || s.on_live())).then_some(chevron));
@@ -388,6 +389,8 @@ fn chip_with(
     let trigger = if quiet {
         trigger
             .key(format!("meeting-project-{id}"))
+            .shrink()
+            .max_w_full()
             .h(20.0)
             .px(0.0)
             .py(0.0)

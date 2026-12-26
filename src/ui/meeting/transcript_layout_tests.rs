@@ -688,7 +688,17 @@ fn transcript_time_menu_requires_times_and_returns_focus() {
                     }
                     let field = element(&rt, "transcript-jump");
                     assert_fully_visible(&field, "time field");
-                    assert!(field.focused && rt.state.transcript_jump.focused);
+                    let editor_focused = |rt: &Runtime<State>| {
+                        let prefix = format!("{}/", element(rt, "transcript-jump").path);
+                        rt.state.transcript_jump.focused
+                            && rt.elements().iter().any(|e| {
+                                !e.exiting
+                                    && e.focused
+                                    && e.path.starts_with(&prefix)
+                                    && e.label.as_deref() == Some("Go to a time")
+                            })
+                    };
+                    assert!(editor_focused(&rt));
                     if cancel {
                         rt.key(Key::Escape.into());
                     } else {
@@ -698,7 +708,7 @@ fn transcript_time_menu_requires_times_and_returns_focus() {
                         rt.key(Key::Enter.into());
                         settle(&mut rt);
                         assert_eq!(rt.state.notice.as_deref(), Some(JUMP_NOTICE));
-                        assert!(element(&rt, "transcript-jump").focused);
+                        assert!(editor_focused(&rt));
                         rt.key(Key::Backspace.into());
                         rt.key(Key::Text("6".into()).into());
                         rt.key(Key::Enter.into());

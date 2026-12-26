@@ -466,6 +466,7 @@ fn side_panel_toggle(s: &State, m: &Meeting, p: Palette) -> Option<El> {
             widgets::ButtonRole::Ghost,
             p,
         )
+        .size(28.0, 28.0)
         .expanded(open)
         .on_press(State::toggle_meeting_side_panel),
     )
@@ -537,6 +538,7 @@ fn header(
         facts_items.push(
             row()
                 .min_w(0.0)
+                .shrink()
                 .max_w_full()
                 .items_center()
                 .gap(4.0)

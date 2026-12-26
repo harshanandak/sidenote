@@ -355,16 +355,16 @@ fn person_history() {
             rt.set_full_keyboard_access(false);
             rt.set_tab_visits_controls(false);
             tap(&mut rt, "people-search");
-            for key in [
-                Key::Text("Priya".into()),
-                Key::Tab,
-                Key::Tab,
-                Key::Tab,
-                Key::Enter,
-            ] {
+            for key in [Key::Text("Priya".into()), Key::Tab, Key::Tab] {
                 rt.key(key.into());
                 settle(&mut rt);
             }
+            assert!(focused(
+                &rt,
+                &format!("person-open-{}", name.to_lowercase())
+            ));
+            rt.key(Key::Enter.into());
+            settle(&mut rt);
         } else {
             assert!(rt.find("person-more-meetings-4").is_some());
             tap(&mut rt, &format!("person-open-{}", name.to_lowercase()));

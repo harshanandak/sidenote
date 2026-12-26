@@ -293,7 +293,7 @@ mod tests {
                 ] {
                     assert_eq!(rect(key), expected, "{width}, {stamp}: {key}");
                 }
-                let more_y = title_y + if desktop { 2.0 } else { 0.0 };
+                let more_y = title_y + if desktop { (31.0 - 28.0) / 2.0 } else { 0.0 };
                 assert_eq!(
                     rect(&format!("more-meeting-{id}-button")),
                     [more_x, more_y, 28.0, 28.0]
