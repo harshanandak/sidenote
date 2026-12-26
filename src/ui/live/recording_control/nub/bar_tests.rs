@@ -360,7 +360,7 @@ fn cpu_paints_every_row_of_the_resting_pill_and_open_bar() {
                 let start = row * width as usize;
                 let strip = &pixels[(start + left) * 4..(start + right) * 4];
                 assert!(
-                    strip.chunks_exact(4).any(|pixel| pixel[3] != 0),
+                    strip.iter().skip(3).step_by(4).any(|alpha| *alpha != 0),
                     "empty row {row} at scale {scale}, open={open}"
                 );
             }
