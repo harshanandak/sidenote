@@ -1079,8 +1079,8 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     pane = pane.children(page_notices(
         s.notice.as_ref().map(|note| notice_bar(note, p)),
     ));
-    let ask = ask::overlay(s, k, p, "list-scroll", layer);
-    pane.child(ask::page_scroll(s, content, "list-scroll"))
+    let ask = ask::overlay(s, k, p, layer);
+    pane.child(scroll(content, "list-scroll"))
         .child(ask.pin(Some(0.0), None, Some(0.0), Some(0.0)))
 }
 

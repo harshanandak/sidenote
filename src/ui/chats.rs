@@ -2132,7 +2132,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         )
         .child(workspace);
 
-    let viewport = super::ask::page_scroll(s, wide_page_shell(narrow, body, p), "chats-scroll");
+    let viewport = super::widgets::scroll(wide_page_shell(narrow, body, p), "chats-scroll");
     col()
         .key("chats-pane")
         .grow(Space::X1)

@@ -2873,60 +2873,14 @@ fn keep_thread_place(s: &State, list: El) -> El {
 #[derive(Default)]
 pub(super) struct DockScroll {
     thread: Rc<RefCell<Option<ThreadPlace>>>,
-    observed: Rc<Cell<Option<&'static str>>>,
-    shown: Option<&'static str>,
     slash_index: Cell<usize>,
     slash_dismissed: Cell<bool>,
     at_index: Cell<usize>,
     at_dismissed: Cell<bool>,
 }
 
-fn dock_scroll_key(s: &State, key: &'static str) -> &'static str {
-    match key {
-        "check-scroll" if !s.check.report_open => "diary-feed",
-        "memory-scroll" if !s.memory.browse => "memory-landing",
-        _ => key,
-    }
-}
-
-pub(super) fn track_page_scroll(s: &State, viewport: El, key: &'static str) -> El {
-    let key = dock_scroll_key(s, key);
-    let observed = s.ask_scroll.observed.clone();
-    let waker = s.waker.clone();
-    viewport.chain_scroll_offset(move |at| {
-        let remained_short = observed.get() == Some(key) && at.offset[1] >= 8.0;
-        let short = (remained_short || at.offset[1] > 24.0).then_some(key);
-        if observed.replace(short) != short
-            && let Some(wake) = &waker
-        {
-            wake();
-        }
-    })
-}
-
-pub(super) fn page_scroll(s: &State, content: El, key: &'static str) -> El {
-    track_page_scroll(s, super::widgets::scroll(content, key), key)
-}
-
-pub(super) fn detail_scroll(s: &State, content: El, key: &'static str, covers: bool) -> El {
-    if covers {
-        page_scroll(s, content, key)
-    } else {
-        super::widgets::scroll(content, key)
-    }
-}
-
 pub(super) fn forget_thread_place(s: &State) {
     s.ask_scroll.thread.take();
-}
-
-pub(super) fn poll_scroll(s: &mut State, tx: &mut Tx) -> bool {
-    let shown = s.ask_scroll.observed.get();
-    let changed = std::mem::replace(&mut s.ask_scroll.shown, shown) != shown;
-    if changed {
-        tx.animated();
-    }
-    local_picker::poll(s, tx) || changed
 }
 
 /// Where focus goes when the menus close because the card renders its no-agent branch:
@@ -3107,15 +3061,9 @@ pub(super) fn recording_dock(s: &State, p: Palette) -> Option<El> {
 /// The recording pill rides beside the bar on every page (issue 1175, rule 3),
 /// gated on a live session, a selected meeting or the recorder running so idle
 /// pages neither build it nor read a meeting file for it.
-pub fn overlay(
-    s: &State,
-    k: &Kit,
-    p: Palette,
-    scroll: impl Into<Option<&'static str>>,
-    layer: &mut Vec<El>,
-) -> El {
+pub fn overlay(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let lead = super::live::parts_control(s, p);
-    overlay_at(s, k, p, layer, lead, None, (None, scroll.into()))
+    overlay_at(s, k, p, layer, lead, None, None)
 }
 
 /// The bar with room for more: `lead` sits beside the pill, and
@@ -3128,13 +3076,12 @@ pub fn overlay_with(
     lead: Option<El>,
     above: Option<El>,
 ) -> El {
-    overlay_at(s, k, p, layer, lead, above, (None, Some("live-scroll")))
+    overlay_at(s, k, p, layer, lead, above, None)
 }
 
 pub(super) struct ReadingPlacement {
     pub gutter: f32,
     pub yield_thread: bool,
-    pub scroll: &'static str,
 }
 
 const SAVED_MEETING_ASK_INSET: f32 = 20.0;
@@ -3154,9 +3101,8 @@ pub(super) fn reading_overlay(
     lead: Option<El>,
     placement: ReadingPlacement,
 ) -> El {
-    let scroll = placement.scroll;
     let above = super::live::generate_pill_in_stack(s, p);
-    overlay_at(s, k, p, layer, lead, above, (Some(placement), Some(scroll)))
+    overlay_at(s, k, p, layer, lead, above, Some(placement))
 }
 
 fn overlay_at(
@@ -3166,7 +3112,7 @@ fn overlay_at(
     layer: &mut Vec<El>,
     lead: Option<El>,
     above: Option<El>,
-    (reading, _scroll): (Option<ReadingPlacement>, Option<&'static str>),
+    reading: Option<ReadingPlacement>,
 ) -> El {
     if s.ask_hidden {
         let bottom_inset = if reading.is_some() || s.on_live() {
