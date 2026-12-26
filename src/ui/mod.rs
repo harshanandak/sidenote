@@ -266,6 +266,8 @@ pub enum Event {
     },
     Update(sidenote::updates::Status),
     UpdateFinished(Result<sidenote::updates::Status, String>),
+    /// The startup update asks whether it may install now.
+    InstallAsked(std::sync::mpsc::Sender<bool>),
     ListenerFinished(Result<(), String>),
     SummaryWorkerProbed(bool),
     ListenerStartupStatus(sidenote::updates::ListenerStatus),
@@ -2969,6 +2971,7 @@ impl State {
             }
             Event::Update(status) => self.update_status(status),
             Event::UpdateFinished(result) => self.update_finished(result),
+            Event::InstallAsked(answer) => self.admit_install(answer),
             Event::ListenerFinished(result) => self.listener_finished(result),
             Event::SummaryWorkerProbed(running) => self.updates.summary_running = running,
             Event::ListenerStartupStatus(status) => self.listener_startup_status(status),

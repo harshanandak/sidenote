@@ -192,6 +192,14 @@ impl PendingTaskMove {
     }
 }
 
+/// What a save of the open task was started for.
+pub(super) enum AfterSave {
+    Close,
+    Install(super::updates::InstallRun),
+    /// An automatic install waiting for its answer. Dropping the sender refuses it.
+    Admit(std::sync::mpsc::Sender<bool>),
+}
+
 pub struct TasksState {
     pub store: TaskStore,
     pub pipeline: Pipeline,
@@ -202,8 +210,8 @@ pub struct TasksState {
     pub(super) checkbox_running: bool,
     pub(super) title_saving: bool,
     pending_open: Option<PendingOpen>,
-    /// The app closes once the running save ends.
-    closing: bool,
+    /// What runs once the running save ends.
+    pub(super) closing: Option<AfterSave>,
     /// Every task, cleared or not. Meeting views and Ask read this one.
     pub all: Vec<TaskItem>,
     /// The tasks the page lists: `all` without the cleared ones, unless `show_cleared`.
@@ -349,7 +357,7 @@ impl TasksState {
             checkbox_running: false,
             title_saving: false,
             pending_open: None,
-            closing: false,
+            closing: None,
             all: Vec::new(),
             items: Vec::new(),
             names: Vec::new(),
@@ -1447,7 +1455,7 @@ impl State {
         self.tasks.pending_open = None;
         self.areas.open_task_after_refresh = None;
         self.task_detail_response_time = None;
-        if std::mem::take(&mut self.tasks.closing) {
+        if let Some(AfterSave::Close | AfterSave::Install(_)) = self.tasks.closing.take() {
             self.show_unsaved_task();
         }
     }
@@ -1726,27 +1734,55 @@ impl State {
         }
     }
 
+    fn open_task_edited(&self) -> bool {
+        matches!(self.tasks.panel, Some(Panel::Task(_)))
+            && (self.typed_title() != self.tasks.edit_title
+                || self.tasks.inputs.description.text != self.tasks.edit_description)
+    }
+
     /// Saves the open task's title and description before the app closes. False while that
     /// save runs, or when the draft needs the user.
     pub(super) fn task_close(&mut self) -> bool {
-        let edited = matches!(self.tasks.panel, Some(Panel::Task(_)))
-            && (self.typed_title() != self.tasks.edit_title
-                || self.tasks.inputs.description.text != self.tasks.edit_description);
-        if !edited || self.commit_title() {
+        if !self.open_task_edited() || self.commit_title() {
             return true;
         }
-        self.tasks.closing = self.edit_busy;
         if !self.edit_busy {
             self.show_unsaved_task();
         }
         false
     }
 
+    /// Like `task_close` for an install the user did not ask for: a draft that can't be saved
+    /// refuses it and the page stays as it is.
+    pub(super) fn admit_install(&mut self, answer: std::sync::mpsc::Sender<bool>) {
+        if self.tasks.closing.is_some() {
+            return;
+        }
+        let saved = !self.edit_busy
+            && (!self.open_task_edited()
+                || (!self.tasks.inputs.title.text.trim().is_empty() && self.commit_title()));
+        if self.edit_busy {
+            self.tasks.closing = Some(AfterSave::Admit(answer));
+            return;
+        }
+        self.updates.applying |= saved;
+        let _ = answer.send(saved);
+    }
+
     pub(super) fn task_close_tick(&mut self, tx: &mut Tx) -> bool {
-        if self.edit_busy || !std::mem::take(&mut self.tasks.closing) {
+        if self.edit_busy {
             return false;
         }
-        super::window::request_close(self, tx);
+        match self.tasks.closing.take() {
+            None => return false,
+            Some(AfterSave::Close) => {
+                super::window::request_close(self, tx);
+            }
+            Some(AfterSave::Install(run)) => {
+                let _ = self.install_update_with(run);
+            }
+            Some(AfterSave::Admit(answer)) => self.admit_install(answer),
+        }
         true
     }
 
@@ -4049,6 +4085,7 @@ fn task_panel(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>)
             .on_input_key(panel_key)
             .placeholder("At most 6 words. Start with what to do.", p.faint)
             .on_line_edit(|s: &mut State| &mut s.tasks.inputs.title)
+            .read_only(s.updates.applying)
             .on_submit(|s: &mut State, _| {
                 s.commit_title();
             })
@@ -4076,6 +4113,7 @@ fn task_panel(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>)
         rune::auto_grow(
             rune::text_input(&tasks.inputs.description, roles::SMALL.style())
                 .on_edit(|s: &mut State| &mut s.tasks.inputs.description)
+                .read_only(s.updates.applying)
                 .on_input_key(panel_key)
                 .placeholder("No description. Add one.", p.faint)
                 .color(p.ink)
@@ -9025,6 +9063,180 @@ mod tests {
             .load_overrides()
             .unwrap();
         assert_eq!(saved.manual.len(), 1);
+    }
+
+    fn ready_to_install(root: &Path, edit: fn(&mut State)) -> (rune::Runtime<State>, Instant) {
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(true);
+        let (mut rt, hang_guard) = page_with_open_task(root, edit);
+        rt.update(|s, _| s.updates.status.phase = sidenote::updates::Phase::Ready);
+        assert_eq!(rt.state.install_blocker(), None);
+        (rt, hang_guard)
+    }
+
+    /// Installs with a stand-in installer. True once that installer ran.
+    fn install_app(rt: &mut rune::Runtime<State>, hang_guard: Instant) -> bool {
+        let (started, installer) = std::sync::mpsc::channel();
+        rt.update(|s, _| {
+            let _ = s.install_update_with(move |_| {
+                let _ = started.send(());
+                Err("Stand-in installer".into())
+            });
+        });
+        drain_task_updates(rt, hang_guard);
+        rt.frame(0.2);
+        installer
+            .recv_timeout(hang_guard.saturating_duration_since(Instant::now()))
+            .is_ok()
+    }
+
+    /// Asks as the startup update does.
+    fn ask_to_install(rt: &mut rune::Runtime<State>) -> std::sync::mpsc::Receiver<bool> {
+        let (answer, admitted) = std::sync::mpsc::channel();
+        rt.update(|s, _| s.apply_event(crate::ui::Event::InstallAsked(answer)));
+        admitted
+    }
+
+    #[test]
+    fn installing_an_update_saves_an_edited_title_first() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = ready_to_install(root.path(), |s| {
+            s.tasks.inputs.title = TextEdit::new("Collect Northwind samples");
+        });
+        let saved_at = root.path().to_path_buf();
+        let (seen, title) = std::sync::mpsc::channel();
+
+        rt.update(|s, _| {
+            let attempt = s.install_update_with(move |_| {
+                let _ = seen.send(saved_task_text(&saved_at).0);
+                Err("Stand-in installer".into())
+            });
+            assert!(attempt.is_none(), "the install did not wait for the save");
+        });
+        drain_task_updates(&mut rt, hang_guard);
+        rt.frame(0.2);
+
+        let wait = hang_guard.saturating_duration_since(Instant::now());
+        assert_eq!(
+            title.recv_timeout(wait).unwrap().as_deref(),
+            Some("Collect Northwind samples")
+        );
+        assert!(!crate::ui::window::close_accepted());
+    }
+
+    #[test]
+    fn a_failed_save_stops_the_install_and_shows_the_kept_draft() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = ready_to_install(root.path(), |s| {
+            s.tasks.inputs.title = TextEdit::new("Collect Northwind samples");
+            s.go_home();
+        });
+        let lock = block_task_store(root.path(), "task-overrides.json");
+
+        assert!(!install_app(&mut rt, hang_guard));
+        assert!(!rt.state.updates.applying);
+        assert_eq!(rt.state.view, View::Tasks);
+        assert_eq!(
+            rt.state.tasks.inputs.title.text,
+            "Collect Northwind samples"
+        );
+        assert_kept_notice(&rt);
+
+        fs::remove_dir(lock).unwrap();
+        assert!(install_app(&mut rt, hang_guard));
+        assert_eq!(
+            saved_task_text(root.path()).0.as_deref(),
+            Some("Collect Northwind samples")
+        );
+    }
+
+    #[test]
+    fn an_empty_title_stops_the_install_and_says_why() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = ready_to_install(root.path(), |s| {
+            s.tasks.inputs.title = TextEdit::new("  ");
+            s.go_home();
+        });
+
+        assert!(!install_app(&mut rt, hang_guard));
+        assert_eq!(rt.state.view, View::Tasks);
+        assert_eq!(
+            rt.state.tasks.ui.error.as_deref(),
+            Some("A task needs some text.")
+        );
+    }
+
+    #[test]
+    fn an_install_that_is_no_longer_ready_after_the_save_does_not_start() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = ready_to_install(root.path(), |s| {
+            s.tasks.inputs.title = TextEdit::new("Collect Northwind samples");
+        });
+        let (started, installer) = std::sync::mpsc::channel();
+        rt.update(|s, _| {
+            let _ = s.install_update_with(move |_| {
+                let _ = started.send(());
+                Err("Stand-in installer".into())
+            });
+            s.updates.status.phase = sidenote::updates::Phase::Checking;
+        });
+        drain_task_updates(&mut rt, hang_guard);
+        rt.frame(0.2);
+
+        assert!(installer.recv().is_err());
+        assert!(!rt.state.updates.applying);
+        assert_eq!(
+            saved_task_text(root.path()).0.as_deref(),
+            Some("Collect Northwind samples")
+        );
+    }
+
+    #[test]
+    fn an_automatic_install_saves_the_open_task_then_goes_ahead() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = ready_to_install(root.path(), |s| {
+            s.tasks.inputs.title = TextEdit::new("Collect Contoso samples");
+            s.go_home();
+        });
+
+        let admitted = ask_to_install(&mut rt);
+        drain_task_updates(&mut rt, hang_guard);
+        rt.frame(0.2);
+        assert_eq!(admitted.try_recv(), Ok(true));
+        assert!(rt.state.updates.applying);
+        assert_eq!(rt.state.view, View::Home);
+        assert_eq!(
+            saved_task_text(root.path()).0.as_deref(),
+            Some("Collect Contoso samples")
+        );
+    }
+
+    #[test]
+    fn an_automatic_install_waits_for_a_draft_it_cannot_save_and_leaves_the_page_alone() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = ready_to_install(root.path(), |s| {
+            s.tasks.inputs.title = TextEdit::new("  ");
+            s.go_home();
+        });
+        assert_eq!(ask_to_install(&mut rt).try_recv(), Ok(false));
+        assert_eq!(rt.state.view, View::Home);
+        assert_eq!(rt.state.tasks.ui.error, None);
+
+        rt.update(|s, _| s.tasks.inputs.title = TextEdit::new("Collect Fabrikam samples"));
+        block_task_store(root.path(), "task-overrides.json");
+        let admitted = ask_to_install(&mut rt);
+        drain_task_updates(&mut rt, hang_guard);
+        rt.frame(0.2);
+        assert!(admitted.try_recv().is_err());
+        assert!(rt.state.tasks.closing.is_none());
+        assert!(!rt.state.updates.applying);
+        assert_eq!(rt.state.view, View::Home);
+        assert_eq!(rt.state.tasks.inputs.title.text, "Collect Fabrikam samples");
     }
 
     #[test]
