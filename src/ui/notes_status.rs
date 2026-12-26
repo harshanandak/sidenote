@@ -231,10 +231,32 @@ fn before_notes(session: &core::meeting_parts::Meeting) -> bool {
     session.phase != core::meeting_parts::Phase::Ended || session.parts.is_empty()
 }
 
+pub(super) fn pending_sessions(root: &Path) -> Option<std::collections::HashSet<String>> {
+    let (sessions, _) = core::meeting_parts::list_undamaged(root).ok()?;
+    Some(
+        sessions
+            .into_iter()
+            .filter(before_notes)
+            .map(|session| session.id)
+            .collect(),
+    )
+}
+
 pub fn job(s: &State, m: &Meeting) -> Option<Job> {
     if session(s, &m.id).as_ref().is_some_and(before_notes) {
         return None;
     }
+    saved_job(s, m)
+}
+
+pub(super) fn list_job(s: &State, m: &Meeting) -> Option<Job> {
+    if s.pending_sessions.contains(&m.id) {
+        return None;
+    }
+    saved_job(s, m)
+}
+
+fn saved_job(s: &State, m: &Meeting) -> Option<Job> {
     if m.device.is_some() || (!m.has_summary() && !m.draft_raw.is_empty()) {
         return None;
     }

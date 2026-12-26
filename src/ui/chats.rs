@@ -1525,7 +1525,7 @@ fn history_list(s: &State, p: Palette) -> El {
                                     .children(entry.pinned.then(|| dot(Space::X6, p.ok)))
                                     .child(
                                         roles::NAME
-                                            .line(entry.title.clone(), p.ink)
+                                            .choice_name(&entry.title, p.ink)
                                             .grow(Space::X1),
                                     ),
                             )

@@ -4800,9 +4800,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 true,
             )
         }
-        (Some(panel), Some((list, detail))) => {
-            (Some(pane_edge(panel, p).w(detail.width)), list.width, false)
-        }
+        (Some(panel), Some((list, detail))) => (
+            Some(pane_edge(panel, p, "tasks-top").w(detail.width)),
+            list.width,
+            false,
+        ),
         (None, _) => (None, width, false),
     };
     let mut hidden_menus = Vec::new();

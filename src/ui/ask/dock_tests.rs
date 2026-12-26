@@ -9,7 +9,7 @@ use sidenote::core::{
 use std::cell::Cell;
 
 thread_local! {
-    pub(super) static FIRST_MODEL_LABEL: Cell<Option<&'static str>> = const { Cell::new(None) };
+    pub(super) static MODEL_LABELS: Cell<&'static [&'static str]> = const { Cell::new(&[]) };
 }
 
 pub(super) fn home(size: (f32, f32)) -> Runtime<State> {
@@ -275,6 +275,12 @@ fn ask_picker_shows_no_tooltip_for_a_model_that_fits() {
     });
     settle(&mut rt);
     let key = model_key(0);
+    rt.update(|_, tx| tx.focus(key.as_str(), true));
+    settle(&mut rt);
+    let short = element(&rt, &key);
+    assert!(short.focus_visible && !short.text_cut);
+    assert_eq!(short.accessible_name, short.label);
+    assert!(rt.help_tooltip().is_none());
     let (x, y) = rt.find(&key).unwrap();
     rt.pointer_move(x, y);
     rt.frame(0.0);
@@ -287,7 +293,7 @@ fn ask_picker_shows_no_tooltip_for_a_model_that_fits() {
 fn ask_picker_shows_the_full_tooltip_for_a_clipped_model() {
     const LABEL: &str = "Synthetic model with a deliberately long name and a distinct final suffix";
     let mut rt = home((360.0, 800.0));
-    FIRST_MODEL_LABEL.set(Some(LABEL));
+    MODEL_LABELS.set(&[LABEL]);
     rt.update(|s, _| {
         s.runner_open = true;
         s.ask_settings.picker_page = PickerPage::Models("Claude Code");
@@ -299,9 +305,79 @@ fn ask_picker_shows_the_full_tooltip_for_a_clipped_model() {
     rt.frame(0.0);
     assert!(rt.help_tooltip().is_none());
     rt.frame(rt.help_delay + 0.1);
-    FIRST_MODEL_LABEL.set(None);
+    MODEL_LABELS.set(&[]);
     assert!(element(&rt, &key).hover > 0.0);
     assert_eq!(rt.help_tooltip().map(|(text, _)| text), Some(LABEL));
+}
+
+#[test]
+fn focused_model_rows_keep_distinct_endings_and_full_accessible_names() {
+    const NAMES: &[&str] = &[
+        "Northwind/shared-model-with-a-long-prefix-for-multiple-variants#low",
+        "Northwind/shared-model-with-a-long-prefix-for-multiple-variants#high",
+    ];
+    for width in [360.0, 1280.0] {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let mut rt = home((width, 900.0));
+            MODEL_LABELS.set(NAMES);
+            rt.update(|s, _| {
+                s.theme_mode = mode;
+                s.runner_open = true;
+                s.ask_settings.picker_page = PickerPage::Models("Codex");
+            });
+            settle(&mut rt);
+            let [left, top, w, h] = element(&rt, "ask-model-picker-menu").rect;
+            assert!(left >= 0.0 && left + w <= width && top >= 0.0 && top + h <= 900.0);
+            for (index, &name) in NAMES.iter().enumerate() {
+                let key = model_key(index);
+                rt.update(|_, tx| tx.focus(key.as_str(), true));
+                settle(&mut rt);
+                let row = element(&rt, &key);
+                assert!(row.focused && row.focus_visible && row.text_cut);
+                assert_eq!(row.accessible_name.as_deref(), Some(name));
+                let [x, y, rw, rh] = row.rect;
+                assert!(x >= left && x + rw <= left + w && y >= top && y + rh <= top + h);
+                let offsets: Vec<_> = (0..rw as usize)
+                    .filter_map(|dx| rt.text_offset_at(&key, x + dx as f32, y + rh / 2.0))
+                    .collect();
+                for byte in name.find('#').unwrap()..name.len() {
+                    assert!(
+                        offsets.contains(&byte),
+                        "missing suffix byte {byte} in {name}"
+                    );
+                }
+            }
+            MODEL_LABELS.set(&[]);
+        }
+    }
+}
+
+#[test]
+fn unchecked_auto_has_agent_hover_fill_before_keyboard_navigation() {
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        let mut rt = home((1280.0, 900.0));
+        rt.poll = None;
+        rt.update(|s, _| {
+            s.theme_mode = mode;
+            let (_, runner, models, _) = picker_group(s, "Codex").unwrap();
+            s.ask_settings.pick = Some((runner, models[0].1.clone()));
+        });
+        settle(&mut rt);
+        click(&mut rt, "ask-options");
+        click(&mut rt, "ask-options-model");
+        let hover = |rt: &mut Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_move(x, y);
+            settle(rt);
+            element(rt, key)
+        };
+        let auto = hover(&mut rt, super::PICKER_DEFAULT_KEY);
+        assert!(auto.focused && !auto.focus_visible && !auto.item_selected);
+        let agent = hover(&mut rt, "ask-model-picker-agent-Local");
+        assert!(agent.hover > 0.0 && auto.hover > 0.0);
+        assert!(agent.effective_fill.is_some());
+        assert_eq!(auto.effective_fill, agent.effective_fill);
+    }
 }
 
 #[test]
@@ -1973,6 +2049,89 @@ fn scoped_ask_stop_clear_poll_and_late_answer_isolation() {
         Some("All notes question")
     );
     isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn recording_ask_placeholder_fits_beside_the_capsule() {
+    use crate::ui::{SCENE_LINES, SCENE_NOTES, live::LiveTab, scene_live};
+
+    let _scoped = crate::test_paths::scoped();
+    for width in [360.0, 390.0, 480.0] {
+        let mut state = State::new();
+        scene_live(&mut state, SCENE_NOTES, SCENE_LINES);
+        state.live.as_mut().unwrap().tab = LiveTab::Transcript;
+        state.ask_settings.recording = true;
+        assert!(state.ask_current_live());
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (width, 900.0),
+            Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        settle(&mut rt);
+        let capsule = element(&rt, "recording-logo-pill").rect;
+        let input = element(&rt, "ask-input").rect;
+        assert!(capsule[0] + capsule[2] <= input[0] + 0.5);
+        let (label, placeholder) = ask_field_a11y(&rt);
+        assert_eq!(label.as_deref(), Some("Ask about this meeting"));
+        let placeholder = placeholder.unwrap();
+        if width == 480.0 {
+            assert_eq!(placeholder, "\u{2009}Ask about this meeting");
+        }
+        let style = super::roles::control_style(rune::TextStyle::new(13.5, 400.0).lh(20.0));
+        let lines = rune::text::measure_line_metrics(&placeholder, style, Some(input[2]));
+        assert_eq!(lines.len(), 1, "{width}: {placeholder:?} in {input:?}");
+    }
+}
+
+#[test]
+fn project_ask_keeps_a_readable_token_and_fitting_placeholder() {
+    let _scoped = crate::test_paths::scoped();
+    let name = "Continental Maritime Logistics Platform Redesign 2026";
+    for width in [360.0, 1280.0] {
+        let mut state = State::new();
+        state.config.features.projects = true;
+        scene_agents(&mut state, ALL_AGENTS);
+        seed_scope_catalog(&mut state);
+        let id = "proj-atlas-111111";
+        state.areas.catalog.projects.get_mut(id).unwrap().name = name.into();
+        state.open_project_detail(Some(id.into()));
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (width, 900.0),
+            Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        settle(&mut rt);
+        let token = element(&rt, "ask-scope-token");
+        assert_eq!(
+            token.label.as_deref(),
+            Some(format!("Ask scope: {name}").as_str())
+        );
+        let text = format!("@{name}");
+        let prefix = format!("{}/", token.path);
+        let title = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                !e.exiting
+                    && e.path.starts_with(&prefix)
+                    && e.text.as_deref() == Some(text.as_str())
+            })
+            .unwrap();
+        assert!(title.rect[2] >= 110.0, "{width}: {:?}", title.rect);
+        assert!(token.rect[0] >= 0.0 && token.rect[0] + token.rect[2] <= width);
+        let expected = if width == 360.0 {
+            "Ask about this project".to_owned()
+        } else {
+            format!("Ask about {name}")
+        };
+        let (label, placeholder) = ask_field_a11y(&rt);
+        assert_eq!(label.as_deref(), Some(expected.as_str()));
+        assert_eq!(placeholder, Some(format!("\u{2009}{expected}")));
+    }
 }
 
 #[test]
