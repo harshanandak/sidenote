@@ -1662,26 +1662,40 @@ mod tests {
         assert!(last.visible[3] >= last.rect[3] - 0.5 && last.rect[3] > 0.0);
         rt.update(|_, tx| tx.focus(TRANSCRIPT_SCROLL, true));
         settle_transcript(&mut rt);
-        rt.key(rune::Key::PageUp.into());
-        settle_transcript(&mut rt);
-        assert_eq!(rt.scroll_pinned(TRANSCRIPT_SCROLL), Some(false));
-        assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(false));
-        let anchor = rt
-            .elements()
-            .into_iter()
-            .find(|el| {
-                !el.exiting
-                    && el.visible[3] > 0.0
-                    && el
-                        .key
-                        .as_deref()
-                        .is_some_and(|k| k.starts_with("live-line-"))
-            })
-            .unwrap();
-        append(&mut rt);
-        assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(false));
-        let after = transcript_element(&rt, anchor.key.as_deref().unwrap());
-        assert!((after.rect[1] - anchor.rect[1]).abs() < 0.5);
+        for wheel in [false, true] {
+            rt.update(|_, tx| tx.scroll_to_bottom_instant(TRANSCRIPT_SCROLL));
+            settle_transcript(&mut rt);
+            assert_eq!(rt.scroll_pinned(TRANSCRIPT_SCROLL), Some(true));
+            if wheel {
+                let [x, y, w, h] = transcript_element(&rt, TRANSCRIPT_SCROLL).visible;
+                rt.wheel(x + w / 2.0, y + h / 2.0, 300.0);
+            } else {
+                rt.key(rune::Key::PageUp.into());
+            }
+            settle_transcript(&mut rt);
+            assert_eq!(
+                rt.scroll_pinned(TRANSCRIPT_SCROLL),
+                Some(false),
+                "wheel {wheel}"
+            );
+            assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(false));
+            let anchor = rt
+                .elements()
+                .into_iter()
+                .find(|el| {
+                    !el.exiting
+                        && el.visible[3] > 0.0
+                        && el
+                            .key
+                            .as_deref()
+                            .is_some_and(|k| k.starts_with("live-line-"))
+                })
+                .unwrap();
+            append(&mut rt);
+            assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(false));
+            let after = transcript_element(&rt, anchor.key.as_deref().unwrap());
+            assert!((after.rect[1] - anchor.rect[1]).abs() < 0.5);
+        }
     }
 
     #[test]
