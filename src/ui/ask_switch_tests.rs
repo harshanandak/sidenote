@@ -10488,6 +10488,41 @@ fn a_refresh_while_a_meeting_opens_still_shows_its_notes() {
 }
 
 #[test]
+fn citation_return_survives_a_second_read_of_the_same_chat_only() {
+    if in_parent("citation_return_survives_a_second_read_of_the_same_chat_only") {
+        return;
+    }
+    let mut rt = page();
+    let s = &mut rt.state;
+    s.store
+        .save(
+            MEETING,
+            &Saved {
+                messages: long_ask_thread("first")
+                    .into_iter()
+                    .chain(long_ask_thread("second"))
+                    .collect(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    s.begin_meeting_switch(MEETING);
+    let key = s.msg_key(1);
+    s.return_to_answer(key.clone());
+    s.reload_saved();
+    s.finish_meeting_switch();
+    assert_eq!(s.saved.messages.len(), 4);
+    assert_eq!(s.pending_thread.as_ref().unwrap().key, key);
+
+    s.begin_meeting_switch(MEETING);
+    s.return_to_answer(key.clone());
+    s.set_ask_scope(true);
+    s.pending_thread = None;
+    s.finish_meeting_switch();
+    assert!(s.pending_thread.as_ref().is_none_or(|p| p.key != key));
+}
+
+#[test]
 fn citation_return_survives_a_refresh_before_the_saved_read_finishes() {
     if in_parent("citation_return_survives_a_refresh_before_the_saved_read_finishes") {
         return;

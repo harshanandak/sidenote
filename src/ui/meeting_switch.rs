@@ -99,6 +99,12 @@ impl State {
             && self
                 .current()
                 .is_some_and(|m| !m.notes.is_empty() && !m.has_summary());
+        let return_key = self
+            .meeting_switch
+            .pending
+            .take()
+            .filter(|old| old.id == id && old.key == key && old.thread == thread)
+            .and_then(|old| old.return_key);
         let store = self.store.clone();
         let wake = self.waker.clone();
         let (send, reply) = mpsc::channel();
@@ -113,6 +119,9 @@ impl State {
             opening,
             return_key: None,
         });
+        if let Some(key) = return_key {
+            self.return_to_answer(key);
+        }
         if std::thread::Builder::new()
             .name("meeting-switch".into())
             .spawn(move || {
