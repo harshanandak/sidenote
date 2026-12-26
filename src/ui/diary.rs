@@ -1552,7 +1552,7 @@ pub fn feed(s: &State, k: &Kit, p: Palette, narrow: bool, _layer: &mut Vec<El>) 
                 .min_h(0.0)
                 .items_start()
                 .gap(48.0)
-                .child(super::ask::page_scroll(s, timeline, "check-scroll").h_full())
+                .child(super::widgets::scroll(timeline, "check-scroll").h_full())
                 .child(
                     col().w(320.0).h_full().min_h(0.0).pt(24.0).child(
                         super::widgets::scroll(rail(s, &followups, p), "diary-rail-scroll")
@@ -1609,7 +1609,7 @@ pub fn feed(s: &State, k: &Kit, p: Palette, narrow: bool, _layer: &mut Vec<El>) 
         if embedded {
             page.child(days)
         } else {
-            page.child(super::ask::page_scroll(s, days, "check-scroll"))
+            page.child(super::widgets::scroll(days, "check-scroll"))
         }
     }
 }
