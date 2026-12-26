@@ -230,7 +230,6 @@ mod tests {
             nav::Page::Memory => {
                 s.memory_open = true;
                 s.memory.migrated = true;
-                s.memory.browse = true;
                 s.memory.records.push(serde_json::from_value(json!({
                     "id": "demo-record", "type": "decision", "text": "Synthetic decision", "project": "Demo",
                     "people": [], "sources": [], "first_seen": null, "last_confirmed": null,

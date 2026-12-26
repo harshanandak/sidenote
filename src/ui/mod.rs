@@ -4205,22 +4205,6 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-fn page_actions(s: &State, p: theme::Palette) -> Option<El> {
-    (s.on_memory() && s.memory.browse).then(|| {
-        let crumb = widgets::breadcrumb("Memory", "All", "memory-breadcrumb", p, |s| {
-            s.close_record();
-            s.memory.browse = false;
-        });
-        row()
-            .items_center()
-            .min_w(0.0)
-            .w_full()
-            .px(14.0)
-            .py(4.0)
-            .child(crumb)
-    })
-}
-
 const TITLEBAR_H: f32 = 48.0;
 
 fn hub_placeholder(s: &State, p: theme::Palette, hub: nav::HubPage) -> El {
@@ -4597,7 +4581,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .hold_landing_width()
         .fill(p.bg)
         .children(over.is_some().then(|| header_space(s)))
-        .children((!on_hex).then(|| page_actions(s, p)).flatten())
         .children(screen_recording::bar(s, p))
         .children(updates::recorder_gap_notice(s, p))
         .children(call_question::bar(s, p));
