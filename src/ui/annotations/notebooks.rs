@@ -33,6 +33,7 @@ impl State {
                 self.annotations.notebooks.books = books;
                 self.annotations.notebooks.error = None;
                 self.annotations.notebooks.loaded = true;
+                self.load_book_images();
                 self.prune_dragging();
             }
             Err(e) => {
@@ -339,6 +340,7 @@ impl State {
         }
     }
     pub(in crate::ui) fn load_book_images(&mut self) {
+        self.annotations.pictures.book_validation = None;
         self.annotations.notebooks.images.clear();
         self.annotations.notebooks.images_seq =
             self.annotations.notebooks.images_seq.wrapping_add(1);
@@ -349,14 +351,15 @@ impl State {
             return;
         };
         let wake = self.waker.clone().unwrap_or_else(|| Arc::new(|| {}));
+        let seq = self.annotations.notebooks.images_seq;
         if rune::tooling::headless_run().is_some() {
-            match book_images(&doc, wake, true) {
-                Ok(images) => self.annotations.notebooks.images = images,
-                Err(e) => self.annotations.status = e,
-            }
+            self.apply_annotations(Msg::NotebookImages {
+                book_id,
+                seq,
+                result: book_images(&doc, wake, true),
+            });
             return;
         }
-        let seq = self.annotations.notebooks.images_seq;
         let sender = self.events_tx.clone();
         std::thread::spawn(move || {
             let result = book_images(&doc, wake.clone(), false);
@@ -956,13 +959,11 @@ fn note_page(s: &State, book: &Notebook, width: f32, p: Palette, mut page: El) -
             p,
         ));
     };
-    if let Err(e) = notebook::validate(doc) {
-        return page.child(error_state(
-            "This notebook note needs review",
-            &e.to_string(),
-            None,
-            p,
-        ));
+    let Some(validation) = &s.annotations.pictures.book_validation else {
+        return page.child(roles::SMALL.wrap("Loading approved frames...", p.soft));
+    };
+    if let Err(e) = validation {
+        return page.child(error_state("This notebook note needs review", e, None, p));
     }
     let reading = notebook::reading_value(doc);
     if !s.annotations.notebooks.editing.is_empty() {
@@ -1278,7 +1279,6 @@ pub(in crate::ui) fn scene(s: &mut State, name: &str) {
     if name != "notebooks" {
         s.open_notebook(&book.id);
         s.annotations.notebooks.note_open = name == "notebook-note" || name == "share-confirmation";
-        s.load_book_images();
     }
     if name == "share-confirmation" {
         let path = s

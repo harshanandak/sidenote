@@ -753,51 +753,8 @@ impl State {
         );
         self.annotations.status.clear();
         self.annotations.editing.clear();
-        self.prepare_annotation_preview();
-    }
-    pub(super) fn prepare_annotation_preview(&mut self) {
-        self.annotations.preview = None;
         self.annotations.preview_images.clear();
-        let Some(review) = &self.annotations.review else {
-            return;
-        };
-        if !review.iter().any(|f| f.included) {
-            return;
-        }
-        let Some(c) = self
-            .annotations
-            .captures
-            .iter()
-            .find(|c| Some(&c.folder) == self.annotations.selected.as_ref())
-        else {
-            return;
-        };
-        let result = (|| {
-            let preview = media::prepare(c, review, &self.store.root)?;
-            let cache = ImageCache::new(self.waker.clone().unwrap_or_else(|| Arc::new(|| {})));
-            for frame in &preview.approval.frames {
-                let bytes = file_reads::read(
-                    &preview.folder.join(&frame.marked),
-                    annotations::IMAGE_MAX_BYTES,
-                )?;
-                if blake3::hash(&bytes).to_hex().as_str()
-                    != preview.approval.file_hashes[&frame.marked]
-                {
-                    return Err(std::io::Error::other("Review image changed."));
-                }
-                let image = cache.load(bytes);
-                image
-                    .wait()
-                    .map_err(|e| std::io::Error::other(e.to_string()))?;
-                self.annotations.preview_images.insert(frame.index, image);
-            }
-            preview.verify_preview()?;
-            Ok::<_, std::io::Error>(preview)
-        })();
-        match result {
-            Ok(preview) => self.annotations.preview = Some(preview),
-            Err(e) => self.annotations.status = e.to_string(),
-        }
+        self.prepare_annotation_preview();
     }
     fn send_annotation(&mut self, retry: bool) {
         if rune::tooling::headless_run().is_some() {
@@ -887,23 +844,6 @@ impl State {
             })();
             guard.finish(Msg::Finished { id, result });
         });
-    }
-    pub(super) fn load_annotation_note_images(&mut self) {
-        let Some(a) = &self.annotations.approved else {
-            return;
-        };
-        let cache = ImageCache::new(self.waker.clone().unwrap_or_else(|| Arc::new(|| {})));
-        for f in &a.approval.frames {
-            if let Ok(bytes) =
-                file_reads::read(&a.folder.join(&f.marked), annotations::IMAGE_MAX_BYTES)
-            {
-                let image = cache.load(bytes);
-                if rune::tooling::headless_run().is_some() {
-                    let _ = image.wait();
-                }
-                self.annotations.note_images.insert(f.index, image);
-            }
-        }
     }
     fn edit_annotation_note(&mut self) {
         let Some(note) = &self.annotations.note else {
@@ -1159,18 +1099,31 @@ pub(super) fn review_page(
         if !included {
             continue;
         }
-        let image = s.annotations.preview_images.get(&index);
+        let Some(image) = s.annotations.preview_images.get(&index) else {
+            if s.annotations.pictures.preview.is_some() {
+                page = page.child(roles::SMALL.wrap("Preparing review frame...", p.soft));
+            }
+            continue;
+        };
         let height = image
-            .and_then(Image::size)
+            .size()
             .map_or(width * 0.5625, |[w, h]| width * h as f32 / w as f32);
         let mut canvas = el()
             .key(format!("review-image-{index}"))
             .w(width)
             .h(height)
             .role("img")
-            .label("Baked redacted frame with numbered marks");
-        if let Some(image) = image {
-            canvas = canvas.pixels(image.pixels());
+            .label("Baked redacted frame with numbered marks")
+            .pixels(image.pixels());
+        if s.annotations.pictures.preview.is_some() {
+            for b in &review.masks {
+                canvas = canvas.child(
+                    el().absolute(b[0] * width, b[1] * height)
+                        .w(b[2] * width)
+                        .h(b[3] * height)
+                        .fill(rune::Color::BLACK),
+                );
+            }
         }
         if let Some((dragging, b)) = s.annotations.dragging
             && dragging == index
@@ -1224,7 +1177,11 @@ fn note_image(s: &State, index: u64, width: f32, p: Palette) -> El {
             .role("img")
             .label("Approved redacted frame with numbered marks");
     }
-    roles::SMALL.wrap("Loading approved frame...", p.soft)
+    if s.annotations.pictures.note.is_some() {
+        roles::SMALL.wrap("Loading approved frame...", p.soft)
+    } else {
+        roles::SMALL.wrap(PICTURE_MISSING_TEXT, p.soft)
+    }
 }
 pub(super) fn note_page(s: &State, width: f32, p: Palette, mut page: El) -> El {
     let mut actions = row().gap(12.0).items_center().flex_wrap().child(
