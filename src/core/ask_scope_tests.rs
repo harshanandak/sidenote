@@ -408,6 +408,15 @@ fn summary_versions_follow_the_selected_meeting_in_both_scopes() {
             all_meetings_context(meetings).text,
             context_for_scope(meetings, AskScope::Meeting(m.id.clone())).text,
             crate::core::ask::prompt("", m, &[]),
+            crate::core::companies::CompanyData {
+                people: vec![],
+                meetings: vec![m],
+                open: vec![],
+                ours: vec![],
+                decisions: vec![],
+            }
+            .ask_context(&[], &Pipeline::default(), &Projects::default())
+            .text,
         ]
     };
     let original = contexts(&meeting);

@@ -975,6 +975,25 @@ fn point_edit_changes_background_metadata_and_only_its_meeting_stamp() {
     }
     assert!(!stamps.same(&before, &mut incoming, &after));
     assert!(!TextStamps::default().same(&before, &mut incoming, &after));
+    let edited = index_catalog(&after, 1, false).unwrap();
+    assert_eq!(
+        edited.query("Updated").next().unwrap().meeting_id,
+        "100-200"
+    );
+    assert!(
+        !edited
+            .query("Original")
+            .any(|hit| hit.meeting_id == "100-200")
+    );
+    store
+        .revert_to_original(&[(point, store.current(point).unwrap())])
+        .unwrap();
+    let (restored, mut reverted, final_metadata) = read();
+    assert!(updated != final_metadata);
+    assert!(!incoming.same(&after, &mut reverted, &restored));
+    let original = index_catalog(&restored, 2, false).unwrap();
+    assert!(original.query("Updated").next().is_none());
+    assert_eq!(original.query("Original").count(), 2);
 }
 
 #[cfg(test)]
