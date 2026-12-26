@@ -33,11 +33,13 @@ mod import;
 #[path = "../../tests/common/isolated_process.rs"]
 mod isolated_process;
 pub(crate) mod kit;
+mod launch_writer;
 mod list;
 mod live;
 mod mcp_connect;
 mod meeting;
 mod meeting_delete;
+mod meeting_switch;
 mod memory;
 pub(crate) mod models;
 mod more;
@@ -518,6 +520,7 @@ pub struct State {
     pub config: core::Config,
     pub feature_error: Option<String>,
     pub meetings: Vec<Meeting>,
+    text_stamps: refresh::TextStamps,
     pub note_catalog: core::note_catalog::Catalog,
     note_catalog_sources: refresh::RetainedNoteSources,
     pub scan_errors: Vec<String>,
@@ -542,6 +545,7 @@ pub struct State {
     hovered_meeting: Option<String>,
     pub store: StateStore,
     pub saved: Saved,
+    meeting_switch: meeting_switch::Switch,
     pub notice: Option<String>,
     annotation_start_notice: Option<String>,
     pub transcript_original: bool,
@@ -592,6 +596,7 @@ pub struct State {
     /// The launch search for AI tools has not answered yet.
     launch_runners_pending: bool,
     launch_deferred_done: bool,
+    launch_writer: launch_writer::Writer,
     launch_guard: core::launch_snapshot::GenerationGuard,
     /// The sidebar is open (else a rail of icons). The view folds it once for a narrow window,
     /// so both are cells.
@@ -729,13 +734,6 @@ impl State {
         if self.launch_preview.is_some() {
             return;
         }
-        let existing = core::launch_snapshot::Snapshot::load_default()
-            .map(|s| s.generation)
-            .unwrap_or(0);
-        let generation = existing.max(self.launch_guard.current()) + 1;
-        if !self.launch_guard.admit(generation) {
-            return;
-        }
         let (width, height) = if self.app_w.get() >= 360.0 && self.app_h.get() >= 480.0 {
             (self.app_w.get(), self.app_h.get())
         } else {
@@ -749,13 +747,13 @@ impl State {
         let snapshot = core::launch_snapshot::capture(
             &self.meetings,
             &self.nav.meeting_project,
-            generation,
+            self.launch_guard.current(),
             width,
             height,
             theme_mode,
             Some(!self.sidebar_open.get()),
         );
-        let _ = snapshot.write_to(&core::launch_snapshot::default_path());
+        self.launch_writer.submit(snapshot);
     }
 
     fn load_deferred_init(
@@ -1114,6 +1112,8 @@ impl State {
             hovered_meeting: None,
             store,
             saved: Saved::default(),
+            text_stamps: Default::default(),
+            meeting_switch: Default::default(),
             notice: None,
             annotation_start_notice: None,
             transcript_original: false,
@@ -1148,6 +1148,7 @@ impl State {
             launch_preview: preview.as_ref().map(|s| s.generation),
             launch_runners_pending: previewing,
             launch_deferred_done: !previewing,
+            launch_writer: Default::default(),
             launch_guard: core::launch_snapshot::GenerationGuard::new(
                 preview.as_ref().map_or(0, |s| s.generation),
             ),
@@ -1294,6 +1295,8 @@ impl State {
     }
 
     fn load_saved(&mut self) {
+        self.meeting_switch.cancel();
+        self.refresh_transcript_status();
         if let Some(scope) = self.active_scoped_ask().cloned() {
             let (key, saved) = self.load_scoped_ask_saved(&scope);
             self.saved = saved;
@@ -1977,7 +1980,7 @@ impl State {
         self.cancel_pending_task_open();
         self.companies.close_page();
         self.annotations.open = false;
-        self.leave_project_ask();
+        let restored_scope = self.restore_project_scope();
         self.hub.open = None;
         self.view = tasks::View::Meetings;
         self.check_open = false;
@@ -1989,6 +1992,9 @@ impl State {
         self.keyboard = false;
         if self.selected.as_deref() == Some(id) {
             self.switch_question_draft(from, self.question_owner());
+            if restored_scope {
+                self.begin_meeting_switch(id);
+            }
             response_time::superseded(timing.defer());
             return;
         }
@@ -1998,21 +2004,12 @@ impl State {
         self.sync_meeting_step_selection();
         self.probe_annotation_recording();
         self.ask_settings.saved_all = false;
-        self.refresh_speaker_suggestions();
+        self.meeting_ui.suggestions = Default::default();
         self.meeting_ui.rail = meeting::reading::RailVisit::default();
         self.meeting_ui.status_open = false;
         self.transcript_filter = TextEdit::new("");
         self.transcript_jump = TextEdit::new("");
-        self.meeting_tab = if self
-            .current()
-            .is_some_and(|m| !m.notes.is_empty() && !m.has_summary())
-            && core::meeting_parts::read(&core::state_dir(), id).is_ok_and(|m| {
-                m.is_some_and(|m| m.parts.is_empty() && m.pending_start_ms.is_none())
-            }) {
-            meeting::Tab::Notes
-        } else {
-            meeting::Tab::Summary
-        };
+        self.meeting_tab = meeting::Tab::Summary;
         self.more_menu = None;
         self.highlight = None;
         self.back = None;
@@ -2024,7 +2021,7 @@ impl State {
         self.close_project_form();
         self.thread_hidden = false;
         self.pending_scroll = None;
-        self.load_saved();
+        self.begin_meeting_switch(id);
         self.acknowledge_floating_draft();
         if let Some(n) = self.notes_row_position(id) {
             self.put_cursor(n);
@@ -3077,11 +3074,13 @@ impl State {
                     }
                     return;
                 }
+                self.refresh_transcript_status();
                 let Some(data) = result.data else {
                     return;
                 };
                 let refresh::Data {
                     mut meetings,
+                    mut text_stamps,
                     note_catalog_read,
                     short_recordings,
                     retained,
@@ -3096,7 +3095,7 @@ impl State {
                     saved,
                     profile,
                     check,
-                    notes_jobs,
+                    mut notes_jobs,
                     recent_meeting,
                     ..
                 } = *data;
@@ -3108,7 +3107,11 @@ impl State {
                     }
                 }
                 self.cancel_missing_summary(known, &meetings, &retained);
-                let mut content_changed = !same_catalog(&self.meetings, &meetings);
+                let mut content_changed =
+                    !self
+                        .text_stamps
+                        .same(&self.meetings, &mut text_stamps, &meetings);
+                self.text_stamps = text_stamps;
                 observe_refreshed(RefreshedStage::Catalog);
                 if content_changed {
                     let previous = std::mem::replace(&mut self.meetings, meetings);
@@ -3188,6 +3191,11 @@ impl State {
                     self.ask_settings.last_end_ms = Some(ended);
                     self.ask_settings.last_live = Some(source);
                 }
+                notes_status::reconcile_progress(
+                    &self.store.root,
+                    &self.ai_notes.jobs,
+                    &mut notes_jobs,
+                );
                 self.ai_notes.jobs = notes_jobs;
                 self.scan_errors = errors;
                 if result.options.people {
@@ -3293,6 +3301,7 @@ impl State {
                     let _speakers = perf::part(perf::Source::Speakers);
                     self.refresh_speaker_suggestions();
                 }
+                self.meeting_switch.remember(saved, result.generation);
                 observe_refreshed(RefreshedStage::Snapshot);
             }
             Event::ChatProgress {
@@ -3617,23 +3626,6 @@ fn observe_refreshed(part: RefreshedStage) {
     }
 }
 
-fn same_catalog(a: &[Meeting], b: &[Meeting]) -> bool {
-    a.len() == b.len()
-        && a.iter().zip(b).all(|(x, y)| {
-            x.id == y.id
-                && x.folder == y.folder
-                && x.device == y.device
-                && x.started == y.started
-                && x.title == y.title
-                && x.minutes == y.minutes
-                && x.summary_raw == y.summary_raw
-                && x.draft_raw == y.draft_raw
-                && x.transcript_raw == y.transcript_raw
-                && x.routed_revision == y.routed_revision
-                && x.notes == y.notes
-        })
-}
-
 fn setup(s: &mut State, waker: Waker) {
     if rune::tooling::headless_run().is_some() {
         return;
@@ -3717,6 +3709,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
     let visibility = *core::meeting_delete::read_visibility();
     let mut changed = !s.asks.is_empty() && s.cancel_stale_asks(visibility);
     changed |= s.chats.cancel_visibility_stale_run(visibility);
+    changed |= s.poll_meeting_switch();
     // Keep timing log writes outside the event drain's budget.
     s.recording_timing.deferred = Some(Vec::new());
     let deadline = Instant::now() + Duration::from_millis(4);
@@ -3728,7 +3721,9 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
         if let Some(snapshot) = s.scan_tx.as_ref().and_then(|h| h.take()) {
             changed |= snapshot.data.is_some();
             let _part = perf::part(perf::Source::Refreshed);
+            let before = s.transcribe.status.as_ref().map(|(_, status)| *status);
             apply(s, Event::Refreshed(snapshot), tx);
+            changed |= before != s.transcribe.status.as_ref().map(|(_, status)| *status);
             recording_timing::observe_ui(s);
         }
         if let Some(relay) = s.scan_tx.as_ref().and_then(|h| h.take_relay()) {
@@ -8219,6 +8214,7 @@ mod tasks_advanced_scene_tests {
             Box::new(refresh::Data {
                 meetings: vec![],
                 note_catalog_read: None,
+                text_stamps: Default::default(),
                 search_index: None,
                 short_recordings: None,
                 recent_meeting: None,

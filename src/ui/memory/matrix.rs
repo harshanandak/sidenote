@@ -910,7 +910,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
         .label(format!(
             "Memory matrix. Arrow keys move. Enter opens. {selected_label}"
         ))
-        .focus_return("memory-layout-List")
+        .focus_return("memory-layout")
         .on_key(grid_key)
         .child(roles::META.wrap(
             "Memories by meeting and category. Select any cell to inspect or approve.",
@@ -1220,7 +1220,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut rt = render(page_state(root.path()), 1320.0);
         assert!(rt.find("memory-matrix").is_some());
+        press(&mut rt, "memory-layout");
         assert!(rt.find("memory-layout-Matrix").is_some());
+        press(&mut rt, "memory-layout-Matrix");
         rt.update(|_, tx| tx.focus("memory-matrix", true));
         rt.frame(0.0);
         rt.key(Key::Right.into());
@@ -1235,6 +1237,7 @@ mod tests {
         assert_eq!(rt.state.memory.layout_choice, layout::LayoutChoice::List);
         assert_eq!(rt.state.memory.kind, Some(RecordType::Decision));
         assert_eq!(rt.state.memory.meeting.as_deref(), Some("note-b"));
+        press(&mut rt, "memory-layout");
         press(&mut rt, "memory-layout-Deck");
         rt.update(|s, _| s.set_memory_view(Tab::All));
         rt.frame(0.0);

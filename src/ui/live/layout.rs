@@ -436,6 +436,12 @@ mod tests {
             element(&rt, "recording-pill-time").text.as_deref(),
             Some("12:34")
         );
+        assert!(rt.find("live-status-text").is_none());
+        assert!(element(&rt, "live-status").rect[3] > 0.0);
+        assert_eq!(
+            element(&rt, "recording-pill-time").label.as_deref(),
+            Some("Recording · 12:34")
+        );
         assert_pill_absent(&rt);
         assert_recorder_banner_gone(&rt);
 
@@ -919,7 +925,7 @@ mod tests {
                         .iter()
                         .any(|e| e.text.as_deref() == Some("Notes haven't started"))
                 );
-                let make = element(&rt, "notes-state-make");
+                let make = element(&rt, "meeting-generate");
                 assert_eq!(make.label.as_deref(), Some("Generate notes"));
                 assert!(make.rect[2] < 240.0);
             }
@@ -1405,7 +1411,11 @@ mod tests {
                             !e.exiting && e.key.as_deref().is_some_and(|k| status_keys.contains(&k))
                         })
                         .count();
-                    assert_eq!(status_count, 1, "{scene} at {size:?}");
+                    assert_eq!(
+                        status_count,
+                        usize::from(scene != "recording"),
+                        "{scene} at {size:?}"
+                    );
                     if scene == "failed" {
                         let generating = [
                             "meeting-generate",

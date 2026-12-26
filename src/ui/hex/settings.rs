@@ -990,6 +990,54 @@ fn app_index() -> Vec<Destination> {
             false,
         ),
         entry(
+            "engine-model-en",
+            "English model",
+            "meeting engine transcription speech model english",
+            Page::Hex,
+            0,
+            false,
+        ),
+        entry(
+            "engine-model-hi",
+            "Hindi model",
+            "meeting engine transcription speech model hindi",
+            Page::Hex,
+            0,
+            false,
+        ),
+        entry(
+            "engine-model-te",
+            "Telugu model",
+            "meeting engine transcription speech model telugu",
+            Page::Hex,
+            0,
+            false,
+        ),
+        entry(
+            "engine-worker-threads",
+            "Parallel transcription jobs",
+            "meeting engine transcription worker threads parallel",
+            Page::Hex,
+            0,
+            false,
+        ),
+        entry(
+            "engine-transcription-deadline",
+            "Time limit for a full transcript",
+            "meeting engine transcription deadline timeout seconds",
+            Page::Hex,
+            0,
+            false,
+        ),
+        entry(
+            "engine-request-deadline",
+            "Time limit for one transcription request",
+            "meeting engine transcription request deadline timeout seconds",
+            Page::Hex,
+            0,
+            false,
+        ),
+        entry(
             "engine-translation-model",
             "Translation model",
             "meeting engine translate english model",
@@ -1065,54 +1113,6 @@ fn app_index() -> Vec<Destination> {
             "engine-import",
             "Import from scripts",
             "meeting engine import migrate script settings",
-            Page::Hex,
-            0,
-            false,
-        ),
-        entry(
-            "engine-model-en",
-            "English model",
-            "meeting engine transcription speech model english",
-            Page::Hex,
-            0,
-            false,
-        ),
-        entry(
-            "engine-model-hi",
-            "Hindi model",
-            "meeting engine transcription speech model hindi",
-            Page::Hex,
-            0,
-            false,
-        ),
-        entry(
-            "engine-model-te",
-            "Telugu model",
-            "meeting engine transcription speech model telugu",
-            Page::Hex,
-            0,
-            false,
-        ),
-        entry(
-            "engine-worker-threads",
-            "Parallel transcription jobs",
-            "meeting engine transcription worker threads parallel",
-            Page::Hex,
-            0,
-            false,
-        ),
-        entry(
-            "engine-transcription-deadline",
-            "Time limit for a full transcript",
-            "meeting engine transcription deadline timeout seconds",
-            Page::Hex,
-            0,
-            false,
-        ),
-        entry(
-            "engine-request-deadline",
-            "Time limit for one transcription request",
-            "meeting engine transcription request deadline timeout seconds",
             Page::Hex,
             0,
             false,
@@ -1724,6 +1724,9 @@ fn jump(s: &mut State, dest: Destination) {
     if (dest.page, dest.tab) == (Page::Appearance, 1) {
         colours::close_picker(s);
     }
+    if engine::advanced_target(&dest.key) {
+        s.hex.shell.engine.unused_open = true;
+    }
     if dest.key == "spoken-languages" {
         s.hex.open_groups.insert("languages");
     }
@@ -1887,13 +1890,18 @@ fn settings_list(s: &State, k: &Kit, p: Palette, width: f32, docked: bool) -> El
             let group = page.group();
             if previous_group != Some(group) {
                 let slug = group.to_ascii_lowercase().replace(' ', "-");
+                let heading = roles::Role {
+                    lh: 20.0,
+                    ..roles::SMALL
+                };
                 list = list.child(
                     row()
-                        .h(28.0)
+                        .h(heading.lh)
                         .px(ROW_PAD)
                         .items_center()
                         .mt(12.0)
-                        .child(roles::META.line(group, p.faint))
+                        .mb(2.0)
+                        .child(heading.line(group, p.soft))
                         .key(format!("settings-heading-{slug}")),
                 );
                 previous_group = Some(group);
@@ -1903,18 +1911,11 @@ fn settings_list(s: &State, k: &Kit, p: Palette, width: f32, docked: bool) -> El
                 .label(page.name())
                 .help(page.name())
                 .on_press(move |s: &mut State| {
-                    let tab = s
-                        .hex
-                        .shell
-                        .last_tabs
-                        .get(page.name())
-                        .or_else(|| {
-                            (page == Page::Helpers)
-                                .then(|| s.hex.shell.last_tabs.get("AI helpers"))
-                                .flatten()
-                        })
-                        .copied()
-                        .unwrap_or(0);
+                    let tab = if page == Page::Helpers {
+                        0
+                    } else {
+                        s.hex.shell.last_tabs.get(page.name()).copied().unwrap_or(0)
+                    };
                     navigate(s, page, tab);
                 });
             list = list.child(button);
@@ -4025,11 +4026,7 @@ pub fn pane(
                     }))
                     .child(
                         rune::text(page.name())
-                            .font(if narrow {
-                                crate::ui::theme::display(24.0)
-                            } else {
-                                crate::ui::theme::display(crate::ui::theme::PAGE_TITLE).lh(32.0)
-                            })
+                            .font(crate::ui::theme::display(crate::ui::theme::PAGE_TITLE).lh(32.0))
                             .color(p.ink)
                             .wrap()
                             .key("settings-title")
@@ -5562,6 +5559,58 @@ pub(in crate::ui) mod tests {
     }
 
     #[test]
+    fn group_heading_spacing_and_sidebar_colour() {
+        fn list<const DARK: bool>(s: &State, _: &mut rune::Cx<State>) -> El {
+            let p = crate::ui::theme::sidebar_palette(DARK, crate::ui::theme::palette(DARK));
+            settings_list(
+                s,
+                &crate::ui::theme::kit(&p),
+                p,
+                nav::open_width(s),
+                s.app_w.get() >= DRAWER_AT,
+            )
+            .h_full()
+        }
+
+        for width in [1320.0, 360.0] {
+            for dark in [false, true] {
+                let state = work_tasks_state(None);
+                state.app_w.set(width);
+                let mut rt = rune::Runtime::new(
+                    state,
+                    if dark { list::<true> } else { list::<false> },
+                    (width, 900.0),
+                    rune::Env::default(),
+                );
+                rt.frame(0.0);
+                let elements: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).collect();
+                let heading = element_rect(&elements, "settings-heading-your-work");
+                let page = element_rect(&elements, "settings-page-Tasks");
+                let next = element_rect(&elements, "settings-heading-ask-and-agents");
+                assert_eq!(heading[3], 20.0);
+                assert_eq!(page[1] - heading[1], 22.0);
+                assert_eq!(page[3], 32.0);
+                assert_eq!(next[1] - page[1] - page[3], 12.0);
+                let label = elements
+                    .iter()
+                    .find(|e| e.text.as_deref() == Some("Your work"))
+                    .unwrap();
+                assert_eq!(label.rect[0] - heading[0], 10.0);
+                let p = crate::ui::theme::sidebar_palette(dark, crate::ui::theme::palette(dark));
+                assert_eq!(label.text_color, Some(p.soft));
+
+                rt.update(|s, _| s.hex.filter = TextEdit::new("sound"));
+                rt.frame(0.0);
+                assert!(rt.elements().iter().filter(|e| !e.exiting).all(|e| {
+                    !e.key
+                        .as_deref()
+                        .is_some_and(|key| key.starts_with("settings-heading-"))
+                }));
+            }
+        }
+    }
+
+    #[test]
     fn groups_search_hides_headings() {
         crate::test_paths::isolate();
         let mut state = State::new();
@@ -6057,7 +6106,7 @@ pub(in crate::ui) mod tests {
                                 && item.text.as_deref() == Some(label)
                         })
                         .unwrap();
-                    let expected = text.measure(label, roles::CONTROL.style(), 1.0).0;
+                    let expected = text.measure(label, roles::SMALL.medium().style(), 1.0).0;
                     assert!(
                         item.visible[2] + 0.5 >= expected,
                         "{label} clips at {size:?}, dark={dark}"
@@ -6106,7 +6155,7 @@ pub(in crate::ui) mod tests {
                                     && item.text.as_deref() == Some(label)
                             })
                             .unwrap();
-                        let expected = text.measure(label, roles::CONTROL.style(), 1.0).0;
+                        let expected = text.measure(label, roles::SMALL.medium().style(), 1.0).0;
                         assert!(
                             item.rect[2] + 0.5 >= expected,
                             "{group_key} {label} clips at {size:?}, dark={dark}: {} < {expected}",
@@ -8141,6 +8190,87 @@ pub(in crate::ui) mod tests {
                 .unwrap_or_else(|| panic!("missing destination {key}"));
             assert_eq!((dest.page, dest.tab), (page, tab), "{key}");
             assert!(matches(dest, query), "{key} did not match {query}");
+        }
+    }
+
+    #[test]
+    fn helpers_sidebar_starts_on_agents_but_recording_restores_its_tab() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.open_hex();
+        navigate(&mut state, Page::Hex, 1);
+        let mut rt = settings_runtime(state, (1320.0, 900.0));
+        let key = "settings-page-Models and agents";
+        for keyboard in [false, true] {
+            rt.update(|s, _| navigate(s, Page::Helpers, 1));
+            settle_appearance(&mut rt);
+            assert_eq!(active(&rt.state), (Page::Helpers, 1));
+            tap_key(&mut rt, "settings-page-Recording");
+            assert_eq!(active(&rt.state), (Page::Hex, 1));
+            if keyboard {
+                rt.update(|_, tx| tx.focus(key, true));
+                rt.frame(0.0);
+                rt.key(rune::Key::Enter.into());
+            } else {
+                tap_key(&mut rt, key);
+            }
+            settle_appearance(&mut rt);
+            assert_eq!(active(&rt.state), (Page::Helpers, 0));
+        }
+    }
+
+    #[test]
+    fn helpers_links_back_and_search_keep_explicit_tabs() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.open_hex();
+        navigate(&mut state, Page::Helpers, 0);
+        let mut rt = settings_runtime(state, (1320.0, 900.0));
+        rt.update(|_, tx| follow_link(tx, Page::Helpers, 1));
+        settle_appearance(&mut rt);
+        assert_eq!(active(&rt.state), (Page::Helpers, 1));
+        rt.update(|_, tx| follow_link(tx, Page::General, 0));
+        settle_appearance(&mut rt);
+        assert_eq!(active(&rt.state), (Page::General, 0));
+        for tab in [1, 0] {
+            tap_key(&mut rt, "settings-back");
+            settle_appearance(&mut rt);
+            assert_eq!(active(&rt.state), (Page::Helpers, tab));
+        }
+        for (key, tab) in [("speech-models", 1), ("ask-agent-row", 0)] {
+            let dest = index(&rt.state).into_iter().find(|d| d.key == key).unwrap();
+            rt.update(|s, _| jump(s, dest));
+            assert_eq!(active(&rt.state), (Page::Helpers, tab));
+            assert_eq!(rt.state.hex.shell.highlighted.as_ref().unwrap().0, key);
+        }
+    }
+
+    #[test]
+    fn settings_entry_geometry_in_both_themes() {
+        crate::test_paths::isolate();
+        assert_eq!(crate::ui::theme::PAGE_TITLE, 26.0);
+        for width in [360.0, 1320.0] {
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                let mut state = State::new();
+                state.open_hex();
+                state.theme_mode = mode;
+                state.hex.settings = serde_json::from_str(include_str!(
+                    "../../../tools/ui-fixtures/settings-recording.json"
+                ))
+                .unwrap();
+                navigate(&mut state, Page::Hex, 1);
+                let rt = settings_runtime(state, (width, 900.0));
+                let elements = rt.elements();
+                let [x, _, w, h] = element_rect(&elements, "settings-title");
+                assert_eq!(h, 32.0);
+                assert_eq!(w, (width - 32.0).min(700.0));
+                assert!(x >= 0.0 && x + w <= width);
+                for key in ["recorder-microphone-row", "recorder-system-audio-row"] {
+                    let [left, _, row_w, row_h] = element_rect(&elements, key);
+                    assert!(row_h >= 44.0, "{key}");
+                    assert!(left >= x && left + row_w <= x + w, "{key}");
+                }
+            }
         }
     }
 

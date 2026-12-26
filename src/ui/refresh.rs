@@ -19,6 +19,86 @@ use std::{
     },
     time::{Duration, Instant, SystemTime},
 };
+#[cfg(test)]
+thread_local! {
+    static RAW_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Scans replace raw text as a unit. A live transcript edit replaces the parsed
+/// lines too, invalidating the stamp. The notes editor invalidates its row on save.
+#[derive(Default)]
+pub(super) struct TextStamps(HashMap<String, TextStamp>);
+
+struct TextStamp {
+    hash: blake3::Hash,
+    lines: std::sync::Weak<[core::Line]>,
+}
+
+impl TextStamps {
+    pub(super) fn invalidate(&mut self, id: &str) {
+        self.0.remove(id);
+    }
+
+    pub(super) fn read(meetings: &[Meeting]) -> Self {
+        Self(
+            meetings
+                .iter()
+                .map(|m| {
+                    let mut hash = blake3::Hasher::new();
+                    for text in [&m.summary_raw, &m.draft_raw, &m.transcript_raw, &m.notes] {
+                        hash.update(&text.len().to_le_bytes());
+                        hash.update(text.as_bytes());
+                    }
+                    (
+                        m.id.clone(),
+                        TextStamp {
+                            hash: hash.finalize(),
+                            lines: Arc::downgrade(&m.lines),
+                        },
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    fn get(&self, m: &Meeting) -> Option<blake3::Hash> {
+        let stamp = self.0.get(&m.id)?;
+        Arc::ptr_eq(&stamp.lines.upgrade()?, &m.lines).then_some(stamp.hash)
+    }
+
+    pub(super) fn same(&self, old: &[Meeting], incoming: &mut Self, new: &[Meeting]) -> bool {
+        let same = old.len() == new.len()
+            && old.iter().zip(new).all(|(x, y)| {
+                x.id == y.id
+                    && x.folder == y.folder
+                    && x.device == y.device
+                    && x.started == y.started
+                    && x.title == y.title
+                    && x.minutes == y.minutes
+                    && x.routed_revision == y.routed_revision
+                    && match (self.get(x), incoming.get(y)) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => {
+                            #[cfg(test)]
+                            RAW_COMPARISONS.with(|count| count.set(count.get() + 1));
+                            x.summary_raw == y.summary_raw
+                                && x.draft_raw == y.draft_raw
+                                && x.transcript_raw == y.transcript_raw
+                                && x.notes == y.notes
+                        }
+                    }
+            });
+        if same {
+            for m in old {
+                if let Some(stamp) = incoming.0.get_mut(&m.id) {
+                    stamp.lines = Arc::downgrade(&m.lines);
+                }
+            }
+        }
+        same
+    }
+}
+
 static FIRST_FRAME: AtomicBool = AtomicBool::new(false);
 /// The first refresh of a launch preview runs while the window is still being created.
 static LAUNCHING: AtomicBool = AtomicBool::new(false);
@@ -373,6 +453,7 @@ impl HubResult {
 
 pub(super) struct Data {
     pub meetings: Vec<Meeting>,
+    pub text_stamps: TextStamps,
     pub note_catalog_read: Option<NoteCatalogRead>,
     // Candidate for these exact rows. The receiver must check the catalog after retention/deletion.
     pub search_index: Option<SearchCandidate>,
@@ -598,12 +679,16 @@ impl Data {
             .chain(orgs.iter().flat_map(|o| o.orgs.keys()))
             .map(|id| core::company_ask_key(id))
             .collect();
-        let saved = meetings
-            .iter()
-            .map(|m| m.id.as_str())
-            .chain(std::iter::once(core::ALL_KEY))
-            .chain(company_threads.iter().map(String::as_str))
-            .filter_map(|id| loaded(saved_store.load(id)).map(|s| (id.to_string(), s)))
+        let saved = saved_store
+            .load_many(
+                meetings
+                    .iter()
+                    .map(|m| m.id.as_str())
+                    .chain(std::iter::once(core::ALL_KEY))
+                    .chain(company_threads.iter().map(String::as_str)),
+            )
+            .into_iter()
+            .filter_map(|(id, result)| loaded(result).map(|s| (id.to_string(), s)))
             .collect();
         let profile = loaded(core::relay_preview::profile(&store.root));
         let projects = loaded(store.load_projects());
@@ -636,6 +721,7 @@ impl Data {
                 &core::meetings_dir(),
                 chrono::Utc::now().timestamp_millis(),
             ),
+            text_stamps: TextStamps::read(&meetings),
             meetings,
             note_catalog_read,
             search_index: None,
@@ -655,15 +741,45 @@ impl Data {
             profile,
             check,
         };
+        let draft_entries =
+            match core::file_reads::entries(&core::state_dir().join("local/draft-summaries")) {
+                Ok(entries) => Some(entries),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+                Err(_) => None,
+            };
         drop(scope);
-        for meeting in &data.meetings {
-            if meeting.has_summary()
-                && meeting
-                    .folder
-                    .parent()
-                    .is_some_and(|p| p == core::meetings_dir())
-            {
-                core::notes::draft::discard_final(&core::state_dir(), &meeting.folder, &meeting.id);
+        if draft_entries
+            .as_ref()
+            .is_none_or(|entries| !entries.is_empty())
+        {
+            for meeting in &data.meetings {
+                if meeting.has_summary()
+                    && meeting
+                        .folder
+                        .parent()
+                        .is_some_and(|p| p == core::meetings_dir())
+                    && draft_entries.as_ref().is_none_or(|entries| {
+                        let expected = format!("{}.json", meeting.id);
+                        entries.iter().any(|e| {
+                            #[cfg(windows)]
+                            {
+                                e.file_name()
+                                    .to_string_lossy()
+                                    .eq_ignore_ascii_case(&expected)
+                            }
+                            #[cfg(not(windows))]
+                            {
+                                e.file_name() == expected.as_str()
+                            }
+                        })
+                    })
+                {
+                    core::notes::draft::discard_final(
+                        &core::state_dir(),
+                        &meeting.folder,
+                        &meeting.id,
+                    );
+                }
             }
         }
         data
@@ -1195,6 +1311,7 @@ fn read_caught_with(read: impl FnOnce() -> Data + std::panic::UnwindSafe) -> (Da
                     short_recordings: None,
                     meetings: vec![],
                     note_catalog_read: None,
+                    text_stamps: Default::default(),
                     search_index: None,
                     notes_jobs: Default::default(),
                     retained: vec![core::meetings_dir(), core::peers_dir()],
@@ -1638,25 +1755,28 @@ fn start_worker(
             let watched = worker_watched.lock().unwrap().clone();
             let mut changed = false;
             let mut temporary = false;
-            if scan_meetings {
-                let meetings = meeting_metadata_in(&roots.state, &roots.meetings, &watched);
-                changed |= previous_meetings.as_ref() != Some(&meetings);
-                temporary |= meetings.temporary;
-                previous_meetings = Some(meetings);
+            {
+                let _meta_scope = core::file_reads::Scope::begin();
+                if scan_meetings {
+                    let meetings = meeting_metadata_in(&roots.state, &roots.meetings, &watched);
+                    changed |= previous_meetings.as_ref() != Some(&meetings);
+                    temporary |= meetings.temporary;
+                    previous_meetings = Some(meetings);
+                }
+                if scan_background {
+                    let background = background_metadata_in(
+                        &roots.state,
+                        &roots.meetings,
+                        &roots.peers,
+                        &roots.captures,
+                    );
+                    changed |= previous_background.as_ref() != Some(&background);
+                    temporary |= background.temporary;
+                    previous_background = Some(background);
+                }
+                #[cfg(test)]
+                worker_metadata_scans.fetch_add(1, Ordering::AcqRel);
             }
-            if scan_background {
-                let background = background_metadata_in(
-                    &roots.state,
-                    &roots.meetings,
-                    &roots.peers,
-                    &roots.captures,
-                );
-                changed |= previous_background.as_ref() != Some(&background);
-                temporary |= background.temporary;
-                previous_background = Some(background);
-            }
-            #[cfg(test)]
-            worker_metadata_scans.fetch_add(1, Ordering::AcqRel);
             let mut scan_failure = None;
             let data = if refresh_needed(force, changed, &retry) {
                 startup::observe(startup::REFRESH_READ_BEGIN, Instant::now());
@@ -2154,6 +2274,79 @@ mod worker_tests {
             handle.metadata_scans(),
             before + 1,
             "a filesystem burst was not coalesced into one worker scan"
+        );
+    }
+
+    #[test]
+    fn change_written_without_watcher_after_initial_read_is_detected() {
+        fn write_meeting(meetings_root: &Path, id: &str, title: &str) {
+            let folder = meetings_root.join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                folder.join("manifest.json"),
+                format!(r#"{{"title":"{title}","status":"complete"}}"#),
+            )
+            .unwrap();
+            std::fs::write(
+                folder.join("english-summary.json"),
+                format!(r#"{{"title":"{title}"}}"#),
+            )
+            .unwrap();
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(temp.path());
+        write_meeting(&roots.meetings, "1793955600001-1", "Before launch");
+
+        let injected = Arc::new(AtomicBool::new(false));
+        let injected_waker = injected.clone();
+        let meetings_for_waker = roots.meetings.clone();
+        let scoped_roots = roots.clone();
+        let ready_gate = Arc::new(AtomicBool::new(false));
+        let worker_ready = ready_gate.clone();
+
+        let handle = start_worker(
+            Arc::new(move || {
+                if !injected_waker.swap(true, Ordering::AcqRel) {
+                    write_meeting(&meetings_for_waker, "1793955600002-1", "During gap");
+                }
+            }),
+            options(),
+            move || worker_ready.load(Ordering::Acquire),
+            roots.clone(),
+            WatcherSource::Fail,
+            move || {
+                core::set_test_scoped_paths((
+                    Some(scoped_roots.state.clone()),
+                    Some(scoped_roots.meetings.clone()),
+                    Some(scoped_roots.peers.clone()),
+                ));
+            },
+        );
+        ready_gate.store(true, Ordering::Release);
+        handle.request(options());
+
+        wait_for_completed_scans(&handle, 1, Duration::from_secs(10));
+        assert!(injected.load(Ordering::Acquire));
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut latest_ids = Vec::new();
+        while Instant::now() < deadline {
+            if let Some(result) = handle.take()
+                && let Some(data) = result.data
+            {
+                latest_ids = data.meetings.iter().map(|m| m.id.clone()).collect();
+                latest_ids.sort_unstable();
+                if latest_ids == ["1793955600001-1", "1793955600002-1"] {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            latest_ids,
+            ["1793955600001-1", "1793955600002-1"],
+            "change written without watcher after initial read was missed"
         );
     }
 
