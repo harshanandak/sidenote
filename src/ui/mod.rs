@@ -921,12 +921,14 @@ impl State {
                 }
                 if people_enabled {
                     let root = &self.store.root;
+                    let grouping = self.people.grouping;
                     self.people = people::PeopleUi::load(
                         root,
                         Some(&self.meetings),
                         &mut core::UiPrefs::load(root),
                         &self.config,
                     );
+                    self.people.grouping = grouping;
                     self.companies = companies::CompanyUi::load(root);
                 }
                 if annotations_enabled {
