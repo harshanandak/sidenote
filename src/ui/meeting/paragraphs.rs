@@ -146,11 +146,7 @@ fn push_lowercase(out: &mut String, text: &str) {
         out.push_str(text);
         out[start..].make_ascii_lowercase();
     } else {
-        for ch in text.chars() {
-            for lower in ch.to_lowercase() {
-                out.push(lower);
-            }
-        }
+        out.push_str(&text.to_lowercase());
     }
 }
 

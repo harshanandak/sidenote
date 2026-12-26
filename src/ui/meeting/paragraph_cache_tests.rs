@@ -201,73 +201,23 @@ fn filter_keystrokes_reuse_structural_grouping_and_haystacks_on_long_transcript(
 }
 
 #[test]
-#[ignore = "benchmark"]
-fn measure_transcript_filter_cache() {
-    use std::hint::black_box;
-
-    let lines = long_transcript_lines();
-    let queries = [
-        "b",
-        "bu",
-        "bud",
-        "budg",
-        "budge",
-        "budget",
-        "budget ",
-        "budget m",
-        "हिंदी",
-        "maya",
-        "",
-    ];
-
-    let before_alloc = crate::bench_alloc::allocated_bytes();
-    let before_start = std::time::Instant::now();
-    let mut expected_masks = Vec::with_capacity(queries.len());
-    for _ in 0..5 {
-        expected_masks.clear();
-        for &q in &queries {
-            let mut fresh = ParagraphCache::default();
-            let mut req = input(&lines, &[]);
-            req.filter = black_box(q).into();
-            let prepared = black_box(fresh.prepare(None, req));
-            expected_masks.push(
-                prepared
-                    .paragraphs
-                    .iter()
-                    .map(|p| p.matches_filter)
-                    .collect::<Vec<_>>(),
-            );
-        }
-    }
-    let before_ms = before_start.elapsed().as_secs_f64() * 1000.0;
-    let before_kb = (crate::bench_alloc::allocated_bytes() - before_alloc) as f64 / 1024.0;
-
+fn filter_finds_a_word_that_ends_in_a_greek_final_sigma() {
+    let lines: Arc<[Line]> = vec![Line {
+        at: "0:00".into(),
+        seconds: Some(0),
+        who: "Maya".into(),
+        language: "Greek".into(),
+        text: "\u{39f}\u{394}\u{39f}\u{3a3} \u{39f}\u{394}\u{39f}\u{3a3}".into(),
+    }]
+    .into();
     let mut cache = ParagraphCache::default();
-    let _seed = cache.prepare(None, input(&lines, &[]));
-
-    let after_alloc = crate::bench_alloc::allocated_bytes();
-    let after_start = std::time::Instant::now();
-    let mut actual_masks = Vec::with_capacity(queries.len());
-    for _ in 0..5 {
-        actual_masks.clear();
-        for &q in &queries {
-            let mut req = input(&lines, &[]);
-            req.filter = black_box(q).into();
-            let prepared = black_box(cache.prepare(None, req));
-            actual_masks.push(
-                prepared
-                    .paragraphs
-                    .iter()
-                    .map(|p| p.matches_filter)
-                    .collect::<Vec<_>>(),
-            );
-        }
+    for (typed, found) in [
+        ("\u{39f}\u{394}\u{39f}\u{3a3}", true),
+        ("\u{39f}\u{3a9}", false),
+    ] {
+        let mut request = input(&lines, &[]);
+        request.filter = typed.to_lowercase().into();
+        let prepared = cache.prepare(None, request);
+        assert_eq!(prepared.paragraphs[0].matches_filter, found, "{typed}");
     }
-    let after_ms = after_start.elapsed().as_secs_f64() * 1000.0;
-    let after_kb = (crate::bench_alloc::allocated_bytes() - after_alloc) as f64 / 1024.0;
-
-    assert_eq!(actual_masks, expected_masks);
-    eprintln!(
-        "10WH transcript_filter_cache 5x11 keystrokes (3000 lines): before={before_ms:.2}ms ({before_kb:.0} KB) after={after_ms:.2}ms ({after_kb:.0} KB)"
-    );
 }
