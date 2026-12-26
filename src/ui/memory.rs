@@ -2212,7 +2212,10 @@ fn proposal_list(s: &State, p: Palette) -> El {
         if !layout::pending_only(m.tab) || !m.can_show_empty() {
             return el();
         }
-        if !m.proposals.is_empty() {
+        if m.proposals
+            .iter()
+            .any(|pp| m.tab == Tab::Review || proposal_tab(pp) == m.tab)
+        {
             return memory_empty(
                 "No suggestions match these filters",
                 "Clear a filter to see other suggestions waiting for review.",
@@ -3924,6 +3927,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             shown,
             panel_w,
             overlay,
+            "memory-top",
             p,
         )
         .key("memory-columns"),
@@ -4622,6 +4626,32 @@ mod refresh_tests {
             assert_eq!(
                 body_y - (title_y + title_h),
                 crate::ui::kit::tokens::Space::X6
+            );
+        }
+    }
+
+    #[test]
+    fn empty_proposal_hint_depends_on_hidden_work_in_this_tab() {
+        let _paths = crate::test_paths::scoped();
+        for (tab, query, expected) in [
+            (Tab::Conflicts, "", "No conflicts"),
+            (Tab::Conflicts, "northwind", "No conflicts"),
+            (
+                Tab::Review,
+                "northwind-unmatched",
+                "No suggestions match these filters",
+            ),
+        ] {
+            let mut state = memory_page_state(true);
+            state.memory.snapshot_loaded = true;
+            state.memory.tab = tab;
+            state.memory.proposals = vec![sample_proposal()];
+            state.memory.search = TextEdit::new(query);
+            let rt = render_memory_page(state, 1320.0);
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| !e.exiting && e.text.as_deref() == Some(expected))
             );
         }
     }
