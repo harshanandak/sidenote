@@ -914,6 +914,7 @@ pub(super) fn manifest(folder: &Path) -> io::Result<serde_json::Value> {
 pub const MISSING_TEXT: &str =
     "There is no transcript to summarise yet. Transcribe this meeting again, then generate notes.";
 pub const MISSING_AUDIO: &str = "No audio was saved, so notes can't be made.";
+pub const INPUT_UNREADABLE: &str = "This meeting's saved words can't be read right now.";
 
 pub fn interruption_error(error: &io::Error) -> Option<&'static str> {
     let message = store_io::message(error)?;
@@ -1795,6 +1796,8 @@ fn process(
             transcript::write_with(&folder, job.replace_summary || captured.is_some(), baseline)?;
         if let (Some(stamp), Some(revision)) = (stamp, source_revision.as_deref()) {
             freshness::record(root, &folder, id, raw.as_bytes(), revision, stamp);
+        } else {
+            source_revision = None;
         }
         raw
     };
@@ -2039,8 +2042,17 @@ fn process(
             return Ok(());
         }
         stage(root, id, job, JobStage::Publish)?;
-        match settle.publish_summary(id, &serde_json::from_slice(&bytes)?, !job.replace_summary) {
-            Ok(()) => {
+        match settle.publish_summary_stamped(
+            id,
+            &serde_json::from_slice(&bytes)?,
+            !job.replace_summary,
+        ) {
+            Ok(publication) => {
+                if let (Some(publication), Some(revision)) =
+                    (publication, source_revision.as_deref())
+                {
+                    freshness::record_summary(root, id, revision, publication);
+                }
                 job.sorting_pending = job.replace_summary || captured.is_some();
                 if captured.is_some() {
                     stage(root, id, job, JobStage::Tasks)?;

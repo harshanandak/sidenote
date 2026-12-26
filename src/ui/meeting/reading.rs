@@ -124,6 +124,18 @@ pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
     .children(super::transcribe_again::menu_rows(s, m, p))
 }
 
+<<<<<<< origin/main
+fn explicit_phase(root: &std::path::Path, id: &str) -> Option<Option<core::meeting_parts::Phase>> {
+    #[derive(serde::Deserialize)]
+    struct RawPhase {
+        phase: Option<core::meeting_parts::Phase>,
+    }
+    let path = root.join("local/meeting-parts").join(format!("{id}.json"));
+    let bytes = core::file_reads::read(&path, core::file_reads::SUMMARY_MAX).ok()?;
+    serde_json::from_slice::<RawPhase>(&bytes)
+        .ok()
+        .map(|raw| raw.phase)
+=======
 fn transcript_status(s: &State, m: &Meeting) -> core::retranscribe::TranscriptStatus {
     s.transcribe
         .status
@@ -131,6 +143,7 @@ fn transcript_status(s: &State, m: &Meeting) -> core::retranscribe::TranscriptSt
         .filter(|(id, _)| id == &m.id && m.device.is_none())
         .map(|(_, status)| *status)
         .unwrap_or_default()
+>>>>>>> 786b791ca
 }
 
 fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
@@ -657,8 +670,10 @@ pub(in crate::ui) fn saved_generate_offered(s: &State, m: &Meeting) -> bool {
     if s.selected.as_deref() != Some(m.id.as_str())
         || s.notes_blocked_by_parts(&m.id)
         || m.device.is_some()
-        || super::transcribe_again::needs_check(m)
-        || (m.lines.is_empty() && !notes_status::ready_to_generate(s, m))
+        || super::transcribe_again::notes_blocked(s, m)
+        || (m.lines.is_empty()
+            && !super::transcribe_again::words_saved(s, m)
+            && !notes_status::ready_to_generate(s, m))
         || s.ai_notes.pending.is_some()
         || s.notes_request_problem().is_some()
         || notes_status::job_in_progress(s, m)
@@ -689,7 +704,7 @@ fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
         )
         .key("meeting-empty-summary");
     }
-    if m.lines.is_empty() {
+    if m.lines.is_empty() && !super::transcribe_again::words_saved(s, m) {
         return crate::ui::kit::empty_state::empty_state(
             "No summary yet",
             "There is no transcript to summarise yet.",
@@ -1644,7 +1659,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let strip = frame.strip;
     let side = frame.side;
     let phone = frame.phone;
-    let transcript = s.meeting_tab == Tab::Transcript && !m.lines.is_empty();
+    let transcript = s.meeting_tab == Tab::Transcript && !super::transcribe_again::needs_check(m);
     let steps_open = main_tab(s, m) == Tab::Steps;
     let yield_thread = transcript
         && transcript_yields_thread(
@@ -3599,6 +3614,7 @@ mod tests {
                     assert_eq!((rail[0] - x - w, rail[2]), (48.0, 288.0));
                     assert_eq!(y - pane[1], 0.0);
                     let back = element(&rt, "meeting-back");
+                    assert_eq!(back.fill, rune::Color::TRANSPARENT);
                     assert_eq!(back.rect, [x, y + 1.0, 30.0, 30.0]);
                     assert_eq!(element(&rt, "meeting-title").rect[0], x + 38.0);
                     assert_eq!(back.visible, back.rect);
@@ -3832,10 +3848,11 @@ mod tests {
             return;
         }
         use sidenote::core::notes::queue::{MISSING_AUDIO, MISSING_TEXT};
-        for (index, audio, words, expected) in [
-            (18731, true, false, Some(MISSING_TEXT)),
-            (18732, false, false, Some(MISSING_AUDIO)),
-            (18733, true, true, None),
+        for (index, audio, words, export, expected) in [
+            (18731, true, false, false, Some(MISSING_TEXT)),
+            (18732, false, false, false, Some(MISSING_AUDIO)),
+            (18733, true, true, true, None),
+            (18735, true, true, false, None),
         ] {
             let id = title_only_generate_fixture(index);
             let folder = core::meetings_dir().join(&id);
@@ -3853,12 +3870,13 @@ mod tests {
                     r#"{"text":"Bring the maps."}"#,
                 )
                 .unwrap();
-            } else {
+            }
+            if !export {
                 std::fs::remove_file(folder.join("english-transcript.md")).unwrap();
             }
             let mut rt = reading_page_at(Some(&id), (1280.0, 900.0), None);
             configure_claude(&mut rt);
-            if !words {
+            if !export {
                 rt.update(|s, _| s.finish_meeting_switch());
                 settle_reading(&mut rt);
             }
@@ -3913,6 +3931,16 @@ mod tests {
                 }
             }
         }
+        let id = title_only_generate_fixture(18736);
+        let folder = core::meetings_dir().join(&id);
+        std::fs::write(folder.join("manifest.json"), r#"{"status":"interrupted"}"#).unwrap();
+        std::fs::create_dir(folder.join("transcript.ndjson")).unwrap();
+        let status = core::retranscribe::recording_status(&id);
+        assert_eq!(
+            status.interruption,
+            Some(core::notes::queue::INPUT_UNREADABLE)
+        );
+        assert!(!status.saved_words);
         isolated_process::acknowledge_pass();
     }
 
@@ -4015,6 +4043,7 @@ mod tests {
                     options,
                     data: Some(Box::new(crate::ui::refresh::Data::read(options))),
                 }));
+                s.refresh_transcript_status();
             });
             settle_reading(rt);
         };
