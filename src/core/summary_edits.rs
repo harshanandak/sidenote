@@ -12,6 +12,12 @@ use std::{
 
 pub(super) const FILE: &str = "summary-edits.json";
 pub const STALE: &str = "This note line changed. Your changes are kept.";
+pub const CONSENT_REQUIRED: &str = "summary_edits_need_consent";
+
+pub fn needs_replace_consent(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::PermissionDenied
+        && store_io::message(error) == Some(CONSENT_REQUIRED)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -292,6 +298,34 @@ impl<'a> Store<'a> {
     pub fn overlay(&self, summary: &mut Value) -> io::Result<Vec<Edit>> {
         let (edits, _) = self.edits_report()?;
         Ok(Self::overlay_edits(summary, edits).1)
+    }
+
+    /// Identifies this meeting's active edits (including detached ones), or `None` when none exist.
+    /// Fails closed when the edit store cannot be read cleanly.
+    pub fn edit_revision(&self) -> io::Result<Option<String>> {
+        let (edits, warning) = self.edits_report()?;
+        if warning {
+            return Err(store_io::invalid("Could not read saved summary edits"));
+        }
+        let active: Vec<Edit> = edits
+            .into_iter()
+            .filter(|edit| edit.text != edit.base)
+            .collect();
+        if active.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(snapshot_id(&serde_json::to_value(&active)?)))
+    }
+
+    pub fn check_replace_consent(&self, consent: Option<&str>) -> io::Result<()> {
+        match self.edit_revision()? {
+            None => Ok(()),
+            Some(current) if consent == Some(current.as_str()) => Ok(()),
+            Some(_) => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                store_io::UserMessage(CONSENT_REQUIRED.into()),
+            )),
+        }
     }
 
     pub fn current(&self, field: Field) -> io::Result<Line> {

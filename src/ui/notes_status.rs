@@ -72,11 +72,16 @@ fn running_message_at(started_at: i64, now: i64) -> String {
         "Still writing the summary. Your transcript is saved.".into()
     }
 }
+fn edits_need_confirm(job: &Job) -> bool {
+    job.state == JobState::NeedsClick && job.message == core::notes::queue::EDITS_NEED_CONFIRM
+}
+
 fn summary_message(job: &Job, selected: Option<Helper>) -> String {
     let helper = job.helper.or(selected);
     let name = helper.map(Helper::name).unwrap_or("The summary tool");
     match &job.state {
         JobState::NoHelper => "Choose Claude Code in Settings, then press Write summary. Your transcript is saved.".into(),
+        JobState::NeedsClick if edits_need_confirm(job) => "You edited this summary. Write the notes again if you want to replace it.".into(),
         JobState::NeedsClick => "Generate notes when you are ready. Your transcript is saved.".into(),
         JobState::Queued if job.waiting_for_transcript() => "Waiting for the transcript before writing the summary.".into(),
         JobState::Queued => "Summary queued.".into(),
@@ -172,6 +177,8 @@ fn task_error_label(retry: bool) -> &'static str {
 pub(in crate::ui) fn job_label(job: &Job) -> &'static str {
     if job.waiting_for_transcript() {
         "Waiting for the transcript"
+    } else if edits_need_confirm(job) {
+        "Your edits were kept"
     } else if let (Some(Request::SortAgain), JobState::BackendError { next_try_ms, .. }) =
         (job.request, &job.state)
     {
@@ -450,6 +457,7 @@ pub(in crate::ui) struct MeetingBanner {
 
 fn job_banner_generates(job: &Job) -> bool {
     match job.state {
+        JobState::NeedsClick if edits_need_confirm(job) => true,
         JobState::TooLong { .. } => true,
         JobState::HelperMissing
         | JobState::BackendError { .. }
@@ -635,6 +643,17 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
                 )
                 .on_press(State::open_ai_notes_from_page),
             )
+        }
+        JobState::NeedsClick if edits_need_confirm(job) => {
+            has_action = true;
+            buttons = buttons.child(request_button(
+                "Write again",
+                id,
+                job.retry_request(),
+                "notes-state-retry",
+                s,
+                p,
+            ));
         }
         JobState::BadOutput => {
             has_action = true;
