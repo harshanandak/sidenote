@@ -1058,11 +1058,37 @@ impl State {
             ));
             return;
         }
+        let (form, was) = (self.companies.form_text(), &self.companies.opened_with);
+        let [name, domains, aliases, notes, instructions, kind] = [
+            form.name != was.name,
+            form.domains != was.domains,
+            form.aliases != was.aliases,
+            form.notes != was.notes,
+            form.instructions != was.instructions,
+            form.kind != was.kind,
+        ]
+        .map(|changed| creating || changed);
         self.companies.saving_org = Some(self.companies.edit_org.clone());
         self.org_job(move |ts| {
             ts.update_org(&id, move |o| {
-                (o.name, o.domains, o.aliases) = (org.name, org.domains, org.aliases);
-                (o.notes, o.instructions, o.kind) = (org.notes, org.instructions, org.kind);
+                if name {
+                    o.name = org.name;
+                }
+                if domains {
+                    o.domains = org.domains;
+                }
+                if aliases {
+                    o.aliases = org.aliases;
+                }
+                if notes {
+                    o.notes = org.notes;
+                }
+                if instructions {
+                    o.instructions = org.instructions;
+                }
+                if kind {
+                    o.kind = org.kind;
+                }
             })
             .map(drop)
         });

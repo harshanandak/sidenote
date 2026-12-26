@@ -3166,6 +3166,35 @@ mod tests {
     }
 
     #[test]
+    fn saving_kept_company_text_leaves_fields_changed_elsewhere_alone() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = companies_page();
+        tap(&mut rt, COMPANY);
+        tap(&mut rt, "company-more");
+        type_into(&mut rt, "company-notes", "Call on Monday");
+        rt.update(|s, _| s.open_hex());
+        settle(&mut rt);
+        rt.update(|s, _| {
+            let store = &s.tasks.store;
+            store
+                .update_org("northwind-co", |org| {
+                    org.name = "Northwind Group".into();
+                    org.instructions = "Use full names".into();
+                })
+                .unwrap();
+            s.orgs = store.orgs_snapshot().unwrap();
+        });
+        tap(&mut rt, "settings-back");
+        assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+        tap(&mut rt, "company-save");
+        finish_company_save(&mut rt);
+        let saved = &rt.state.orgs.orgs["northwind-co"].data;
+        assert_eq!(saved.notes, "Call on Monday");
+        assert_eq!(saved.name, "Northwind Group");
+        assert_eq!(saved.instructions, "Use full names");
+    }
+
+    #[test]
     fn add_company_text_is_still_there_after_settings_or_home() {
         let _scoped = crate::test_paths::scoped();
         let mut rt = companies_page();
