@@ -3425,17 +3425,36 @@ fn overlay_at(
         let dock = dock.child(wrap.child(pill));
         return place(s, stack.child(dock), bottom_inset);
     }
-    let ask_label = ask_context_label(s);
+    let mut ask_label = ask_context_label(s);
+    let input_style = || roles::control_style(rune::TextStyle::new(13.5, 400.0).lh(20.0));
     let token_width = (input_room.max(0.0) / 3.0).min(ORDINARY_ASK_WIDTH / 4.0);
+    let project = matches!(s.hub.open, Some(super::nav::HubPage::ProjectDetail))
+        && matches!(s.active_scoped_ask(), Some(AskScope::Project(_)));
+    let fits = |room: f32| {
+        rune::text::measure_line_metrics(&ask_label, input_style(), Some(room.max(1.0))).len() == 1
+    };
+    let room = input_room - Space::X12;
+    let (pill, input_token) = if project && (compact || !fits(room - token_width)) {
+        if !fits(room) {
+            ask_label = "Ask about this project".into();
+        }
+        let token_row = row()
+            .w_full()
+            .pl(left)
+            .pr(right)
+            .pt(Space::X8)
+            .children(scope_token(s, p, input_room.max(0.0)));
+        (pill.child(token_row), None)
+    } else {
+        (pill, scope_token(s, p, token_width))
+    };
     let input = TextInput::new(&s.question)
         .plain()
         .placeholder(format!("\u{2009}{ask_label}"))
         .label(ask_label)
         .height(DOCK_BUTTON)
         .animate_edit_layout()
-        .text_style(roles::control_style(
-            rune::TextStyle::new(13.5, 400.0).lh(20.0),
-        ))
+        .text_style(input_style())
         .on_line_edit(|s: &mut State| &mut s.question)
         .on_change(|s: &mut State, tx| {
             if at_menu_open(s) {
@@ -3538,7 +3557,7 @@ fn overlay_at(
             }
             true
         });
-    let input = match scope_token(s, p, token_width) {
+    let input = match input_token {
         Some(token) => input.leading(token),
         None => input,
     };

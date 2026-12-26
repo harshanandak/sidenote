@@ -2515,6 +2515,7 @@ mod tests {
             let mut data = refresh::Data::read(options);
             data.companies = companies;
             s.apply_event(Event::Refreshed(refresh::Result {
+                transcript: None,
                 generation: if stale {
                     generation.wrapping_sub(1)
                 } else {
@@ -2649,6 +2650,7 @@ mod tests {
             let options = s.refresh_options();
             let data = refresh::Data::read(options);
             s.apply_event(Event::Refreshed(refresh::Result {
+                transcript: None,
                 generation: mutation_generation().wrapping_sub(1),
                 options,
                 data: Some(Box::new(data)),

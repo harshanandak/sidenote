@@ -71,7 +71,7 @@ pub(super) fn run() -> i32 {
                 Ok::<_, io::Error>(())
             });
             let result = tokio::select! {
-                result = events::serve(socket, router) => result,
+                result = events::serve(socket, router, events::host_status) => result,
                 _ = terminate.recv() => Ok(()),
                 result = tokio::signal::ctrl_c() => result,
                 result = &mut jobs => return result?,

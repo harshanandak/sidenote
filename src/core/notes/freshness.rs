@@ -26,12 +26,18 @@ struct Receipt {
 }
 
 impl Receipt {
-    fn classify(&self, folder: &Path, loaded: &str, current: &str) -> Option<Freshness> {
-        let (bytes, stamp) =
-            Snapshot::read_stamped(&transcript(folder), file_reads::STORE_MAX).ok()?;
-        (bytes == loaded.as_bytes()
+    fn classify(&self, path: &Path, loaded: Option<&str>, current: &str) -> Option<Freshness> {
+        if current == self.revision {
+            return None;
+        }
+        let cap = if loaded.is_some() {
+            file_reads::STORE_MAX
+        } else {
+            file_reads::SUMMARY_MAX
+        };
+        let (bytes, stamp) = Snapshot::read_stamped(path, cap).ok()?;
+        (loaded.is_none_or(|text| bytes == text.as_bytes())
             && stamp == self.stamp
-            && current != self.revision
             && blake3::hash(&bytes).to_hex().as_str() == self.digest)
             .then(|| Freshness::Stale {
                 made_from: self.revision.clone(),
@@ -45,6 +51,44 @@ fn transcript(folder: &Path) -> PathBuf {
 
 fn receipt_path(state: &Path, id: &str) -> PathBuf {
     state.join(format!("local/notes-receipts-v1/{id}.json"))
+}
+
+fn receipts(path: &Path) -> Option<[Option<Receipt>; 2]> {
+    serde_json::from_slice(&Snapshot::read_file(path, 4096).ok()?).ok()
+}
+
+fn save(state: &Path, id: &str, slot: usize, receipt: Receipt) {
+    if super::queue::valid_id(id) {
+        let path = receipt_path(state, id);
+        let mut slots = match path.try_exists() {
+            Ok(false) => [None, None],
+            Ok(true) => match receipts(&path) {
+                Some(slots) => slots,
+                None => return,
+            },
+            Err(_) => return,
+        };
+        slots[slot] = Some(receipt);
+        let _ = store_io::write(&path, &slots);
+    }
+}
+
+pub(super) fn record_summary(
+    state: &Path,
+    id: &str,
+    revision: &str,
+    publication: crate::core::settle::Publication,
+) {
+    save(
+        state,
+        id,
+        1,
+        Receipt {
+            revision: revision.into(),
+            digest: publication.digest.to_hex().to_string(),
+            stamp: publication.stamp,
+        },
+    );
 }
 
 pub(super) fn record(
@@ -66,7 +110,7 @@ pub(super) fn record(
             digest: blake3::hash(bytes).to_hex().to_string(),
             stamp,
         };
-        let _ = store_io::write(&receipt_path(state, id), &[Some(receipt), None]);
+        save(state, id, 0, receipt);
     }
 }
 
@@ -76,7 +120,7 @@ pub(in crate::core) fn observe(
     id: &str,
     english: &str,
 ) -> NotesFreshness {
-    let english_transcript = (|| {
+    (|| {
         let state = state.filter(|_| super::queue::valid_id(id))?;
         let receipt_file = receipt_path(state, id);
         if file_reads::refreshing() {
@@ -93,18 +137,22 @@ pub(in crate::core) fn observe(
         }
         let claim = Snapshot::open_file(&folder.join(&meeting_job::contract().lock_file)).ok()?;
         claim.try_lock_shared().ok()?;
-        let raw = Snapshot::read_file(&receipt_file, 4096).ok()?;
-        let [receipt, _]: [Option<Receipt>; 2] = serde_json::from_slice(&raw).ok()?;
-        let receipt = receipt?;
-        blake3::Hash::from_hex(receipt.revision.strip_prefix("t1:")?).ok()?;
+        let [transcript_receipt, summary_receipt] = receipts(&receipt_file)?;
         let current = super::source::capture(state, folder, id).ok()?.1?;
-        receipt.classify(folder, english, &current)
+        let classify = |receipt: Option<Receipt>, path: PathBuf, loaded: Option<&str>| {
+            receipt
+                .and_then(|receipt| {
+                    blake3::Hash::from_hex(receipt.revision.strip_prefix("t1:")?).ok()?;
+                    receipt.classify(&path, loaded, &current)
+                })
+                .unwrap_or_default()
+        };
+        Some(NotesFreshness {
+            english_transcript: classify(transcript_receipt, transcript(folder), Some(english)),
+            summary: classify(summary_receipt, folder.join("english-summary.json"), None),
+        })
     })()
-    .unwrap_or_default();
-    NotesFreshness {
-        english_transcript,
-        ..NotesFreshness::default()
-    }
+    .unwrap_or_default()
 }
 
 #[test]
@@ -119,8 +167,8 @@ fn freshness_snapshot_mismatch_or_edited_digest_is_not_known_stale() {
         digest: blake3::hash(b"original").to_hex().to_string(),
         stamp,
     };
-    assert_eq!(receipt.classify(folder.path(), "original", "new"), None);
-    assert_eq!(receipt.classify(folder.path(), "edited", "new"), None);
+    assert_eq!(receipt.classify(&path, Some("original"), "new"), None);
+    assert_eq!(receipt.classify(&path, Some("edited"), "new"), None);
 }
 
 #[test]
@@ -158,7 +206,7 @@ fn freshness_accepts_publication_and_rejects_rewrite_with_restored_modified_time
             store_io::read(&receipt_path(folder, "123-1")).unwrap();
         let receipt = receipt.expect("published stamp must match the final file");
         assert_eq!(
-            receipt.classify(folder, "same", "new"),
+            receipt.classify(&path, Some("same"), "new"),
             Some(Freshness::Stale {
                 made_from: "old".into()
             }),
@@ -166,6 +214,6 @@ fn freshness_accepts_publication_and_rejects_rewrite_with_restored_modified_time
 
         // Identical bytes keep the digest and size unchanged.
         rewrite_preserving_modified(&path, b"same");
-        assert_eq!(receipt.classify(folder, "same", "new"), None);
+        assert_eq!(receipt.classify(&path, Some("same"), "new"), None);
     }
 }
