@@ -176,7 +176,7 @@ pub(super) fn scope_list_row(
     } else {
         roles::COMPACT_SECTION.regular()
     };
-    let title = role.line(&name, ink).help_when_truncated(&name);
+    let title = role.choice_name(&name, ink);
     let content = if let Some(date) = date {
         col()
             .gap(Space::X1)
@@ -822,12 +822,21 @@ pub fn panel_frame(key: &str, top: El, viewport: El, foot: El, p: Palette) -> El
 }
 
 /// The list and panel side by side, or the panel alone when it covers the list.
-pub fn list_and_panel(list: El, panel: Option<El>, panel_w: f32, overlay: bool, p: Palette) -> El {
+pub fn list_and_panel(
+    list: El,
+    panel: Option<El>,
+    panel_w: f32,
+    overlay: bool,
+    column: &str,
+    p: Palette,
+) -> El {
     let body = row().w_full().grow(1.0).min_h(0.0).min_w(0.0);
     match panel {
         None => body.child(list),
         Some(panel) if overlay => body.child(panel.grow(1.0)),
-        Some(panel) => body.child(list).child(pane_edge(panel, p).w(panel_w)),
+        Some(panel) => body
+            .child(list)
+            .child(pane_edge(panel, p, column).w(panel_w)),
     }
 }
 

@@ -2290,6 +2290,8 @@ fn deferred_when_busy(intent: ApplyIntent, result: Result<(), String>) -> Result
 
 fn exit_after_handoff(outcome: ApplyOutcome, exit: impl FnOnce()) {
     if outcome == ApplyOutcome::HandedOff {
+        #[cfg(feature = "desktop")]
+        crate::desktop::startup::flush();
         exit();
     }
 }
@@ -2632,6 +2634,34 @@ mod window_lock_tests {
             .open(path)
             .map(Some)
     }
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn listener_completion_logs_the_ready_stage() {
+        const CHILD: &str = "SIDENOTE_LISTENER_STAGE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    std::thread::current().name().unwrap(),
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("listener stage recorded"));
+            return;
+        }
+        let state = crate::test_home().join("state");
+        assert_eq!(crate::core::log_path(), state.join("sidenote.log"));
+        assert!(crate::desktop::start_interactive(Instant::now(), false));
+        assert!(finish_listener(&Ok(())).ready);
+        crate::desktop::startup::flush();
+        let log = std::fs::read_to_string(state.join("sidenote.log")).unwrap();
+        assert!(log.contains("startup stage=listener_ready "), "{log}");
+        println!("listener stage recorded");
+    }
+
     #[test]
     fn window_probe_releases_its_handle_before_waiting() {
         let root = tempfile::tempdir().unwrap();

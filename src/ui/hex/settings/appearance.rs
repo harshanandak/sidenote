@@ -740,6 +740,7 @@ fn my_theme_section(s: &State, k: &Kit, p: Palette, showing_dark: bool, system_d
         }));
     let any_my_theme = ui.my_light_base.is_some() || ui.my_dark_base.is_some();
     let theme_file_row = col()
+        .key("theme-file-section")
         .w_full()
         .child(super::setting_row(
             s,
@@ -766,11 +767,15 @@ fn my_theme_section(s: &State, k: &Kit, p: Palette, showing_dark: bool, system_d
             roles::SMALL
                 .wrap("Make My theme first to save it.", p.soft)
                 .key("theme-file-save-hint")
+                .mx(Space::X16)
+                .mb(Space::X9)
         }))
         .children(ui.theme_file_status.as_ref().map(|(text, is_error)| {
             roles::SMALL
                 .wrap(text, if *is_error { p.warn } else { p.soft })
                 .key("theme-file-status")
+                .mx(Space::X16)
+                .mb(Space::X9)
                 .role(if *is_error { "alert" } else { "status" })
         }));
     super::card(
