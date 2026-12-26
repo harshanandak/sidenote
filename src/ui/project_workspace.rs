@@ -518,10 +518,12 @@ fn project_pictures_section(
     )
 }
 
-fn stat_card(label: &str, value: usize, warn: bool, p: Palette) -> El {
+fn stat_card(label: &str, value: usize, warn: bool, p: Palette, narrow: bool) -> El {
     cards::panel(p)
+        .key(format!("project-stat-{label}"))
+        .w(Space::X0)
         .grow(Space::X1)
-        .px(Space::X14)
+        .px(if narrow { Space::X6 } else { Space::X14 })
         .py(Space::X12)
         .gap(Space::X2)
         .child(roles::METRIC.line(value.to_string(), if warn { p.warn } else { p.ink }))
@@ -607,54 +609,41 @@ fn context_card(s: &State, entry: &ProjectEntry, k: &Kit, p: Palette) -> El {
     }
 
     let edit_id = entry.id.clone();
-    cards::panel(p)
+    let heading = row()
+        .w_full()
+        .items_center()
+        .gap(Space::X8)
+        .child(
+            roles::NAV
+                .bold()
+                .line("Project context", p.ink)
+                .grow(Space::X1),
+        )
+        .child(
+            button("Edit context", ButtonVariant::Ghost, p)
+                .key("project-context-edit")
+                .on_press(move |s: &mut State| s.start_edit_project_context(&edit_id)),
+        );
+    if description.is_empty() && instructions.is_empty() {
+        return heading;
+    }
+
+    let mut card = cards::panel(p)
         .key("project-context-card")
         .w_full()
         .px(Space::X16)
         .py(Space::X14)
         .gap(Space::X10)
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(Space::X8)
-                .child(
-                    roles::NAV
-                        .bold()
-                        .line("Project context", p.ink)
-                        .grow(Space::X1),
-                )
-                .child(
-                    button("Edit context", ButtonVariant::Ghost, p)
-                        .key("project-context-edit")
-                        .on_press(move |s: &mut State| s.start_edit_project_context(&edit_id)),
-                ),
-        )
-        .child(roles::SMALL.wrap(
-            if description.is_empty() {
-                "No description added yet."
-            } else {
-                description
-            },
-            if description.is_empty() {
-                p.faint
-            } else {
-                p.body
-            },
-        ))
-        .child(roles::META.line("Ask & Chat instructions", p.faint))
-        .child(roles::SMALL.wrap(
-            if instructions.is_empty() {
-                "Add instructions here to guide Ask and Chats whenever scoped to this project."
-            } else {
-                instructions
-            },
-            if instructions.is_empty() {
-                p.faint
-            } else {
-                p.body
-            },
-        ))
+        .child(heading);
+    if !description.is_empty() {
+        card = card.child(roles::SMALL.wrap(description, p.body));
+    }
+    if !instructions.is_empty() {
+        card = card
+            .child(roles::META.line("Ask & Chat instructions", p.faint))
+            .child(roles::SMALL.wrap(instructions, p.body));
+    }
+    card
 }
 
 fn link_meetings_panel(
@@ -1185,16 +1174,17 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         ProjectTab::Overview => {
             let stats = row()
                 .w_full()
-                .gap(Space::X10)
-                .child(stat_card("Meetings", meetings.len(), false, p))
+                .gap(if narrow { Space::X4 } else { Space::X10 })
+                .child(stat_card("Meetings", meetings.len(), false, p, narrow))
                 .child(stat_card(
                     "Open tasks",
                     entry.open_tasks,
                     entry.overdue_tasks > 0,
                     p,
+                    narrow,
                 ))
-                .child(stat_card("Decisions", decision_count, false, p))
-                .child(stat_card("People", participants.len(), false, p));
+                .child(stat_card("Decisions", decision_count, false, p, narrow))
+                .child(stat_card("People", participants.len(), false, p, narrow));
             let people_row = (!participants.is_empty()).then(|| {
                 row().w_full().flex_wrap().gap(Space::X6).children(
                     participants
@@ -2313,6 +2303,7 @@ mod tests {
         for i in 0..total_meetings {
             let mid = format!("m-{i}");
             let mut meeting = test_meeting(&mid, &format!("Sync {i}"));
+            meeting.summary.people.push(format!("Person {i}"));
             if i == 0 {
                 for q in 0..decision_count {
                     meeting.summary.to_settle.push(core::Unsettled {
@@ -2380,6 +2371,164 @@ mod tests {
 
     fn inside_horizontal(inner: [f32; 4], outer: [f32; 4]) -> bool {
         inner[0] >= outer[0] - 0.5 && inner[0] + inner[2] <= outer[0] + outer[2] + 0.5
+    }
+
+    fn assert_context(
+        rt: &rune::Runtime<State>,
+        description: bool,
+        instructions: bool,
+        width: f32,
+    ) {
+        assert_eq!(
+            rt.find("project-context-card").is_some(),
+            description || instructions
+        );
+        let elements = rt.elements();
+        for (text, visible) in [
+            ("Project context", true),
+            ("Edit context", true),
+            ("Launch plan", description),
+            ("Ask & Chat instructions", instructions),
+            ("Cite dates", instructions),
+            ("No description added yet.", false),
+            (
+                "Add instructions here to guide Ask and Chats whenever scoped to this project.",
+                false,
+            ),
+            ("Discard me", false),
+        ] {
+            let line = elements
+                .iter()
+                .find(|e| !e.exiting && e.text.as_deref() == Some(text));
+            assert_eq!(line.is_some(), visible, "{text} at {width}");
+            if let Some(line) = line {
+                assert!(
+                    !line.text_cut && inside_horizontal(line.rect, [0.0, 0.0, width, 900.0]),
+                    "{text} at {width}: {:?}",
+                    line.rect
+                );
+            }
+        }
+    }
+
+    fn save_context_fields(rt: &mut rune::Runtime<State>, description: &str, instructions: &str) {
+        rt.update(|s, _| {
+            s.project_workspace.description_input = TextEdit::new(description);
+            s.project_workspace.instructions_input = TextEdit::new(instructions);
+        });
+        settle(rt);
+        tap(rt, "project-context-save");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while rt.state.project_workspace.pending_save_id.is_some() || rt.state.areas.refresh_pending
+        {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let event = rt
+                .state
+                .events_rx
+                .recv_timeout(remaining)
+                .expect("context save and catalog refresh");
+            rt.update(|s, _| s.apply_event(event));
+        }
+        settle(rt);
+        assert!(!rt.state.project_workspace.editing_context);
+    }
+
+    #[test]
+    fn overview_context_shows_only_saved_fields_and_keeps_edit_accessible() {
+        for mode in [core::ThemeMode::Light, core::ThemeMode::Dark] {
+            for width in [360.0, 1320.0] {
+                let _scoped = crate::test_paths::scoped();
+                let dir = tempfile::tempdir().unwrap();
+                let mut rt =
+                    project_page_fixture(dir.path(), "Apollo", None, (0, 0, 0), width, mode);
+                for (description, instructions, next_desc, next_instr) in [
+                    (false, false, "Launch plan", "  "),
+                    (true, false, "Launch plan", "Cite dates"),
+                    (true, true, "  ", "Cite dates"),
+                    (false, true, " ", " "),
+                ] {
+                    assert_context(&rt, description, instructions, width);
+                    tap(&mut rt, "project-context-edit");
+                    assert!(rt.find("project-context-editor").is_some());
+                    rt.update(|s, _| {
+                        s.project_workspace.description_input = TextEdit::new("Discard me")
+                    });
+                    settle(&mut rt);
+                    tap(&mut rt, "project-context-cancel");
+                    assert_context(&rt, description, instructions, width);
+
+                    rt.update(|_, tx| tx.focus("project-tab-decisions", true));
+                    settle(&mut rt);
+                    for _ in 0..16 {
+                        rt.key(rune::Key::Tab.into());
+                        settle(&mut rt);
+                        let mut focused = false;
+                        rt.update(|_, tx| focused = tx.focused() == Some("project-context-edit"));
+                        if focused {
+                            break;
+                        }
+                    }
+                    rt.update(|_, tx| assert_eq!(tx.focused(), Some("project-context-edit")));
+                    rt.key(rune::Key::Enter.into());
+                    settle(&mut rt);
+                    assert!(rt.find("project-context-editor").is_some());
+                    save_context_fields(&mut rt, next_desc, next_instr);
+                }
+                assert_context(&rt, false, false, width);
+            }
+        }
+    }
+
+    #[test]
+    fn three_digit_project_stats_fit_one_equal_row() {
+        for width in [360.0, 390.0, 1320.0] {
+            let _scoped = crate::test_paths::scoped();
+            let dir = tempfile::tempdir().unwrap();
+            let rt = project_page_fixture(
+                dir.path(),
+                "Northwind",
+                None,
+                (128, 128, 128),
+                width,
+                core::ThemeMode::Light,
+            );
+            let page = rect(&rt, "project-workspace");
+            let first = rect(&rt, "project-stat-Meetings");
+            let elements = rt.elements();
+            let mut right = page[0];
+            for label in ["Meetings", "Open tasks", "Decisions", "People"] {
+                let key = format!("project-stat-{label}");
+                let card = elements
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
+                    .unwrap();
+                let [x, y, w, _] = card.rect;
+                assert!(
+                    inside_horizontal(card.rect, page) && x >= right - 0.5,
+                    "{width} {label}"
+                );
+                assert!(
+                    (y - first[1]).abs() <= 0.5 && (w - first[2]).abs() <= 0.5,
+                    "{width} {label}"
+                );
+                right = x + w;
+                let prefix = format!("{}/", card.path);
+                for text in [label, "128"] {
+                    let line = elements
+                        .iter()
+                        .find(|e| {
+                            !e.exiting
+                                && e.path.starts_with(&prefix)
+                                && e.text.as_deref() == Some(text)
+                        })
+                        .unwrap();
+                    assert!(
+                        !line.text_cut && inside_horizontal(line.rect, card.rect),
+                        "{width} {text}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
