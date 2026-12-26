@@ -2511,7 +2511,15 @@ mod tests {
         assert!(rt.state.finder.is_some());
         assert!(rt.find("listener-retry").is_none());
         rt.key(rune::Key::Text("Invented identity standup".into()).into());
-        rt.update(|s, _| s.wait_for_finder());
+        rt.update(|s, _| {
+            assert_eq!(s.finder_query.text, "Invented identity standup");
+            assert!(
+                s.meetings
+                    .iter()
+                    .any(|meeting| meeting.id == INVENTED_MEETING_ID)
+            );
+            s.wait_for_finder();
+        });
         let key = format!("finder-row-Meeting({INVENTED_MEETING_ID:?})");
         settle(&mut rt);
         assert_eq!(
