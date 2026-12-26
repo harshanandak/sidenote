@@ -43,6 +43,7 @@ fn refresh(rt: &mut Runtime<State>) {
     crate::ui::area_scene::wait(&mut rt.state);
     let options = rt.state.refresh_options();
     let event = Event::Refreshed(refresh::Result {
+        transcript: None,
         generation: core::mutation_generation(),
         options,
         data: Some(Box::new(refresh::Data::read(options))),

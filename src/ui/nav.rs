@@ -1542,7 +1542,13 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
         });
     if wide {
         trigger = trigger
-            .child(roles::NAV.line(name, p.ink).grow(1.0).min_w(0.0))
+            .child(
+                roles::COMPACT_SECTION
+                    .regular()
+                    .line(name, p.body)
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
             .child(avatar(p, AVATAR_D, SIGNAL_D).absolute(
                 ROW_PAD + (ICON_SLOT - AVATAR_D) / 2.0,
                 (ROW_H - AVATAR_D) / 2.0,
@@ -2512,11 +2518,22 @@ mod tests {
         assert!(rt.find("listener-retry").is_none());
         rt.key(rune::Key::Text("Invented identity standup".into()).into());
         settle(&mut rt);
+        rt.update(|s, _| {
+            assert_eq!(s.finder_query.text, "Invented identity standup");
+            assert!(
+                s.meetings
+                    .iter()
+                    .any(|meeting| meeting.id == INVENTED_MEETING_ID)
+            );
+            s.wait_for_finder();
+        });
+        let key = format!("finder-row-Meeting({INVENTED_MEETING_ID:?})");
+        settle(&mut rt);
         assert_eq!(
-            el(&rt, "finder-row-0").label.as_deref(),
+            el(&rt, &key).label.as_deref(),
             Some("Invented identity standup")
         );
-        tap(&mut rt, "finder-row-0");
+        tap(&mut rt, &key);
         assert_eq!(rt.state.selected.as_deref(), Some(INVENTED_MEETING_ID));
     }
 

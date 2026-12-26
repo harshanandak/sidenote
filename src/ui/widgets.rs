@@ -161,6 +161,50 @@ pub fn menu_separator(p: Palette) -> El {
     super::kit::menu::menu_separator(p)
 }
 
+pub(super) fn scope_list_row(
+    name: String,
+    kind: &str,
+    date: Option<&str>,
+    icon: &'static Icon,
+    selected: bool,
+    ink: Color,
+    p: Palette,
+) -> El {
+    use super::kit::tokens::{Radius, Space};
+    let role = if selected {
+        roles::COMPACT_SECTION
+    } else {
+        roles::COMPACT_SECTION.regular()
+    };
+    let title = role.choice_name(&name, ink);
+    let content = if let Some(date) = date {
+        col()
+            .gap(Space::X1)
+            .child(title)
+            .child(roles::META.line(format!("{kind} · {date}"), p.faint))
+    } else {
+        title
+    };
+    pressable(
+        row()
+            .w_full()
+            .h(Space::X32)
+            .items_center()
+            .px(Space::X10)
+            .gap(Space::X10)
+            .child(icons::draw(icon, icons::ROW, p.soft).a11y_hidden())
+            .child(content.grow(1.0).shrink().min_w(Space::X0).a11y_hidden())
+            .children(
+                (date.is_none() && !kind.is_empty())
+                    .then(|| roles::META.line(kind, p.faint).a11y_hidden()),
+            ),
+    )
+    .role("option")
+    .checked(selected)
+    .radius(Radius::ROW)
+    .hover(p.chip)
+}
+
 pub fn menu_row(
     name: impl Into<String>,
     p: Palette,
@@ -778,12 +822,21 @@ pub fn panel_frame(key: &str, top: El, viewport: El, foot: El, p: Palette) -> El
 }
 
 /// The list and panel side by side, or the panel alone when it covers the list.
-pub fn list_and_panel(list: El, panel: Option<El>, panel_w: f32, overlay: bool, p: Palette) -> El {
+pub fn list_and_panel(
+    list: El,
+    panel: Option<El>,
+    panel_w: f32,
+    overlay: bool,
+    column: &str,
+    p: Palette,
+) -> El {
     let body = row().w_full().grow(1.0).min_h(0.0).min_w(0.0);
     match panel {
         None => body.child(list),
         Some(panel) if overlay => body.child(panel.grow(1.0)),
-        Some(panel) => body.child(list).child(pane_edge(panel, p).w(panel_w)),
+        Some(panel) => body
+            .child(list)
+            .child(pane_edge(panel, p, column).w(panel_w)),
     }
 }
 

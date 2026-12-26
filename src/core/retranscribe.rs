@@ -922,6 +922,9 @@ impl MissingAudio {
 pub struct TranscriptStatus {
     pub live_only: Option<bool>,
     pub missing: Option<MissingAudio>,
+    pub interruption: Option<&'static str>,
+    /// An interrupted recording's saved words were read and can be summarised.
+    pub saved_words: bool,
 }
 
 impl TranscriptStatus {
@@ -939,15 +942,34 @@ impl TranscriptStatus {
 }
 
 pub fn transcript_status(id: &str) -> TranscriptStatus {
+    read_status(id, false)
+}
+
+pub fn recording_status(id: &str) -> TranscriptStatus {
+    read_status(id, true)
+}
+
+fn read_status(id: &str, check_input: bool) -> TranscriptStatus {
     let recordings = super::meetings_dir();
     let mut status = TranscriptStatus::default();
-    for part in local_parts(id) {
+    let parts = local_parts(id);
+    let single = parts.len() == 1;
+    for part in parts {
         let folder = recordings.join(part);
         let Ok(manifest) = read_manifest(&folder) else {
             continue;
         };
         if manifest[LIVE_ONLY] == true {
             status.live_only = Some(status.live_only.unwrap_or(true) && track_exists(&folder));
+        }
+        if check_input && single && manifest["status"] == "interrupted" {
+            match notes::queue::notes_input(&folder, &manifest, true) {
+                Ok(input) => status.saved_words = input.is_some(),
+                Err(error) => {
+                    status.interruption = notes::queue::interruption_error(&error)
+                        .or(Some(notes::queue::INPUT_UNREADABLE));
+                }
+            }
         }
         status.add_warnings(&manifest);
     }

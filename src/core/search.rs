@@ -234,7 +234,8 @@ fn snippet_end(text: &str, end: usize) -> usize {
 pub fn make_snippet(text: &str, query: &str) -> Snippet {
     PreparedQuery::new(query).make_snippet(text)
 }
-fn snippet_with_ranges(text: &str, ranges: Vec<Range<usize>>) -> Snippet {
+fn snippet_with_ranges(text: &str, ranges: impl AsRef<[Range<usize>]>) -> Snippet {
+    let ranges = ranges.as_ref();
     let Some(first) = ranges.first() else {
         return Snippet {
             text: text.chars().take(140).collect(),
@@ -254,7 +255,7 @@ fn snippet_with_ranges(text: &str, ranges: Vec<Range<usize>>) -> Snippet {
         if end < text.len() { "..." } else { "" }
     );
     let matches = ranges
-        .into_iter()
+        .iter()
         .filter(|r| r.start >= start && r.end <= end)
         .map(|r| r.start - start + prefix.len()..r.end - start + prefix.len())
         .collect();
@@ -440,7 +441,7 @@ pub struct SearchIndexVersion {
 pub struct SearchIndex {
     version: SearchIndexVersion,
     catalog: Arc<Vec<Meeting>>,
-    documents: Vec<DocumentGrams>,
+    documents: std::sync::OnceLock<Vec<DocumentGrams>>,
 }
 
 const UNIGRAM_WORDS: usize = 4;
@@ -483,7 +484,38 @@ fn trigrams(text: &str) -> impl Iterator<Item = (usize, u64)> + '_ {
 
 impl SearchIndex {
     pub fn from_meetings(catalog: Arc<Vec<Meeting>>, version: SearchIndexVersion) -> Self {
-        let documents = catalog
+        let index = Self::deferred(catalog, version);
+        index.signatures();
+        index
+    }
+
+    pub fn deferred(catalog: Arc<Vec<Meeting>>, version: SearchIndexVersion) -> Self {
+        Self {
+            version,
+            catalog,
+            documents: Default::default(),
+        }
+    }
+
+    pub fn matches_catalog(&self, meetings: &[Meeting]) -> bool {
+        self.catalog.len() == meetings.len()
+            && self.catalog.iter().zip(meetings).all(|(a, b)| {
+                a.id == b.id
+                    && Arc::ptr_eq(&a.lines, &b.lines)
+                    && a.title == b.title
+                    && a.notes == b.notes
+                    && a.summary_raw == b.summary_raw
+                    && (!a.lines.is_empty() || a.transcript_raw == b.transcript_raw)
+            })
+    }
+
+    fn signatures(&self) -> &[DocumentGrams] {
+        self.documents
+            .get_or_init(|| Self::build_signatures(&self.catalog))
+    }
+
+    fn build_signatures(catalog: &[Meeting]) -> Vec<DocumentGrams> {
+        catalog
             .iter()
             .map(|meeting| {
                 let mut short = [0; UNIGRAM_WORDS + BIGRAM_WORDS];
@@ -504,12 +536,20 @@ impl SearchIndex {
                 }
                 DocumentGrams { short, long }
             })
-            .collect();
-        Self {
-            version,
-            catalog,
-            documents,
-        }
+            .collect()
+    }
+
+    fn candidate(&self, i: usize, normalized: &str, required: &[(usize, u64)]) -> bool {
+        let doc = &self.signatures()[i];
+        let signature: &[u64] = if normalized.len() < 3 {
+            &doc.short
+        } else {
+            &doc.long
+        };
+        required
+            .iter()
+            .all(|&(word, bit)| signature[word] & bit != 0)
+            && (normalized.len() < 2 || self.catalog[i].search.contains_normalized(normalized))
     }
 
     pub fn version(&self) -> SearchIndexVersion {
@@ -525,7 +565,7 @@ impl SearchIndex {
             misses: Vec::new(),
             partials: Vec::new(),
             fallback: None,
-            documents: 0..self.documents.len(),
+            documents: 0..self.catalog.len(),
             prepared,
             required,
         }
@@ -559,19 +599,9 @@ impl Iterator for SearchQuery<'_> {
         let exact = self.documents.find_map(|document| {
             self.misses.push(document);
             let meeting = &self.index.catalog[document];
-            let document = &self.index.documents[document];
-            let signature: &[u64] = if self.prepared.normalized.len() < 3 {
-                &document.short
-            } else {
-                &document.long
-            };
-            if self
-                .required
-                .iter()
-                .any(|&(word, bit)| signature[word] & bit == 0)
-                // A unigram hit is exact for the cache. Hashed hits still need verification.
-                || (self.prepared.normalized.len() >= 2
-                    && !meeting.search.contains_normalized(&self.prepared.normalized))
+            if !self
+                .index
+                .candidate(document, &self.prepared.normalized, &self.required)
             {
                 return None;
             }
