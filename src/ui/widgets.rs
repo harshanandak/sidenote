@@ -176,7 +176,7 @@ pub(super) fn scope_list_row(
     } else {
         roles::COMPACT_SECTION.regular()
     };
-    let title = role.line(&name, ink).help_when_truncated(&name);
+    let title = role.choice_name(&name, ink);
     let content = if let Some(date) = date {
         col()
             .gap(Space::X1)

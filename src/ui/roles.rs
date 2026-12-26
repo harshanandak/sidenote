@@ -141,6 +141,13 @@ impl Role {
         super::icons::styled(s, self.style(), ink)
     }
 
+    /// Keep both ends of names whose variants share a prefix.
+    pub fn choice_name(self, name: &str, ink: Color) -> El {
+        self.line(name, ink)
+            .truncate_middle()
+            .help_when_truncated(name)
+    }
+
     /// One line that ends in an ellipsis when it does not fit.
     pub fn line(self, s: impl Into<String>, ink: Color) -> El {
         let s: String = s.into();

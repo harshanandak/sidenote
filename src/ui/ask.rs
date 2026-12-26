@@ -1014,7 +1014,8 @@ impl AskMenu {
 }
 
 fn ask_menu_row(name: impl Into<String>, p: Palette, detail: Option<&str>) -> El {
-    ask_menu_focus(menu_row(name, p, detail, None, None), p)
+    let row = super::kit::menu::choice_item(name.into(), detail, p).focus_highlight(p.chip);
+    ask_menu_focus(row, p)
 }
 
 /// Model row in Ask options: keeps the detail on one truncated line so long ids never
@@ -1029,12 +1030,7 @@ fn ask_model_row(name: impl Into<String>, p: Palette, detail: &str) -> El {
         .gap(Space::X1)
         .a11y_hidden()
         .child(roles::NAV.line(name.clone(), p.ink).key("label"))
-        .child(
-            roles::META
-                .line(detail, p.faint)
-                .key("description")
-                .help_when_truncated(detail),
-        );
+        .child(roles::META.choice_name(detail, p.faint).key("description"));
     let entry = row()
         .role("menuitem")
         .label(name)
@@ -2451,18 +2447,15 @@ pub(super) fn choice_label(s: &State, name: Option<&str>, model: Option<&str>) -
 
 fn picker_choice(name: &str, p: Palette, detail: Option<&str>, checked: bool) -> El {
     // The pointer can still be over a row when the options menu becomes the picker.
-    let row = menu_row_base(name, p, detail, None, None)
-        .hover(p.chip)
-        .focus_within_flat();
+    let row = menu_row_base(name, p, detail, None, None).hover(p.chip);
     ask_menu_checked(ask_menu_focus(row, p), p, checked)
 }
 
 pub(super) fn picker_model_row(label: &str, p: Palette, chosen: bool) -> El {
     // Rune checks truncation on the help element itself. Let the row draw its label.
     let row = roles::NAV
-        .line(label, p.ink)
+        .choice_name(label, p.ink)
         .label(label)
-        .help_when_truncated(label)
         .h(30.0)
         .px(8.0)
         .py(5.0)
@@ -2581,6 +2574,11 @@ fn picker_agents(s: &State, p: Palette, selected: Option<&str>) -> AskMenu {
         choice_label(s, default_runner.as_deref(), default_model.as_deref())
     };
     let auto = picker_choice("Auto", p, Some(&default), !overridden);
+    let auto = if overridden {
+        auto
+    } else {
+        auto.focus_within_flat()
+    };
     let initial = selected.is_none();
     let auto = if initial { auto.autofocus() } else { auto };
     menu.item(
@@ -2649,6 +2647,7 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
             let fill = if selected { p.sel } else { p.button_hover };
             menu.item(
                 picker_choice(level.label(), p, Some(detail), selected)
+                    .focus_within_flat()
                     .hover(fill)
                     .focus_fill(fill)
                     .key(effort_key(level))
@@ -2694,9 +2693,10 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
         for (index, (label, id)) in models.into_iter().enumerate() {
             let chosen = s.ask_runner_name() == Some(runner.as_str()) && current == id;
             #[cfg(test)]
-            let label = dock_tests::FIRST_MODEL_LABEL
+            let label = dock_tests::MODEL_LABELS
                 .get()
-                .filter(|_| index == 0)
+                .get(index)
+                .copied()
                 .map_or(label, str::to_owned);
             let row = picker_model_row(&label, p, chosen);
             let row = if thinks {
