@@ -1292,7 +1292,16 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(target, &link).unwrap();
         #[cfg(windows)]
-        std::os::windows::fs::symlink_dir(target, &link).unwrap();
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link)
+                .arg(target)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(made.success(), "could not create the test junction");
+        }
         let error = annotations::read_capture(&link).expect_err("linked bundle accepted");
         assert_eq!(error.to_string(), "Bundle is not a regular folder");
     }
