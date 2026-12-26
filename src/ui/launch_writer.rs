@@ -79,6 +79,7 @@ mod tests {
         let mut writer = Writer::default();
         let mut snapshot = Snapshot::empty();
         snapshot.generation = 7;
+        snapshot.theme_mode = "dark".into();
         let saved = snapshot.clone();
         writer.start(move || {
             wait.recv().unwrap();
