@@ -347,6 +347,12 @@ fn chip_with(
     let trigger_row = row()
         .gap(4.0)
         .items_center()
+        .children((quiet && guessed).then(|| {
+            roles::SMALL
+                .wrap("Suggested", p.soft)
+                .key("meeting-project-suggestion")
+                .a11y_hidden()
+        }))
         .child(
             (if quiet {
                 roles::COMPACT_SECTION.regular()

@@ -5778,6 +5778,7 @@ mod tests {
         section_absent(&rt, "meeting-notes-state-text");
         let project_key = format!("meeting-project-{ready}");
         element(&rt, &project_key);
+        let full_size = element(&rt, "meeting-project-suggestion").rect;
 
         rt.set_viewport((360.0, 600.0), 1.0);
         rt.settle_all();
@@ -5788,6 +5789,14 @@ mod tests {
         assert_eq!(chip[3], 20.0);
 
         assert_eq!(chip[1], element(&rt, "meeting-date").rect[1]);
+        let suggestion = element(&rt, "meeting-project-suggestion");
+        assert_eq!(suggestion.text.as_deref(), Some("Suggested"));
+        let bounds = suggestion.rect;
+        assert_eq!(bounds[2..], full_size[2..]);
+        for axis in [0, 1] {
+            assert!(bounds[axis] >= chip[axis]);
+            assert!(bounds[axis] + bounds[axis + 2] <= chip[axis] + chip[axis + 2]);
+        }
         for assigned in [true, false] {
             if !assigned {
                 rt.update(|s, _| {
@@ -5811,6 +5820,16 @@ mod tests {
                 assert!(rt.state.project_menu.is_none());
             }
         }
+
+        section_absent(&rt, "meeting-project-suggestion");
+        rt.update(|s, _| {
+            let project = s.areas.meeting_projects.get_mut(&ready).unwrap();
+            project.name = Some("Northwind".into());
+            project.confirmed = true;
+        });
+        settle_reading(&mut rt);
+        element(&rt, &project_key);
+        section_absent(&rt, "meeting-project-suggestion");
 
         rt.update(|s, _| s.config.features.projects = false);
         settle_reading(&mut rt);
