@@ -217,8 +217,11 @@ impl State {
         {
             return;
         }
-        let hint = self.speaker_hint(m, &rows, &candidates);
-        let memo = (cacheable && disk_stamp.is_some()).then(|| HintMemo {
+        let (hint, computed) = match self.speaker_hint(m, &rows, &candidates) {
+            Ok(hint) => (hint, true),
+            Err(()) => (None, false),
+        };
+        let memo = (computed && cacheable && disk_stamp.is_some()).then(|| HintMemo {
             lines: Arc::clone(&m.lines),
             recognition_hash,
             candidates,
@@ -237,18 +240,18 @@ impl State {
         m: &Meeting,
         rows: &[ScoredSuggestion],
         candidates: &[(String, String)],
-    ) -> Option<Hint> {
+    ) -> Result<Option<Hint>, ()> {
         if rows.is_empty() || candidates.is_empty() {
-            return None;
+            return Ok(None);
         }
         let text = core::file_reads::text(
             &m.folder.join("english-transcript.md"),
             core::live::ROLLING_MAX_BYTES,
         )
-        .ok()?;
-        let view = speaker_labels::SuggestionView::new(m, text)?;
+        .map_err(|_| ())?;
+        let view = speaker_labels::SuggestionView::new(m, text).ok_or(())?;
         let bound = view.bound();
-        first_unbound(rows, &bound).find_map(|raw| {
+        Ok(first_unbound(rows, &bound).find_map(|raw| {
             let (_, name) = candidates.iter().find(|(candidate, _)| candidate == raw)?;
             let (index, second) = m.lines.iter().enumerate().find_map(|(index, line)| {
                 let second = line.seconds?;
@@ -264,7 +267,7 @@ impl State {
                 name: name.clone(),
                 second,
             })
-        })
+        }))
     }
 
     fn ranked_for(&self, rows: &[ScoredSuggestion], raw: &str) -> Vec<(String, String, String)> {

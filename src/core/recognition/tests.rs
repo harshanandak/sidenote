@@ -1208,9 +1208,12 @@ fn load_meeting_reuses_stat_validated_cache_and_tracks_disk_changes() {
     assert_eq!(stats_cached.reads, 0);
     assert_eq!(stats_uncached.reads, 1);
 
+    let stale_scope = crate::core::file_reads::Scope::begin();
+    let _seed_stale = RecognitionCache::load(root.path()).unwrap();
     cache.meetings.remove(target);
     assert!(cache.save_if_changed(root.path()).unwrap());
     let (after_remove, new_hash) = RecognitionCache::load_meeting(root.path(), target).unwrap();
+    drop(stale_scope);
     assert!(after_remove.is_empty());
     assert_ne!(new_hash, warm_hash);
 

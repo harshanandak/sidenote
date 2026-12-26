@@ -175,7 +175,11 @@ impl RecognitionCache {
         if let Some(cached) = cache_get(&path, &stamp) {
             return Ok(cached);
         }
-        match Self::load(state) {
+        let loaded = {
+            let _uncached = file_reads::Uncached::begin();
+            Self::load(state)
+        };
+        match loaded {
             Ok(loaded) => {
                 let arc = Arc::new(loaded);
                 if revision::file(&path).ok().as_deref() == Some(stamp.as_str()) {
@@ -213,11 +217,7 @@ impl RecognitionCache {
         }
         let path = state.join(CACHE_REL);
         store_io::write(&path, self)?;
-        if let Ok(stamp) = revision::file(&path) {
-            cache_put(path, stamp, Arc::new(self.clone()));
-        } else {
-            cache_evict(&path);
-        }
+        cache_evict(&path);
         Ok(true)
     }
 
