@@ -557,6 +557,8 @@ impl Drop for NativeWatcher {
 pub struct HexState {
     pub(super) repair_deferred: bool,
     pub(super) parts_restore_checked: bool,
+    /// The saved Stops could not be read, so the next sync reads them again.
+    pub(super) stops_restore_failed: bool,
     /// A watcher that was started has ended, so the connection tick replaces it.
     watcher_stopped: bool,
     meetings_setup_checked: bool,
@@ -677,6 +679,7 @@ impl Default for HexState {
         Self {
             repair_deferred: false,
             parts_restore_checked: false,
+            stops_restore_failed: false,
             watcher_stopped: false,
             meetings_setup_checked: false,
             meetings_auto_lease: None,

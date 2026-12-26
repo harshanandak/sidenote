@@ -578,7 +578,7 @@ pub fn source(root: &Path, hex: &Path, id: &str) -> PathBuf {
     }
 }
 impl Meeting {
-    pub(crate) fn ended_in_hex(&self) -> bool {
+    pub fn ended_in_hex(&self) -> bool {
         self.phase == Phase::Ended
             && self.terminal_reason == Some(TerminalReason::EndedInHex)
             && self.pending_start_ms.is_none()

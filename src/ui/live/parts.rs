@@ -171,7 +171,7 @@ impl State {
         if self.hex_stop_pending() || self.live.as_ref().is_some_and(|l| l.scene) {
             return;
         }
-        if !self.hex.parts_restore_checked {
+        if !self.hex.parts_restore_checked || self.hex.stops_restore_failed {
             self.hex_restore_finishing_stops();
         }
         self.hex_finish_stops();

@@ -349,7 +349,8 @@ impl State {
         let finishing = &mut self.hex.finishing_stops;
         self.hex.pending_stop_receipts.retain_mut(|write| {
             let saved = save_receipt(write);
-            if let Some(Receipt::Acknowledged(current)) = active.as_deref_mut()
+            if let Some(Receipt::Pending(current) | Receipt::Acknowledged(current)) =
+                active.as_deref_mut()
                 && current.started == write.started
             {
                 *current = write.clone();
@@ -361,7 +362,9 @@ impl State {
 
     /// Reload accepted Stops whose summary request survived a restart.
     pub(in crate::ui) fn hex_restore_finishing_stops(&mut self) {
-        let Ok(records) = meeting_completion::pending_summaries(&core::state_dir()) else {
+        let records = meeting_completion::pending_summaries(&core::state_dir());
+        self.hex.stops_restore_failed = records.is_err();
+        let Ok(records) = records else {
             return;
         };
         let now = Instant::now();
@@ -534,13 +537,18 @@ impl State {
 
     pub(super) fn clear_abandoned_pending_stop(&mut self) {
         if let Some(stop) = self.hex.stop.take()
-            && let Some(Receipt::Pending(write)) = stop.receipt
+            && let Some(Receipt::Pending(mut write)) = stop.receipt
             && write.record.summary_pending
         {
-            let _ = meeting_completion::clear_summary(&core::state_dir(), &write.record.stop);
             self.hex
                 .pending_stop_receipts
                 .retain(|pending| pending.started != write.started);
+            if meeting_completion::clear_summary(&core::state_dir(), &write.record.stop).is_err() {
+                write.record.notes = NotesIntent::Pause;
+                write.record.summary_pending = false;
+                write.resolve_generation = true;
+                self.hex.pending_stop_receipts.push(write);
+            }
         }
     }
 

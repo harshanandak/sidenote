@@ -1443,7 +1443,7 @@ restart_test!(
     {
         use sidenote::core::{
             meeting_completion::{self, NotesIntent, Stop, Wait},
-            notes, store_io,
+            notes,
         };
 
         let (_api, _seed) = restart_fixture();
@@ -1486,11 +1486,11 @@ restart_test!(
 
         let legacy_id = "300000-3";
         setup_complete(legacy_id, 300_000);
-        store_io::write(
-            &parts::inputs(&root)
+        fs::write(
+            parts::inputs(&root)
                 .join(legacy_id)
                 .join(format!("completion-{legacy_id}.json")),
-            &json!({
+            json!({
                 "stop": {
                     "aggregate_id": legacy_id,
                     "part_id": legacy_id,
@@ -1499,7 +1499,8 @@ restart_test!(
                 "notes": "Generate",
                 "deadline_unix_ms": 330_000,
                 "wait": "Waiting"
-            }),
+            })
+            .to_string(),
         )
         .unwrap();
 
@@ -1692,6 +1693,7 @@ restart_test!(
         use sidenote::core::{
             meeting_completion::{self, NotesIntent, Stop},
             notes,
+            recording_guard::{MIN_DURATION_MS, MIN_WORDS},
         };
 
         let (_api, _seed) = restart_fixture();
@@ -1707,13 +1709,15 @@ restart_test!(
             fs::create_dir_all(&folder).unwrap();
             fs::write(
                 folder.join("manifest.json"),
-                json!({"id":id,"created_at_ms":at,"status":"complete","duration_ms":1000})
+                json!({"id":id,"created_at_ms":at,"status":"complete","duration_ms":MIN_DURATION_MS})
                     .to_string(),
             )
             .unwrap();
+            let text = format!("{text} ").repeat(MIN_WORDS);
             fs::write(
                 folder.join("transcript.ndjson"),
-                json!({"start_ms":0,"end_ms":1000,"text":text,"source":"microphone"}).to_string(),
+                json!({"start_ms":0,"end_ms":MIN_DURATION_MS,"text":text,"source":"microphone"})
+                    .to_string(),
             )
             .unwrap();
         }
