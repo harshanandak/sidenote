@@ -393,6 +393,11 @@ fn the_language_picker_needs_a_choice_and_narrows_as_you_type() {
     );
     tap(&mut rt, "transcribe-again");
     assert!(rt.find("transcribe-dialog").is_some());
+    assert!(rt.elements().iter().any(|el| {
+        el.text
+            .as_deref()
+            .is_some_and(|text| text.contains("Reads the saved audio again"))
+    }));
     offer(
         &mut rt,
         &[("hi", "Hindi"), ("ta", "Tamil"), ("te", "Telugu")],

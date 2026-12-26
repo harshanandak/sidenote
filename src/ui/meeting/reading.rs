@@ -3962,6 +3962,7 @@ mod tests {
                     let [left, top, _, _] = element(rt, "meeting-missing-transcript").rect;
                     assert!(top - y - h >= crate::ui::kit::tokens::Space::X16);
                     if audio {
+                        assert!(text.contains("Transcribe this meeting, then generate notes."));
                         let [x, _, width, _] = element(rt, "meeting-transcribe").rect;
                         assert!((x - left).abs() < 1.0);
                         assert!(width < 240.0);

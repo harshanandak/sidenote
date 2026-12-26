@@ -169,6 +169,17 @@ impl StatusDetail {
         use super::queue::{
             ABANDONED, INTERRUPTED, MISSING_AUDIO, MISSING_TEXT, SHORT, UNAVAILABLE_TRANSCRIPT,
         };
+        match self.message.as_str() {
+            "There is no transcript to summarise yet. Transcribe this meeting again, then generate notes." =>
+            {
+                return Some(MISSING_TEXT);
+            }
+            "There is no usable transcript for this meeting. If its audio was kept, transcribe it again, then press Try again." =>
+            {
+                return Some(UNAVAILABLE_TRANSCRIPT);
+            }
+            _ => {}
+        }
         [
             SHORT,
             INTERRUPTED,

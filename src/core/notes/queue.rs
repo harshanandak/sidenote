@@ -437,7 +437,7 @@ fn verify_capture(
     Ok(capture)
 }
 
-pub const UNAVAILABLE_TRANSCRIPT: &str = "There is no usable transcript for this meeting. If its audio was kept, transcribe it again, then press Try again.";
+pub const UNAVAILABLE_TRANSCRIPT: &str = "There is no usable transcript for this meeting. If its audio was kept, transcribe it, then press Try again.";
 
 pub const INTERRUPTED: &str =
     "The recording was interrupted, and Sidenote could not use its transcript.";
@@ -907,7 +907,7 @@ pub(super) fn manifest(folder: &Path) -> io::Result<serde_json::Value> {
         .map_err(io::Error::from)
 }
 pub const MISSING_TEXT: &str =
-    "There is no transcript to summarise yet. Transcribe this meeting again, then generate notes.";
+    "There is no transcript to summarise yet. Transcribe this meeting, then generate notes.";
 pub const MISSING_AUDIO: &str = "No audio was saved, so notes can't be made.";
 pub const INPUT_UNREADABLE: &str = "This meeting's saved words can't be read right now.";
 
@@ -3337,6 +3337,15 @@ mod damaged_guard_tests {
             assert_eq!(details[id].recording_reason(), Some(reason));
             assert_eq!(read(&root, id).unwrap().unwrap().attempts, 0);
         }
+    }
+
+    #[test]
+    fn legacy_transcript_reasons_still_offer_recording_recovery() {
+        let mut detail = super::super::StatusDetail::queued();
+        detail.message = "There is no transcript to summarise yet. Transcribe this meeting again, then generate notes.".into();
+        assert_eq!(detail.recording_reason(), Some(MISSING_TEXT));
+        detail.message = "There is no usable transcript for this meeting. If its audio was kept, transcribe it again, then press Try again.".into();
+        assert_eq!(detail.recording_reason(), Some(UNAVAILABLE_TRANSCRIPT));
     }
 
     #[test]
