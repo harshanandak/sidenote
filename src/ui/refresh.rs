@@ -1682,6 +1682,11 @@ fn start_worker(
                 worker_metadata_scans.fetch_add(1, Ordering::AcqRel);
             }
             let mut scan_failure = None;
+            let read_started = defer_initial_metadata.then(|| {
+                SystemTime::now()
+                    .checked_sub(Duration::from_millis(20))
+                    .unwrap_or(SystemTime::UNIX_EPOCH)
+            });
             let data = if refresh_needed(force, changed, &retry) {
                 startup::observe(startup::REFRESH_READ_BEGIN, Instant::now());
                 let (mut data, panicked) = read_caught(options, &roots.captures);
@@ -1736,8 +1741,17 @@ fn start_worker(
                         &roots.captures,
                     )
                 });
-                let dirty_during_read = worker_dirty.load(Ordering::Acquire)
-                    || worker_scheduled.lock().unwrap().has_pending();
+                let recent_write = read_started.is_some_and(|started| {
+                    meetings_meta
+                        .iter()
+                        .chain(background_meta.iter())
+                        .flat_map(|meta| meta.files.iter())
+                        .any(|(_, _, modified)| modified.is_some_and(|at| at >= started))
+                });
+                let dirty_during_read = core::mutation_generation() != generation
+                    || worker_dirty.load(Ordering::Acquire)
+                    || worker_scheduled.lock().unwrap().has_pending()
+                    || recent_write;
                 if !dirty_during_read {
                     if let Some(meetings) = meetings_meta {
                         if let Some(failed) = scan_failure.as_mut() {
@@ -1753,6 +1767,10 @@ fn start_worker(
                     }
                 } else {
                     worker_dirty.store(true, Ordering::Release);
+                    worker_scheduled
+                        .lock()
+                        .unwrap()
+                        .event(Instant::now(), Hint::AllRoots);
                 }
                 #[cfg(test)]
                 worker_metadata_scans.fetch_add(1, Ordering::AcqRel);
@@ -2212,6 +2230,81 @@ mod worker_tests {
             before + 1,
             "a filesystem burst was not coalesced into one worker scan"
         );
+    }
+
+    #[test]
+    fn deferred_initial_baseline_does_not_miss_a_change_made_during_the_walk() {
+        fn write_meeting(meetings_root: &Path, id: &str, title: &str) {
+            let folder = meetings_root.join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                folder.join("manifest.json"),
+                format!(r#"{{"title":"{title}","status":"complete"}}"#),
+            )
+            .unwrap();
+            std::fs::write(
+                folder.join("english-summary.json"),
+                format!(r#"{{"title":"{title}"}}"#),
+            )
+            .unwrap();
+        }
+
+        for send_watcher_event in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let roots = roots(temp.path());
+            write_meeting(&roots.meetings, "1793955600001-1", "Before launch");
+            std::thread::sleep(Duration::from_millis(30));
+
+            let injected = Arc::new(AtomicBool::new(false));
+            let injected_waker = injected.clone();
+            let meetings_for_waker = roots.meetings.clone();
+            let handle_slot: Arc<Mutex<Option<Handle>>> = Arc::new(Mutex::new(None));
+            let handle_for_waker = handle_slot.clone();
+            let scoped_roots = roots.clone();
+            let ready_gate = Arc::new(AtomicBool::new(false));
+            let worker_ready = ready_gate.clone();
+
+            let handle = start_worker(
+                Arc::new(move || {
+                    if !injected_waker.swap(true, Ordering::AcqRel) {
+                        write_meeting(&meetings_for_waker, "1793955600002-1", "During walk");
+                        if send_watcher_event
+                            && let Some(h) = handle_for_waker.lock().unwrap().as_ref()
+                        {
+                            h.test_events([Hint::AllRoots]);
+                        }
+                    }
+                }),
+                options(),
+                move || worker_ready.load(Ordering::Acquire),
+                roots.clone(),
+                WatcherSource::External,
+                move || {
+                    core::set_test_scoped_paths((
+                        Some(scoped_roots.state.clone()),
+                        Some(scoped_roots.meetings.clone()),
+                        Some(scoped_roots.peers.clone()),
+                    ));
+                },
+            );
+            *handle_slot.lock().unwrap() = Some(handle.clone());
+            ready_gate.store(true, Ordering::Release);
+            handle.request(options());
+
+            wait_for_completed_scans(&handle, 1, Duration::from_secs(10));
+            assert!(injected.load(Ordering::Acquire));
+
+            wait_for_completed_scans(&handle, 2, Duration::from_secs(10));
+            let result = handle.take().expect("follow-up scan was not published");
+            let data = result.data.expect("follow-up scan had no data");
+            let mut ids: Vec<&str> = data.meetings.iter().map(|m| m.id.as_str()).collect();
+            ids.sort_unstable();
+            assert_eq!(
+                ids,
+                ["1793955600001-1", "1793955600002-1"],
+                "change during deferred baseline walk was missed (send_watcher_event={send_watcher_event})"
+            );
+        }
     }
 
     #[test]
