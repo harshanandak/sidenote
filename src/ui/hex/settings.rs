@@ -5589,7 +5589,7 @@ pub(in crate::ui) mod tests {
                 let p = crate::ui::theme::sidebar_palette(dark, crate::ui::theme::palette(dark));
                 assert_eq!(label.text_color, Some(p.soft));
 
-                rt.state.hex.filter = TextEdit::new("sound");
+                rt.update(|s, _| s.hex.filter = TextEdit::new("sound"));
                 rt.frame(0.0);
                 assert!(rt.elements().iter().filter(|e| !e.exiting).all(|e| {
                     !e.key
