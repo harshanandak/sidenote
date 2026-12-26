@@ -1,5 +1,5 @@
 use super::ActivityKind;
-pub use crate::update_state::{CheckRequest, ListenerStatus, Phase, Status};
+pub use crate::update_state::{CheckRequest, InstallRefusal, ListenerStatus, Phase, Status};
 use std::io;
 pub struct ListenerLock {
     _guard: crate::core::store_io::LockGuard,
@@ -79,4 +79,8 @@ pub fn source_label() -> String {
 }
 pub fn feed() -> Option<std::path::PathBuf> {
     None
+}
+
+pub fn apply_from_window(_: impl FnMut(Phase)) -> Result<(), InstallRefusal> {
+    Err(InstallRefusal::Unavailable)
 }

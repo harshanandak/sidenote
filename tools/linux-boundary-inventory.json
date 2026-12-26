@@ -747,11 +747,13 @@
 
   "src/ui/window.rs": "9cfd35ea51a591439715cb51196734c225321884e1c4446bc9e0f405208cef46",
 
-  "src/updates_windows.rs": "d6beab6ceefcb635d39ddac8bcbd9429ff77c3947b65f418b42fb8f9ff8d5daf",
+  "src/updates_windows.rs": "b38c2d7257499562fda30b1276ab6de1d6a8a9780722f0131eb121d9f1fce757",
 
   "src/updates_windows/activity.rs": "558fec6f2c9661b0591bf45c0d3ba0aef40c5d988c2c2498637605766a1cdd8e",
 
   "src/updates_windows/activity/stage_tests.rs": "a8190ea8cef94865076e094ad06505ebb506e7e8d2a7b23d217ee939b6fde63d",
+
+  "src/updates_windows/admission_tests.rs": "4d98a5e148c7badaae639ae87c4738e13b5e99976180bbe6f9937d0cc3235421",
 
   "src/updates_windows/auto_apply.rs": "4260418bcf415c94b6d30a837a5617a0fc8e015bd4c038b06830059832cf9f58",
 

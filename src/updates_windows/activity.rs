@@ -81,7 +81,7 @@ fn process_role() -> &'static str {
         .map_or("Sidenote", |(_, role)| *role)
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Record {
     kind: ActivityKind,
     role: String,
@@ -279,8 +279,21 @@ pub(super) fn admit(root: &Path) -> Result<File, String> {
     exclusive_at(&root.join(LOCK)).map_err(|_| refusal(root))
 }
 
+#[cfg(test)]
 pub(super) fn admit_once(root: &Path) -> Result<File, AdmissionRefusal> {
-    exclusive_at(&root.join(LOCK)).map_err(|_| classified_refusal(root))
+    admit_detailed(root).map_err(|(reason, _, _)| reason)
+}
+
+pub(super) fn admit_detailed(root: &Path) -> Result<File, (AdmissionRefusal, String, bool)> {
+    exclusive_at(&root.join(LOCK)).map_err(|error| {
+        let live = live_records(root);
+        let reason = classified_refusal(&live);
+        let message = match &reason {
+            AdmissionRefusal::User(message) => message.clone(),
+            _ => description(&live),
+        };
+        (reason, message, error.raw_os_error() == Some(32))
+    })
 }
 
 /// A writer killed between creating and persisting its temporary file leaves
@@ -331,8 +344,7 @@ fn live_records(root: &Path) -> Vec<Record> {
     live
 }
 
-fn classified_refusal(root: &Path) -> AdmissionRefusal {
-    let live = live_records(root);
+fn classified_refusal(live: &[Record]) -> AdmissionRefusal {
     // A runner or helper inside a process doing routine work (a notes worker's helper) is
     // part of that work. User work keeps its own record, such as Ask, so it still refuses.
     let routine = |record: &Record| {
@@ -353,7 +365,8 @@ fn classified_refusal(root: &Path) -> AdmissionRefusal {
         AdmissionRefusal::Background
     } else {
         let user: Vec<_> = live
-            .into_iter()
+            .iter()
+            .cloned()
             .zip(routine)
             .filter_map(|(record, routine)| (!routine).then_some(record))
             .collect();
@@ -367,6 +380,12 @@ fn refusal(root: &Path) -> String {
 }
 
 fn describe_refusal(live: &[Record]) -> String {
+    let message = description(live);
+    log_writer::record(format!("phase=activity_refused {message}\n"), false);
+    message
+}
+
+fn description(live: &[Record]) -> String {
     let now = now_ms();
     let mut shown = Vec::new();
     for record in live.iter().take(3) {
@@ -389,16 +408,10 @@ fn describe_refusal(live: &[Record]) -> String {
     if live.len() > 3 {
         shown.push(format!("and {} more", live.len() - 3));
     }
-    let message = match shown.as_slice() {
+    match shown.as_slice() {
         [] => WAITING.into(),
         _ => format!("Waiting for {}.", shown.join("; ")),
-    };
-    let pids: Vec<_> = live.iter().take(3).map(|record| record.pid).collect();
-    log_writer::record(
-        format!("phase=activity_refused {message} pids={pids:?}\n"),
-        false,
-    );
-    message
+    }
 }
 
 #[cfg(test)]

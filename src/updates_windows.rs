@@ -1,7 +1,7 @@
 //! Public and local Velopack feeds. Checks and downloads never apply an update.
 use crate::core::Channel;
 use crate::hex_engine::{self, EngineState, HexEngine, HexError};
-pub use crate::update_state::{CheckRequest, ListenerStatus, Phase, Status};
+pub use crate::update_state::{CheckRequest, InstallRefusal, ListenerStatus, Phase, Status};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -752,18 +752,31 @@ fn recording_idle_with(
     status: hex_engine::Result<EngineState>,
     hex_running: impl FnOnce() -> io::Result<bool>,
 ) -> Result<(), String> {
+    recording_admission(native_capturing, status, hex_running)
+        .map_err(|reason| reason.message().into())
+}
+
+fn recording_admission(
+    native_capturing: bool,
+    status: hex_engine::Result<EngineState>,
+    hex_running: impl FnOnce() -> io::Result<bool>,
+) -> Result<(), InstallRefusal> {
     if native_capturing {
-        return Err(RECORDING_BUSY.into());
+        return Err(InstallRefusal::Recording);
     }
     match status {
-        Ok(s) if s.recording.is_none() && s.dictating == Some(false) && s.meeting_state == "idle" => Ok(()),
-        Ok(_) => Err(RECORDING_BUSY.into()),
+        Ok(s)
+            if s.recording.is_none() && s.dictating == Some(false) && s.meeting_state == "idle" =>
+        {
+            Ok(())
+        }
+        Ok(_) => Err(InstallRefusal::Recording),
         Err(error) => match hex_running() {
             Ok(false) => Ok(()),
             Ok(true) if matches!(error, HexError::Unsupported(_)) => {
-                Err("Quit Hex, then choose Install and restart. Reopen Hex after Sidenote restarts.".into())
+                Err(InstallRefusal::UnsupportedHex)
             }
-            _ => Err("Hex is running but its recording status cannot be read. Treat it as recording and try again later.".into()),
+            _ => Err(InstallRefusal::RecordingUnknown),
         },
     }
 }
@@ -2217,13 +2230,38 @@ pub fn apply(
     )
 }
 
+struct Refusal(String, InstallRefusal);
+
+impl Refusal {
+    fn storage(message: impl Into<String>) -> Self {
+        Self(message.into(), InstallRefusal::Storage)
+    }
+}
+
+pub fn apply_from_window(publish: impl FnMut(Phase)) -> Result<(), InstallRefusal> {
+    request_install(ApplyIntent::Manual, true, Vec::new(), publish, || true)
+        .map_err(|error| error.1)
+}
+
 fn apply_with_intent(
+    intent: ApplyIntent,
+    from_window: bool,
+    restart_args: Vec<String>,
+    publish: impl FnMut(Phase),
+    admit: impl FnOnce() -> bool,
+) -> Result<(), String> {
+    let result =
+        request_install(intent, from_window, restart_args, publish, admit).map_err(|error| error.0);
+    deferred_when_busy(intent, result)
+}
+
+fn request_install(
     intent: ApplyIntent,
     from_window: bool,
     mut restart_args: Vec<String>,
     mut publish: impl FnMut(Phase),
     admit: impl FnOnce() -> bool,
-) -> Result<(), String> {
+) -> Result<(), Refusal> {
     if !installed() {
         return Ok(());
     }
@@ -2236,8 +2274,7 @@ fn apply_with_intent(
     }) {
         restart_args.extend(pair.iter().cloned());
     }
-    let result = apply_install_attempt(intent, from_window, restart_args, &mut publish, admit);
-    deferred_when_busy(intent, result)
+    apply_install_attempt(intent, from_window, restart_args, &mut publish, admit)
 }
 
 fn apply_install_attempt(
@@ -2246,14 +2283,20 @@ fn apply_install_attempt(
     restart_args: Vec<String>,
     publish: &mut dyn FnMut(Phase),
     admit: impl FnOnce() -> bool,
-) -> Result<(), String> {
+) -> Result<(), Refusal> {
     // A recording refuses at once; the drain wait is only for routine work.
-    recording_idle()?;
-    apply_installed(
+    recording_admission(
+        crate::recorder::native_recording_capturing(),
+        HexEngine::new().status(),
+        crate::platform::hex_running,
+    )
+    .map_err(|reason| Refusal(reason.message().into(), reason))?;
+    admit_install(
         &directory(),
         from_window,
         listener_stopping,
         report,
+        production_timing(),
         move |guard| {
             if !admit() {
                 return Ok(());
@@ -2311,6 +2354,15 @@ struct DrainTiming<S> {
     sleep: S,
 }
 
+fn production_timing() -> DrainTiming<fn(Duration)> {
+    DrainTiming {
+        wait: ACTIVITY_DRAIN_WAIT,
+        poll: ACTIVITY_DRAIN_POLL,
+        sleep: std::thread::sleep,
+    }
+}
+
+#[cfg(test)]
 fn apply_installed(
     directory: &Path,
     from_window: bool,
@@ -2324,14 +2376,11 @@ fn apply_installed(
         listener_stopping,
         make_report,
         apply_ready,
-        DrainTiming {
-            wait: ACTIVITY_DRAIN_WAIT,
-            poll: ACTIVITY_DRAIN_POLL,
-            sleep: std::thread::sleep,
-        },
+        production_timing(),
     )
 }
 
+#[cfg(test)]
 fn apply_installed_with_timing(
     directory: &Path,
     from_window: bool,
@@ -2340,64 +2389,114 @@ fn apply_installed_with_timing(
     apply_ready: impl FnOnce(&InstallGuard<'_>) -> Result<(), String>,
     drain: DrainTiming<impl FnMut(Duration)>,
 ) -> Result<(), String> {
-    let _check = exclusive_at(&directory.join("update-check.lock"))
-        .map_err(|_| "Wait for the update download to finish.")?;
+    admit_install(
+        directory,
+        from_window,
+        listener_stopping,
+        make_report,
+        drain,
+        apply_ready,
+    )
+    .map_err(|e| e.0)
+}
+
+fn admit_install(
+    directory: &Path,
+    from_window: bool,
+    listener_stopping: impl FnOnce() -> bool,
+    make_report: impl FnOnce(&Status) -> serde_json::Value,
+    drain: DrainTiming<impl FnMut(Duration)>,
+    apply_ready: impl FnOnce(&InstallGuard<'_>) -> Result<(), String>,
+) -> Result<(), Refusal> {
+    let _check = exclusive_at(&directory.join("update-check.lock")).map_err(|error| {
+        Refusal(
+            "Wait for the update download to finish.".into(),
+            match InstallAdmission::from(error) {
+                InstallAdmission::Busy => InstallRefusal::Download,
+                InstallAdmission::Io(_) => InstallRefusal::Storage,
+            },
+        )
+    })?;
     let _window = if from_window {
         None
     } else {
         Some(
-            exclusive_at(&directory.join("update-window.lock"))
-                .map_err(|_| "Close the Sidenote window before using the update command.")?,
+            exclusive_at(&directory.join("update-window.lock")).map_err(|_| {
+                Refusal::storage("Close the Sidenote window before using the update command.")
+            })?,
         )
     };
     let _gate = {
         let _drain = ActivityDrain::start(directory)
-            .map_err(|_| "Could not prepare the update.".to_string())?;
-        admit_for_install(directory, drain)?
+            .map_err(|_| Refusal::storage("Could not prepare the update."))?;
+        admit_activity(directory, drain)?
     };
-    let guard = InstallGuard::acquire(directory).map_err(InstallAdmission::message)?;
+    let guard = InstallGuard::acquire(directory).map_err(|error| {
+        let reason = match &error {
+            InstallAdmission::Busy => InstallRefusal::Installing,
+            InstallAdmission::Io(_) => InstallRefusal::Storage,
+        };
+        Refusal(error.message(), reason)
+    })?;
     let _listener = LISTENER_CHECK.lock().unwrap_or_else(|e| e.into_inner());
     if listener_stopping() {
-        return Err("An update is already being installed.".into());
+        return Err(Refusal(
+            "An update is already being installed.".into(),
+            InstallRefusal::Installing,
+        ));
     }
-    let _ = install_record::read(directory)?;
+    let _ = install_record::read(directory).map_err(Refusal::storage)?;
     if guard.listener_pending() {
-        return Err(
-            "Reopen Sidenote to finish restarting its meeting listener, then retry the update."
-                .into(),
-        );
+        let reason = InstallRefusal::ListenerRecovery;
+        return Err(Refusal(reason.message().into(), reason));
     }
-    apply_ready(&guard).inspect_err(|error| {
-        let mut status = read_status(directory);
-        status.phase = Phase::Error;
-        status.error = Some(error.clone());
-        let _ = guard.save(&status, make_report);
-    })
+    apply_ready(&guard)
+        .inspect_err(|error| {
+            let mut status = read_status(directory);
+            status.phase = Phase::Error;
+            status.error = Some(error.clone());
+            let _ = guard.save(&status, make_report);
+        })
+        .map_err(|error| Refusal(error, InstallRefusal::ApplyFailed))
 }
 
+#[cfg(test)]
 fn admit_for_install(
     root: &Path,
-    mut drain: DrainTiming<impl FnMut(Duration)>,
+    drain: DrainTiming<impl FnMut(Duration)>,
 ) -> Result<File, String> {
+    admit_activity(root, drain).map_err(|e| e.0)
+}
+
+fn admit_activity(
+    root: &Path,
+    mut drain: DrainTiming<impl FnMut(Duration)>,
+) -> Result<File, Refusal> {
     let deadline = Instant::now() + drain.wait;
+    let mut storage_error = false;
     loop {
-        match activity::admit_once(root) {
+        let (refusal, message, busy) = match activity::admit_detailed(root) {
             Ok(file) => return Ok(file),
-            Err(activity::AdmissionRefusal::User(message)) => return Err(message),
-            // An unrecorded hold may be user work, so outliving the wait keeps the plain refusal.
-            Err(
-                refusal @ (activity::AdmissionRefusal::Background
-                | activity::AdmissionRefusal::Unknown),
-            ) => {
-                if Instant::now() >= deadline {
-                    return Err(match refusal {
-                        activity::AdmissionRefusal::Unknown => activity::WAITING.into(),
-                        _ => BACKGROUND_FINISHING.into(),
-                    });
-                }
+            Err(error) => error,
+        };
+        storage_error |= !busy;
+        let legacy = match refusal {
+            activity::AdmissionRefusal::User(message) => message,
+            _ if Instant::now() < deadline => {
                 (drain.sleep)(drain.poll);
+                continue;
             }
-        }
+            activity::AdmissionRefusal::Unknown => activity::WAITING.into(),
+            activity::AdmissionRefusal::Background => BACKGROUND_FINISHING.into(),
+        };
+        return Err(Refusal(
+            legacy,
+            if storage_error {
+                InstallRefusal::Storage
+            } else {
+                InstallRefusal::Activity(message)
+            },
+        ));
     }
 }
 fn wait_for_listener_stop() -> Result<Option<ListenerLock>, &'static str> {
@@ -4130,3 +4229,7 @@ if ($script:started) { exit 0 }; exit 3
         );
     }
 }
+
+#[cfg(test)]
+#[path = "updates_windows/admission_tests.rs"]
+mod admission_tests;
