@@ -160,6 +160,7 @@ impl State {
         }
     }
 
+    /// Reads again when something was saved while the files were being read.
     fn apply_meeting_switch(&mut self, pending: Pending, loaded: Loaded) -> bool {
         if self.selected.as_ref() != Some(&pending.id)
             || self.current().is_none()
@@ -183,10 +184,11 @@ impl State {
                 self.refresh_speaker_suggestions();
             }
         }
-        if !pending.refreshed
-            && self.saved == pending.initial
-            && pending.generation == core::mutation_generation()
-        {
+        if !pending.refreshed && self.saved == pending.initial {
+            if pending.generation != core::mutation_generation() {
+                self.begin_meeting_switch(&pending.id);
+                return true;
+            }
             match loaded.saved {
                 Ok(saved) => {
                     if loaded.missing_thread {
