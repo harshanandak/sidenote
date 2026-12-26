@@ -939,6 +939,25 @@ restart_test!(old_incomplete_directories_do_not_block_recovery, {
     assert_recovered(&mut state, &meeting.id);
 });
 
+#[cfg(windows)]
+#[test]
+fn saved_meeting_is_readable_while_the_publisher_flushes() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::GENERIC_WRITE;
+    use windows_sys::Win32::Storage::FileSystem::DELETE;
+
+    let _scoped = crate::test_paths::scoped();
+    let meeting = owned();
+    let record = core::state_dir()
+        .join("local/meeting-parts")
+        .join(format!("{}.json", meeting.id));
+    let _publisher = fs::OpenOptions::new()
+        .access_mode(DELETE | GENERIC_WRITE)
+        .open(record)
+        .unwrap();
+    assert_eq!(saved(&meeting.id).parts, meeting.parts);
+}
+
 restart_test!(ended_meeting_restores_an_in_flight_resume, {
     let (api, mut state) = restart_fixture();
     let meeting = owned();
