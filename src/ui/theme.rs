@@ -209,6 +209,7 @@ struct SurfaceTokens {
 struct MeaningTokens {
     page: SurfaceTokens,
     sidebar: SurfaceTokens,
+    sidebar_link_override: Option<Color>,
     page_inset: Color,
     surface: Color,
     floating_surface: Color,
@@ -338,6 +339,7 @@ mod classic {
                 fill: inset,
                 ..page
             },
+            sidebar_link_override: None,
             page_inset: inset,
             surface: pick(GREY_0, GREY_850),
             floating_surface: pick(GREY_0, GREY_825),
@@ -380,6 +382,18 @@ const OLIVE_CHARCOAL_SIDE: &str = "#252820";
 const OLIVE_CHARCOAL_LINE: &str = "#3f4337";
 
 fn olive(dark: bool) -> MeaningTokens {
+    let mut tokens = olive_base(dark);
+    if dark {
+        tokens.page.text.primary = hex("#f0f2ea");
+        tokens.page.text.body = hex("#e0e2d6");
+        tokens.page.text.secondary = hex("#b7baab");
+        tokens.sidebar_link_override = tokens.sidebar.link;
+        tokens.page.link = Some(tokens.page.focus_ring);
+    }
+    tokens
+}
+
+fn olive_base(dark: bool) -> MeaningTokens {
     let pick = |light, night| hex(if dark { night } else { light });
     let base = classic::meaning(dark);
     let accent = pick("#55682a", "#b7ce64");
@@ -564,7 +578,7 @@ struct BenchmarkColors {
 }
 
 fn light_benchmark_theme(c: BenchmarkColors) -> MeaningTokens {
-    let base = olive(false);
+    let base = olive_base(false);
     let accent = hex(c.accent);
     let white = hex("#ffffff");
     let page = SurfaceTokens {
@@ -616,7 +630,7 @@ fn light_benchmark_theme(c: BenchmarkColors) -> MeaningTokens {
 }
 
 fn dark_benchmark_theme(c: BenchmarkColors) -> MeaningTokens {
-    let base = olive(true);
+    let base = olive_base(true);
     let accent = hex(c.accent);
     let ink_on_accent = hex("#14180d");
     let line = hex(c.line);
@@ -782,11 +796,13 @@ pub fn sidebar_palette_for(
     dark_theme: DarkTheme,
     page: Palette,
 ) -> Palette {
-    component_sidebar_palette(tokens_for(dark, light_theme, dark_theme).sidebar, page)
+    component_sidebar_palette(&tokens_for(dark, light_theme, dark_theme), page)
 }
 
-fn component_sidebar_palette(sidebar: SurfaceTokens, page: Palette) -> Palette {
+fn component_sidebar_palette(tokens: &MeaningTokens, page: Palette) -> Palette {
+    let sidebar = tokens.sidebar;
     Palette {
+        link: tokens.sidebar_link_override.or(page.link),
         side: sidebar.fill,
         ink: sidebar.text.primary,
         body: sidebar.text.body,
@@ -1185,6 +1201,7 @@ fn apply_colour_overrides(
         let ink = readable_ink_for(c);
         tokens.page.focus_ring = c;
         tokens.sidebar.focus_ring = c;
+        tokens.sidebar_link_override = None;
         tokens.page.link = tokens.page.link.map(|_| c);
         tokens.accent_solid = c;
         tokens.accent_on = ink;
@@ -1209,6 +1226,7 @@ fn apply_colour_overrides(
         tokens.switch_knob = c;
     }
     if let Some(c) = color_for(ColourToken::Link) {
+        tokens.sidebar_link_override = None;
         tokens.page.link = Some(c);
     }
     if let Some(c) = color_for(ColourToken::SideBg) {
@@ -1270,7 +1288,7 @@ pub fn sidebar_palette_for_overrides(
 ) -> Palette {
     let mut tokens = tokens_for(dark, light_theme, dark_theme);
     apply_colour_overrides(&mut tokens, custom_accent, overrides);
-    component_sidebar_palette(tokens.sidebar, page)
+    component_sidebar_palette(&tokens, page)
 }
 
 pub fn parse_hex_accent(input: &str) -> Option<[u8; 3]> {
@@ -1317,7 +1335,8 @@ pub(super) fn preset_palettes(
     dark: bool,
 ) -> PresetPalettes {
     let constructor: PresetConstructor = match preset {
-        ThemePreset::Olive | ThemePreset::Custom => olive,
+        ThemePreset::Olive => olive,
+        ThemePreset::Custom => olive_base,
         ThemePreset::Lime => lime,
         ThemePreset::RoseClay => rose_clay,
     };
@@ -1326,7 +1345,7 @@ pub(super) fn preset_palettes(
     let page = component_palette(&tokens);
     let sidebar = Palette {
         accent: tokens.sidebar.focus_ring,
-        ..component_sidebar_palette(tokens.sidebar, page)
+        ..component_sidebar_palette(&tokens, page)
     };
     let (page, sidebar, tile_accent) = if preset == ThemePreset::Custom {
         let custom = custom_accent.map(|[r, g, b]| {
@@ -2086,6 +2105,32 @@ mod token_tests {
                 assert_eq!(actual, expected, "{name}, dark={dark}");
             }
         }
+    }
+
+    #[test]
+    fn olive_text_colours_resolve_independently() {
+        let text = |p: Palette| [p.ink, p.body, p.soft, p.faint, p.link.unwrap()];
+        let light = LightTheme::Olive;
+        let dark = DarkTheme::OliveCharcoal;
+        let page = palette_for(true, light, dark);
+        assert_eq!(
+            text(page),
+            ["#f0f2ea", "#e0e2d6", "#b7baab", "#a7a890", "#b7ce64"].map(hex)
+        );
+        assert_eq!(
+            text(palette_for(true, light, DarkTheme::OliveLayers)),
+            ["#f0f2e8", "#e0e3d3", "#b8bda7", "#a3a992", "#b4cc62"].map(hex)
+        );
+        assert_eq!(
+            text(palette_for(false, light, dark)),
+            ["#1f2118", "#3b3d31", "#4f5143", "#5f6152", "#55682a"].map(hex)
+        );
+        let original = ["#eef0e6", "#d3d7c6", "#b3b8a2", "#a7a890", "#b8cf6c"].map(hex);
+        assert_eq!(text(sidebar_palette_for(true, light, dark, page)), original);
+        assert_eq!(
+            text(preset_palettes(ThemePreset::Custom, None, true).page),
+            original
+        );
     }
 
     #[test]
