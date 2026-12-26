@@ -1096,6 +1096,8 @@ impl State {
         let thread_id = thread.meta.id.clone();
         self.chats.thread_errors.remove(&thread_id);
         let local_only = thread.meta.local_locked || plan.local_target;
+        self.chats.cancel_read();
+        self.switch_chat_draft(Some(&thread_id));
         self.hub.chat_id = Some(thread_id.clone());
         self.upsert_chat_summary(&thread);
         self.chats.active = Some(thread);
