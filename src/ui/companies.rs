@@ -442,7 +442,7 @@ impl CompanyUi {
     fn splittable_alias_line(&self) -> Option<std::ops::Range<usize>> {
         let text = &self.aliases.text;
         let at = self.aliases.range().1;
-        let start = text[..at].rfind(line_break).map_or(0, |i| i + 1);
+        let start = at - text[..at].rsplit(line_break).next().map_or(0, str::len);
         let end = text[at..].find(line_break).map_or(text.len(), |i| at + i);
         let line = text[start..end].trim();
         let stored = self
@@ -2995,6 +2995,22 @@ mod tests {
         );
         assert!(rt.state.companies.domain_error.is_none());
         assert!(shows(&rt, "xn--socit-esab.fr"));
+    }
+
+    #[test]
+    fn alias_line_split_handles_every_line_break() {
+        for separator in ["\n", "\u{85}", "\u{2028}", "\u{2029}"] {
+            let mut form = CompanyUi {
+                aliases: TextEdit::new(format!("Elm{separator}Oak, Ash")),
+                ..Default::default()
+            };
+            let end = form.aliases.text.len();
+            form.aliases.set_selection(end, end);
+            let line = form.splittable_alias_line().unwrap();
+            assert_eq!(&form.aliases.text[line], "Oak, Ash", "{separator:?}");
+            form.split_alias_line();
+            assert_eq!(parse_aliases(&form.aliases.text), ["Elm", "Oak", "Ash"]);
+        }
     }
 
     #[test]
