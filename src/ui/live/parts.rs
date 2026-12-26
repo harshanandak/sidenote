@@ -16,6 +16,67 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+#[derive(Default)]
+pub(super) struct ProgressWriter {
+    worker: Option<(mpsc::Sender<Work>, thread::JoinHandle<()>)>,
+}
+
+impl ProgressWriter {
+    fn duration(&mut self, root: &Path, meeting: &Meeting, id: &str, elapsed: u64) {
+        let mut meeting = meeting.clone();
+        let root = root.to_owned();
+        let part = id.to_owned();
+        self.submit(Box::new(move || {
+            let _ = meeting.save_progress(&root, false, Some((&part, elapsed)));
+        }));
+    }
+
+    fn submit(&mut self, save: Work) {
+        if self.worker.is_none() {
+            let (tx, rx) = mpsc::channel::<Work>();
+            if let Ok(handle) = thread::Builder::new()
+                .name("meeting-progress".into())
+                .spawn(move || {
+                    for write in rx {
+                        write();
+                    }
+                })
+            {
+                self.worker = Some((tx, handle));
+            }
+        }
+        if let Some((tx, _)) = &self.worker {
+            if let Err(err) = tx.send(save) {
+                self.finish();
+                (err.0)();
+            }
+        } else {
+            save();
+        }
+    }
+
+    fn finish(&mut self) {
+        if let Some((tx, handle)) = self.worker.take() {
+            drop(tx);
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for ProgressWriter {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+impl State {
+    pub(in crate::ui) fn finish_progress(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.progress.finish();
+        }
+    }
+}
+
 const NOTES_FAILURE_RECHECK: Duration = Duration::from_millis(250);
 const RECOVERY_SAVE_ERROR: &str = "Could not restore the recording.";
 pub(in crate::ui) const PART_FINISHING_WAIT: &str =
@@ -609,7 +670,12 @@ impl State {
             live.generate_after_pause = false;
             live.pause_save_pending = false;
             if active_id.is_none() {
-                let _ = m.pause(&root);
+                live.progress.finish();
+                if m.pause(&root).is_err() {
+                    live.pause_save_pending = true;
+                    self.hex.error = Some("Could not save paused meeting.");
+                    return;
+                }
                 live.phase = Phase::Paused;
                 live.stopped = Some(Instant::now());
             }
@@ -690,7 +756,15 @@ impl State {
             if let Some((id, _)) = duration {
                 adopted = Some((id.to_owned(), m.elapsed_ms()));
             }
-            if notes_ready || duration.is_some() {
+            if let Some((id, elapsed)) = duration
+                && m.requested_parts <= m.notes_parts
+                && m.pending_start_ms.is_none()
+                && live.phase == Phase::Recording
+                && !live.recovering_part
+            {
+                live.progress.duration(&root, m, id, elapsed);
+            } else if notes_ready || duration.is_some() {
+                live.progress.finish();
                 let _ = m.save_progress(&root, notes_ready, duration);
             }
             if let Some(saved) = self.meetings.iter_mut().find(|saved| saved.id == m.id) {
@@ -719,6 +793,7 @@ impl State {
             && m.id == owner.id
             && m.can_recover_recording(&part)
         {
+            live.progress.finish();
             let mut meeting = m.clone();
             let session = live.recording_id;
             let queued = self.hex_spawn(move |_| {
@@ -865,6 +940,7 @@ impl State {
         message: &'static str,
     ) -> bool {
         self.deferred_notes_failures.remove(id);
+        self.finish_progress();
         let saved = meeting_parts::pause_failed_submission(&core::state_dir(), id, requested_parts);
         match &saved {
             Ok(None) => return false,
@@ -1232,6 +1308,7 @@ impl State {
     }
 
     pub(in crate::ui) fn parts_paused(&mut self) {
+        self.finish_progress();
         let Some(live) = &mut self.live else {
             return;
         };
@@ -1271,6 +1348,7 @@ impl State {
         record: &Record,
         restored: bool,
     ) -> bool {
+        self.finish_progress();
         let root = core::state_dir();
         let id = &record.stop.aggregate_id;
         let part = &record.stop.part_id;
@@ -1620,6 +1698,15 @@ impl State {
         if self.updates.applying || self.hex_stop_pending() {
             return;
         }
+        if self
+            .live
+            .as_ref()
+            .is_some_and(|live| live.pause_save_pending)
+        {
+            self.hex.error = Some("Could not save paused meeting.");
+            return;
+        }
+        self.finish_progress();
         if self.native_backend_owns() && self.native_paused() && self.native_matches_resume_target()
         {
             self.native_resume_recording();
@@ -1828,6 +1915,7 @@ impl State {
             return false;
         }
         let root = core::state_dir();
+        self.finish_progress();
         let id = prepared.id.clone();
         let unprepared = prepared.requested_parts != prepared.parts.len();
         let preparation = if anyway || prepared.phase != SavedPhase::Ended || unprepared {
@@ -2122,6 +2210,65 @@ mod left_out_tests {
         state.live = Some(live);
         state.selected = Some(meeting.id.clone());
         (state, meeting)
+    }
+
+    #[test]
+    fn close_drains_waiting_progress_in_order() {
+        let _scope = crate::test_paths::scoped();
+        let (mut state, meeting) = state_with_paused_meeting();
+        let writer = &mut state.live.as_mut().unwrap().progress;
+        let (release, wait) = mpsc::channel();
+        let (sent, received) = mpsc::channel();
+        writer.submit(Box::new(move || wait.recv().unwrap()));
+        for elapsed in [1000, 2000] {
+            let root = core::state_dir();
+            writer.duration(&root, &meeting, SECOND, elapsed);
+            let sent = sent.clone();
+            writer.submit(Box::new(move || {
+                let saved = meeting_parts::read(&root, FIRST).unwrap().unwrap();
+                sent.send(saved.parts.last().unwrap().duration_ms).unwrap();
+            }));
+        }
+        release.send(()).unwrap();
+        assert!(state.live_close());
+        assert_eq!(received.try_iter().collect::<Vec<_>>(), [1000, 2000]);
+        let saved = meeting_parts::read(&core::state_dir(), FIRST)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.parts.last().unwrap().duration_ms, 2000);
+    }
+
+    #[test]
+    fn failed_pause_blocks_resume_until_pause_is_durable() {
+        let _scope = crate::test_paths::scoped();
+        let (mut state, mut meeting) = state_with_paused_meeting();
+        let root = core::state_dir();
+        meeting.phase = SavedPhase::Recording;
+        meeting.save(&root).unwrap();
+        let live = state.live.as_mut().unwrap();
+        live.session = Some(meeting);
+        live.phase = Phase::Recording;
+        let record = root
+            .join("local/meeting-parts")
+            .join(format!("{FIRST}.json"));
+        let backup = record.with_extension("bak");
+        std::fs::rename(&record, &backup).unwrap();
+        std::fs::create_dir(&record).unwrap();
+        state.parts_paused();
+        assert_eq!(state.hex.error, Some("Could not save paused meeting."));
+        assert_eq!(state.live.as_ref().unwrap().phase, Phase::Recording);
+        std::fs::remove_dir(&record).unwrap();
+        std::fs::rename(backup, record).unwrap();
+        state.hex.error = None;
+        state.meeting_resume();
+        assert_eq!(state.hex.error, Some("Could not save paused meeting."));
+        let before = meeting_parts::read(&root, FIRST).unwrap().unwrap();
+        assert_eq!(before.phase, SavedPhase::Recording);
+        assert!(before.pending_start_ms.is_none());
+        state.parts_paused();
+        let saved = meeting_parts::read(&root, FIRST).unwrap().unwrap();
+        assert_eq!(saved.phase, SavedPhase::Paused);
+        assert!(!state.live.as_ref().unwrap().pause_save_pending);
     }
 
     fn transcript_state() -> State {

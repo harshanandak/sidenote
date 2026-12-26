@@ -518,3 +518,58 @@ fn startup_first_refresh_snapshot_applies_on_first_scan() {
     );
     super::super::isolated_process::acknowledge_pass();
 }
+
+#[test]
+fn unchanged_refresh_keeps_catalog_without_raw_comparisons() {
+    if super::super::isolated_process::run(
+        "SIDENOTE_REFRESH_STAMPS_TEST",
+        std::thread::current().name().unwrap(),
+        |_| {},
+    ) {
+        return;
+    }
+    crate::test_paths::isolate();
+    let folder = core::meetings_dir().join("1800000000000-1");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("english-summary.json"),
+        r#"{"title":"Workshop"}"#,
+    )
+    .unwrap();
+    fs::write(
+        folder.join("english-transcript.md"),
+        "Workshop notes".repeat(1024),
+    )
+    .unwrap();
+    let mut state = State::new();
+    let options = state.refresh_options();
+    let scan = || Result {
+        generation: core::mutation_generation(),
+        options,
+        data: Some(Box::new(Data::read(options))),
+    };
+    state.apply_event(Event::Refreshed(scan()));
+    let transcript = state.meetings[0].transcript_raw.as_ptr();
+    assert!(!state.meetings[0].transcript_raw.is_empty());
+    RAW_COMPARISONS.with(|count| count.set(0));
+    state.apply_event(Event::Refreshed(scan()));
+    assert_eq!(RAW_COMPARISONS.with(std::cell::Cell::get), 0);
+    assert_eq!(state.meetings[0].transcript_raw.as_ptr(), transcript);
+    state.meetings[0].lines = core::parse_transcript("Local edit").into();
+    state.meetings[0].transcript_raw = "Local edit".into();
+    state.apply_event(Event::Refreshed(scan()));
+    assert_eq!(RAW_COMPARISONS.with(std::cell::Cell::get), 1);
+    assert_ne!(state.meetings[0].transcript_raw, "Local edit");
+    fs::write(
+        folder.join("english-transcript.md"),
+        "Revised workshop notes",
+    )
+    .unwrap();
+    state.apply_event(Event::Refreshed(scan()));
+    assert!(
+        state.meetings[0]
+            .transcript_raw
+            .contains("Revised workshop notes")
+    );
+    super::super::isolated_process::acknowledge_pass();
+}

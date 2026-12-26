@@ -113,6 +113,7 @@ fn terminal_status_saves_end_and_preserves_linked_parts_and_notes() {
         state.live.as_mut().unwrap().session = Some(pending);
         manifest(next, since);
         report(&api, &mut state, "recording", Some(next));
+        state.finish_progress();
         let before = saved(id);
         assert_eq!(before.parts.len(), 2);
         let meeting = draft(id);
