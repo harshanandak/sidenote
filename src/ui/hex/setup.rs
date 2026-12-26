@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) type InstallVerifier = Box<dyn FnOnce() -> (Installation, Option<&'static str>) + Send>;
+
 const CHECK_FAILED: &str = "Could not check Hex. Open Settings > Recording and check again.";
 pub(super) fn install_scene() -> bool {
     rune::tooling::headless_run().is_some()
@@ -34,7 +36,9 @@ impl State {
         &mut self,
         verify: impl FnOnce() -> (Installation, Option<&'static str>) + Send + 'static,
     ) {
-        if !self.hex.install_busy() {
+        if self.hex.install_check_pending {
+            self.hex.install_recheck = Some(Box::new(verify));
+        } else if !self.hex.install_busy() {
             let failure = (Installation::Checking, Some(CHECK_FAILED));
             self.hex.install_check_pending = self.hex_spawn(move |_| {
                 let (installation, error) =
@@ -51,9 +55,12 @@ impl State {
         installation: Installation,
         error: Option<&'static str>,
     ) -> bool {
-        let changed = std::mem::take(&mut self.hex.install_check_pending)
-            || self.hex.installation != installation
-            || error.is_some();
+        let pending = std::mem::take(&mut self.hex.install_check_pending);
+        if let Some(verify) = self.hex.install_recheck.take() {
+            self.hex_check_installation(verify);
+            return true;
+        }
+        let changed = pending || self.hex.installation != installation || error.is_some();
         self.hex.installation = installation;
         if let Some(error) = error {
             self.hex.install = InstallState::Failed(error);

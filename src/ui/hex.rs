@@ -568,6 +568,7 @@ pub struct HexState {
     pub(super) meetings_auto_retry_at: Option<Instant>,
     pub(super) installation: Installation,
     install_check_pending: bool,
+    install_recheck: Option<setup::InstallVerifier>,
     pub(super) setup_on_missing: bool,
     install: InstallState,
     engine: HexEngine,
@@ -689,6 +690,7 @@ impl Default for HexState {
             meetings_auto_retry_at: None,
             installation,
             install_check_pending: false,
+            install_recheck: None,
             setup_on_missing: true,
             install: InstallState::default(),
             engine: HexEngine::new(),
@@ -775,6 +777,13 @@ impl HexState {
 
     fn install_busy(&self) -> bool {
         self.install_check_pending || self.install.busy()
+    }
+
+    fn needs_install_sample(&self, sample: &Result<EngineState, HexError>) -> bool {
+        fn version(result: &Result<EngineState, HexError>) -> Option<&str> {
+            result.as_ref().ok().map(|state| state.version.as_str())
+        }
+        !self.install_check_pending || self.status.as_ref().map(version) != Some(version(sample))
     }
 
     pub fn language_picker_open(&self) -> bool {
@@ -1398,8 +1407,9 @@ impl State {
         if !self.hex.record_busy && r.as_ref().is_ok_and(stop::terminal) {
             self.hex_check_stop();
         }
+        let refresh = self.waker.is_some() && self.hex.needs_install_sample(&r);
         self.hex.status = Some(r);
-        if self.waker.is_some() {
+        if refresh {
             self.hex_refresh_installation();
         }
         let stopped = matches!(

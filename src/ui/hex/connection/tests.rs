@@ -111,6 +111,50 @@ fn startup_verifier_does_not_block_construction_and_publishes_to_ui() {
 }
 
 #[test]
+fn pending_install_checks_publish_only_one_fresh_result() {
+    let mut state = State::new();
+    (state.events_tx, state.events_rx) = mpsc::channel();
+    state.hex.settings_status_pending = true;
+    let wait = Duration::from_secs(2);
+    state.hex_check_installation(|| (Installation::Missing, None));
+    let stale = state.events_rx.recv_timeout(wait).unwrap();
+    let (called, calls) = mpsc::channel();
+    for index in 0..5 {
+        let called = called.clone();
+        state.hex_check_installation(move || {
+            called.send(index).unwrap();
+            (Installation::Incomplete, None)
+        });
+    }
+    state.apply_event(stale);
+    assert_eq!(state.hex.installation, Installation::Checking);
+    assert!(state.hex.install_busy());
+    assert!(!state.on_hex());
+    state.apply_event(state.events_rx.recv_timeout(wait).unwrap());
+    assert_eq!(state.hex.installation, Installation::Incomplete);
+    assert!(!state.hex.install_busy());
+    drop(called);
+    assert_eq!(calls.try_iter().collect::<Vec<_>>(), [4]);
+}
+
+#[test]
+fn repeated_status_does_not_queue_another_install_check() {
+    let (mut state, mut control) = setup([], false);
+    let mut sample = control.replies.pop_front().unwrap();
+    state.hex.status = Some(sample.clone());
+    assert!(state.hex.needs_install_sample(&sample));
+    state.hex.install_check_pending = true;
+    assert!(!state.hex.needs_install_sample(&sample));
+    sample.as_mut().unwrap().version = "next".into();
+    assert!(state.hex.needs_install_sample(&sample));
+    assert!(
+        state
+            .hex
+            .needs_install_sample(&Err(HexError::HexNotRunning))
+    );
+}
+
+#[test]
 fn unresolved_and_resolved_hex_keep_their_action_guards() {
     use super::super::{CHECKING, recorder_start_block_reason};
 
