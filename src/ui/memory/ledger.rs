@@ -31,11 +31,11 @@ impl PersonRow {
     }
 
     fn matches_search(&self, query: &str) -> bool {
-        self.name.to_lowercase().contains(query)
+        sidenote::core::normalize_search_text(&self.name).contains(query)
             || self
                 .saved_as
                 .iter()
-                .any(|name| name.to_lowercase().contains(query))
+                .any(|name| sidenote::core::normalize_search_text(name).contains(query))
     }
 }
 
@@ -880,7 +880,7 @@ pub(super) fn person_pill(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -
                 .checked(m.person.is_none())
                 .on_select(|next: &mut State| choose_person(next, None)),
         );
-        let query = m.person_query.text.trim().to_lowercase();
+        let query = sidenote::core::normalize_search_text(&m.person_query.text);
         let mut any = false;
         for entry in people(m) {
             if !query.is_empty() && !entry.matches_search(&query) {
@@ -1133,6 +1133,26 @@ mod tests {
         assert!(everyone[0].matches_search("quill"));
         assert!(everyone[0].matches_search("reed"));
         assert!(!everyone[0].matches_search("patel"));
+    }
+
+    #[test]
+    fn people_search_finds_a_person_by_the_name_shown() {
+        let mut memory = MemState {
+            migrated: true,
+            tab: Tab::All,
+            ..Default::default()
+        };
+        memory.records.push(record(
+            "r1".into(),
+            RecordType::Decision,
+            "note-a",
+            &["Avery Reed"],
+        ));
+        let mut person = people(&memory).remove(0);
+        for name in ["Avery\nReed", "Avery\r\nReed", "Avery  Reed"] {
+            person.name = name.into();
+            assert!(person.matches_search("avery reed"), "{name:?}");
+        }
     }
 
     #[test]

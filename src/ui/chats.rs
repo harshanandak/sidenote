@@ -1578,15 +1578,15 @@ fn scope_choice_button(label: String, variant: ButtonVariant, p: Palette) -> El 
 }
 
 fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
-    let query = s.chats.scope_filter.text.trim().to_lowercase();
+    let query = core::normalize_search_text(&s.chats.scope_filter.text);
     let projects: Vec<_> = project_entries(s)
         .into_iter()
-        .filter(|proj| query.is_empty() || proj.name.to_lowercase().contains(&query))
+        .filter(|proj| query.is_empty() || core::normalize_search_text(&proj.name).contains(&query))
         .collect();
     let meetings: Vec<_> = s
         .meetings
         .iter()
-        .filter(|m| query.is_empty() || m.title.to_lowercase().contains(&query))
+        .filter(|m| query.is_empty() || core::normalize_search_text(&m.title).contains(&query))
         .collect();
     let mut panel = cards::panel(p)
         .key("chats-scope-picker")
@@ -2407,6 +2407,42 @@ mod tests {
                 "pressing long project button did not select project at {width}"
             );
             assert!(!rt.state.chats.scope_picker);
+        }
+    }
+
+    #[test]
+    fn scope_search_finds_projects_and_meetings_by_the_names_shown() {
+        let _scoped = crate::test_paths::scoped();
+        for name in [
+            "Contoso\nautumn review",
+            "Contoso\r\nautumn review",
+            "Contoso  autumn review",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = state_in(dir.path(), "0");
+            add_scope_project(&mut state, "a", name);
+            add_scope_project(&mut state, "b", "Harbour");
+            let mut named = meeting("a");
+            named.title = name.into();
+            state.meetings = vec![named, meeting("b")];
+            state.start_new_chat(ChatScope::AllMeetings);
+            state.chats.scope_picker = true;
+            let mut rt = scope_picker_runtime(state, 900.0);
+            for (typed, all) in [
+                ("contoso autumn", false),
+                ("Contoso  autumn", false),
+                ("  ", true),
+            ] {
+                rt.update(|s, _| s.chats.scope_filter = TextEdit::new(typed));
+                rt.frame(0.0);
+                rt.settle_all();
+                rt.frame(0.0);
+                for kind in ["proj", "meeting"] {
+                    let shown = |id: &str| rt.find(&format!("chat-scope-{kind}-{id}")).is_some();
+                    assert!(shown("a"), "{kind} {name:?} {typed:?}");
+                    assert_eq!(shown("b"), all, "{kind} {name:?} {typed:?}");
+                }
+            }
         }
     }
 

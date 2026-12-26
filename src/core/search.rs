@@ -48,7 +48,8 @@ pub(super) fn push_normalized_field(out: &mut String, text: &str) {
     }
 }
 
-pub(super) fn normalize_search_text(text: &str) -> String {
+/// Text as search compares it: lowercase, with each run of whitespace as one space.
+pub fn normalize_search_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     push_normalized_field(&mut out, text);
     out

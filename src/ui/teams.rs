@@ -318,10 +318,11 @@ pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
             p.faint,
         ));
     }
-    for name in names.into_values().filter(|n| {
-        n.to_lowercase()
-            .contains(&editor.member_search.text.to_lowercase())
-    }) {
+    let query = core::normalize_search_text(&editor.member_search.text);
+    for name in names
+        .into_values()
+        .filter(|n| core::normalize_search_text(n).contains(&query))
+    {
         let selected = s
             .tasks
             .team_members
@@ -837,6 +838,31 @@ mod tests {
                 .load_teams()
                 .unwrap();
             assert_eq!(on_disk.teams[0].aliases, want);
+        }
+    }
+
+    #[test]
+    fn member_search_finds_a_person_by_the_name_shown() {
+        let _scoped = crate::test_paths::scoped();
+        for name in ["Jordan\nPark", "Jordan\r\nPark", "Jordan  Park"] {
+            let mut s = State::new();
+            s.config.features.people = true;
+            s.open_people();
+            open(&mut s, None);
+            s.tasks.teams.teams = vec![core::Team {
+                id: "design".into(),
+                name: "Design".into(),
+                members: vec![name.into(), "Riley Stone".into()],
+                aliases: BTreeMap::new(),
+            }];
+            s.people.team_editor.as_mut().unwrap().member_search = TextEdit::new("jordan  park");
+            let mut rt =
+                rune::Runtime::new(s, crate::ui::view, (1280.0, 900.0), rune::Env::default());
+            rt.settle_all();
+            rt.frame(0.0);
+            let key = |name: &str| format!("team-member-{}", core::people::key(name));
+            assert!(rt.find(&key(name)).is_some(), "{name:?}");
+            assert!(rt.find(&key("Riley Stone")).is_none(), "{name:?}");
         }
     }
 }
