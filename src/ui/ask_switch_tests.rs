@@ -3617,7 +3617,7 @@ fn ask_page_fixture_env(size: (f32, f32), env: Env) -> Runtime<State> {
     rt
 }
 
-fn settle_ask_bar(rt: &mut Runtime<State>) {
+pub(super) fn settle_ask_bar(rt: &mut Runtime<State>) {
     rt.frame(0.0);
     rt.settle_all();
     rt.frame(0.0);
