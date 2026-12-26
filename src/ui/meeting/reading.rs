@@ -124,18 +124,6 @@ pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
     .children(super::transcribe_again::menu_rows(s, m, p))
 }
 
-<<<<<<< origin/main
-fn explicit_phase(root: &std::path::Path, id: &str) -> Option<Option<core::meeting_parts::Phase>> {
-    #[derive(serde::Deserialize)]
-    struct RawPhase {
-        phase: Option<core::meeting_parts::Phase>,
-    }
-    let path = root.join("local/meeting-parts").join(format!("{id}.json"));
-    let bytes = core::file_reads::read(&path, core::file_reads::SUMMARY_MAX).ok()?;
-    serde_json::from_slice::<RawPhase>(&bytes)
-        .ok()
-        .map(|raw| raw.phase)
-=======
 fn transcript_status(s: &State, m: &Meeting) -> core::retranscribe::TranscriptStatus {
     s.transcribe
         .status
@@ -143,7 +131,6 @@ fn transcript_status(s: &State, m: &Meeting) -> core::retranscribe::TranscriptSt
         .filter(|(id, _)| id == &m.id && m.device.is_none())
         .map(|(_, status)| *status)
         .unwrap_or_default()
->>>>>>> 786b791ca
 }
 
 fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
