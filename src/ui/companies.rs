@@ -419,13 +419,14 @@ fn bare_legal_form(name: &str, alias: &str) -> bool {
     if !is_company_suffix(alias) {
         return false;
     }
-    let token = alias.trim().replace('.', "");
-    token.eq_ignore_ascii_case("inc")
-        || name.split_whitespace().any(|word| {
-            word.trim_matches(',')
-                .replace('.', "")
-                .eq_ignore_ascii_case(&token)
-        })
+    let words = |text: &str| {
+        text.split_whitespace()
+            .map(|word| word.trim_matches(',').replace('.', "").to_lowercase())
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+    };
+    let form = words(alias);
+    form == ["inc"] || !form.is_empty() && words(name).windows(form.len()).any(|run| run == form)
 }
 
 fn parse_aliases(text: &str) -> Vec<String> {
@@ -2995,6 +2996,20 @@ mod tests {
         );
         assert!(rt.state.companies.domain_error.is_none());
         assert!(shows(&rt, "xn--socit-esab.fr"));
+    }
+
+    #[test]
+    fn legal_forms_of_several_words_are_not_owned_aliases() {
+        for (name, alias, expected) in [
+            ("Contoso Pvt. Ltd.", "Pvt. Ltd.", true),
+            ("Contoso, Pvt Ltd", "Pvt. Ltd.", true),
+            ("Contoso Ltd.", "Pvt. Ltd.", false),
+            ("Contoso", "Inc.", true),
+            ("Contoso", "Ltd.", false),
+            ("IBM India", "I.B.M.", false),
+        ] {
+            assert_eq!(bare_legal_form(name, alias), expected, "{name}: {alias}");
+        }
     }
 
     #[test]
