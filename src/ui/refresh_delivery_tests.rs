@@ -252,6 +252,7 @@ fn refreshed_handler_defers_relay_reads_and_applies_worker_snapshot() {
     let relay_reads = crate::ui::relay::relay_refresh_calls();
     state.apply_event(Event::Refreshed(Result {
         generation,
+        transcript: None,
         options,
         data: Some(Box::new(data)),
     }));
