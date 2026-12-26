@@ -468,3 +468,148 @@ fn quit_allows_closing_when_editor_is_open_without_changes() {
     assert!(!dialog_open(&rt));
     window::reset_close_accepted();
 }
+
+const CLAIM_DRAFT: &str = "Northwind ships on Friday.";
+
+fn ready_fixture(root: &Path) -> Runtime<State> {
+    window::reset_close_accepted();
+    crate::ui::hex::SKIP_INSTALL_DETECT.set(true);
+    let mut rt = open_memory_fixture(root);
+    rt.update(|s, _| s.updates.status.phase = sidenote::updates::Phase::Ready);
+    assert_eq!(rt.state.install_blocker(), None);
+    rt
+}
+
+fn ready_with_claim_draft(root: &Path) -> (Runtime<State>, MemoryStore) {
+    let mut claim = synthetic_record("claim-a", RecordType::Decision, "Workshop");
+    claim.text = Some("Original claim text.".into());
+    let mut file = migrated_file();
+    file.records = vec![claim];
+    let store = seed_memory(root, &file);
+    let mut rt = ready_fixture(root);
+    press_button(&mut rt, "memory-view-Accepted");
+    click_key(&mut rt, "mrow-claim-a");
+    press_button(&mut rt, "mem-edit");
+    rt.update(|s, _| s.memory.edit = TextEdit::new(CLAIM_DRAFT));
+    rt.frame(0.0);
+    (rt, store)
+}
+
+fn saved_claim(store: &MemoryStore) -> Option<String> {
+    store.load().unwrap().records[0].text.clone()
+}
+
+/// Asks for an install. The receiver gets a message once the stand-in installer runs and
+/// disconnects once the install is dropped.
+fn start_install(rt: &mut Runtime<State>) -> std::sync::mpsc::Receiver<()> {
+    let (started, installer) = std::sync::mpsc::channel();
+    rt.update(|s, _| {
+        let _ = s.install_update_with(move |_| {
+            let _ = started.send(());
+            Err("Stand-in installer".into())
+        });
+    });
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    installer
+}
+
+fn installed(installer: &std::sync::mpsc::Receiver<()>) -> bool {
+    use std::sync::mpsc::RecvTimeoutError;
+    match installer.recv_timeout(std::time::Duration::from_secs(60)) {
+        Ok(()) => true,
+        Err(RecvTimeoutError::Disconnected) => false,
+        Err(RecvTimeoutError::Timeout) => panic!("the install is still waiting"),
+    }
+}
+
+#[test]
+fn installing_with_a_memory_edit_saves_or_discards_it_and_then_installs() {
+    for (answer, kept) in [
+        ("memory-close-save", CLAIM_DRAFT),
+        ("memory-close-discard", "Original claim text."),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, store) = ready_with_claim_draft(root.path());
+
+        let installer = start_install(&mut rt);
+        assert!(dialog_open(&rt));
+        assert!(installer.try_recv().is_err());
+        assert!(!rt.state.updates.applying);
+
+        press_button(&mut rt, answer);
+        wait_memory(&mut rt);
+        assert!(installed(&installer), "{answer}");
+        assert_eq!(saved_claim(&store).as_deref(), Some(kept));
+        assert!(!window::close_accepted());
+    }
+}
+
+#[test]
+fn stay_cancels_the_install_and_a_later_close_only_closes() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut rt, _) = ready_with_claim_draft(root.path());
+
+    let installer = start_install(&mut rt);
+    press_button(&mut rt, "memory-close-stay");
+    assert!(!installed(&installer));
+    assert_eq!(rt.state.memory.edit.text, CLAIM_DRAFT);
+
+    let installer = start_install(&mut rt);
+    assert!(!request_close_now(&mut rt));
+    assert!(!installed(&installer));
+    press_button(&mut rt, "memory-close-discard");
+    assert!(window::close_accepted());
+    assert!(!rt.state.updates.applying);
+    window::reset_close_accepted();
+}
+
+#[test]
+fn a_failed_memory_save_cancels_the_install_and_keeps_the_text() {
+    let root = tempfile::tempdir().unwrap();
+    let mut proposal = sample_proposal();
+    proposal.proposal.sources.clear();
+    proposal.comment = Some("Existing saved comment".into());
+    let mut file = migrated_file();
+    file.proposals = vec![proposal];
+    seed_memory(root.path(), &file);
+    let mut rt = ready_fixture(root.path());
+    click_key(&mut rt, "mprop-sample");
+    press_button(&mut rt, "memory-comment-sample");
+    rt.update(|s, _| s.memory.comment = TextEdit::new("   "));
+    rt.frame(0.0);
+
+    let installer = start_install(&mut rt);
+    press_button(&mut rt, "memory-close-save");
+    wait_memory(&mut rt);
+    assert!(!installed(&installer));
+    assert!(dialog_open(&rt));
+    assert_eq!(rt.state.memory.comment.text, "   ");
+
+    press_button(&mut rt, "memory-close-discard");
+    assert!(!dialog_open(&rt));
+    assert!(!window::close_accepted());
+    assert!(!rt.state.updates.applying);
+}
+
+#[test]
+fn an_automatic_install_waits_for_unsaved_memory_text() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut rt, store) = ready_with_claim_draft(root.path());
+    rt.update(|s, _| s.go_home());
+
+    for saving in [false, true] {
+        let (answer, admitted) = std::sync::mpsc::channel();
+        rt.update(|s, _| {
+            s.memory.close_guard.saving = saving;
+            s.apply_event(crate::ui::Event::InstallAsked(answer));
+        });
+        assert_eq!(admitted.try_recv(), Ok(false));
+        assert!(!rt.state.on_memory());
+        assert!(!rt.state.memory.close_guard.open);
+        assert!(!rt.state.updates.applying);
+        assert_eq!(rt.state.memory.edit.text, CLAIM_DRAFT);
+        assert_eq!(saved_claim(&store).as_deref(), Some("Original claim text."));
+    }
+}

@@ -944,8 +944,8 @@ impl State {
         } else {
             super::Operation::default()
         };
+        settings::remember_back(self);
         if !self.on_hex() {
-            settings::remember_back(self);
             self.hex.shell.last_tabs =
                 sidenote::core::UiPrefs::load(&self.store.root).settings_tabs;
         }

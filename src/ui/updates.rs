@@ -542,12 +542,10 @@ impl State {
         {
             return None;
         }
-        if !self.task_close() {
-            self.tasks.closing = self
-                .edit_busy
-                .then(|| super::tasks::AfterSave::Install(Box::new(run)));
+        let next = super::tasks::AfterSave::Install(Box::new(run));
+        let Some(super::tasks::AfterSave::Install(run)) = self.drafts_settled(next) else {
             return None;
-        }
+        };
         self.updates.applying = true;
         self.updates.status.phase = Phase::Preparing;
         self.updates.status.error = None;

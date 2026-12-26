@@ -192,7 +192,7 @@ impl PendingTaskMove {
     }
 }
 
-/// What a save of the open task was started for.
+/// What the app was asked to do when an unsaved draft held it up.
 pub(super) enum AfterSave {
     Close,
     Install(super::updates::InstallRun),
@@ -210,7 +210,7 @@ pub struct TasksState {
     pub(super) checkbox_running: bool,
     pub(super) title_saving: bool,
     pending_open: Option<PendingOpen>,
-    /// What runs once the running save ends.
+    /// What runs once the running save ends or the user answers the unsaved-text prompt.
     pub(super) closing: Option<AfterSave>,
     /// Every task, cleared or not. Meeting views and Ask read this one.
     pub all: Vec<TaskItem>,
@@ -267,6 +267,8 @@ pub struct TasksState {
     /// The selected row: moved with the keyboard, set by opening a task.
     pub cursor: Option<RowId>,
     list_cursor: Option<TickKey>,
+    /// A task just added, until its row can show, and the key its form returns focus to.
+    added: Option<(RowId, String)>,
     pub keyboard: bool,
     /// Folded groups, by `TaskGroup::key`. Kept for this session only.
     pub collapsed: BTreeSet<String>,
@@ -401,6 +403,7 @@ impl TasksState {
             hovered: None,
             cursor: None,
             list_cursor: None,
+            added: None,
             keyboard: false,
             collapsed: BTreeSet::new(),
             done_open: false,
@@ -624,6 +627,19 @@ impl TasksState {
         } else {
             self.item(id, *index).map(list_row_key)
         }
+    }
+
+    /// The control that gets focus back when the panel closes.
+    fn panel_return_key(&self) -> String {
+        self.cursor_key()
+            .map(|key| format!("ttask-{key}"))
+            .unwrap_or_else(|| {
+                if self.items.is_empty() {
+                    "tasks-empty-add".into()
+                } else {
+                    "task-add".into()
+                }
+            })
     }
 
     pub(super) fn confirm_task_moves(&mut self) {
@@ -1455,7 +1471,9 @@ impl State {
         self.tasks.pending_open = None;
         self.areas.open_task_after_refresh = None;
         self.task_detail_response_time = None;
-        if let Some(AfterSave::Close | AfterSave::Install(_)) = self.tasks.closing.take() {
+        if !self.asking_about_draft()
+            && let Some(AfterSave::Close | AfterSave::Install(_)) = self.tasks.closing.take()
+        {
             self.show_unsaved_task();
         }
     }
@@ -1740,6 +1758,41 @@ impl State {
                 || self.tasks.inputs.description.text != self.tasks.edit_description)
     }
 
+    fn asking_about_draft(&self) -> bool {
+        self.personal.asking_to_quit() || self.memory.close_guard.open
+    }
+
+    /// Gives `next` back once no draft is unsaved. Otherwise keeps it for the answer or the
+    /// save it now waits for, in place of anything kept earlier.
+    pub(super) fn drafts_settled(&mut self, next: AfterSave) -> Option<AfterSave> {
+        self.tasks.closing = None;
+        if self.personal.allow_quit() && self.memory_close() && self.task_close() {
+            return Some(next);
+        }
+        if self.asking_about_draft() || (self.edit_busy && !self.personal.dirty()) {
+            self.tasks.closing = Some(next);
+        }
+        None
+    }
+
+    /// Goes on with what a settled prompt or save held up. An install also waits for any
+    /// other running save.
+    pub(super) fn resume_after_draft(&mut self, tx: &mut Tx) {
+        match self.tasks.closing.take() {
+            None => {}
+            Some(AfterSave::Close) => {
+                super::window::request_close(self, tx);
+            }
+            Some(AfterSave::Install(run)) if self.edit_busy => {
+                self.tasks.closing = Some(AfterSave::Install(run));
+            }
+            Some(AfterSave::Install(run)) => {
+                let _ = self.install_update_with(run);
+            }
+            Some(AfterSave::Admit(answer)) => self.admit_install(answer),
+        }
+    }
+
     /// Saves the open task's title and description before the app closes. False while that
     /// save runs, or when the draft needs the user.
     pub(super) fn task_close(&mut self) -> bool {
@@ -1752,10 +1805,16 @@ impl State {
         false
     }
 
-    /// Like `task_close` for an install the user did not ask for: a draft that can't be saved
-    /// refuses it and the page stays as it is.
+    /// Like `drafts_settled` for an install the user did not ask for: a draft that can't be
+    /// saved without asking refuses it and the page stays as it is.
     pub(super) fn admit_install(&mut self, answer: std::sync::mpsc::Sender<bool>) {
-        if self.tasks.closing.is_some() {
+        if self.tasks.closing.is_some()
+            || self.personal.dirty()
+            || self.personal.busy
+            || self.memory.has_unsaved_draft()
+            || self.memory.close_guard.saving
+        {
+            let _ = answer.send(false);
             return;
         }
         let saved = !self.edit_busy
@@ -1770,19 +1829,10 @@ impl State {
     }
 
     pub(super) fn task_close_tick(&mut self, tx: &mut Tx) -> bool {
-        if self.edit_busy {
+        if self.edit_busy || self.asking_about_draft() || self.tasks.closing.is_none() {
             return false;
         }
-        match self.tasks.closing.take() {
-            None => return false,
-            Some(AfterSave::Close) => {
-                super::window::request_close(self, tx);
-            }
-            Some(AfterSave::Install(run)) => {
-                let _ = self.install_update_with(run);
-            }
-            Some(AfterSave::Admit(answer)) => self.admit_install(answer),
-        }
+        self.resume_after_draft(tx);
         true
     }
 
@@ -2080,7 +2130,9 @@ impl State {
                 self.tasks.panel = None;
                 self.tasks.ui = PanelUi::default();
                 self.tasks.inputs = PanelInputs::default();
-                self.tasks.set_cursor(&format!("{MANUAL}/{id}"), 0);
+                let row = format!("{MANUAL}/{id}");
+                self.tasks.added = Some(((row.clone(), 0), self.tasks.panel_return_key()));
+                self.tasks.set_cursor(&row, 0);
                 self.tasks.keyboard = true;
                 self.rebuild_tasks();
                 self.pending_scroll = Some(PendingScroll {
@@ -2094,6 +2146,27 @@ impl State {
     }
 
     // ---- the keyboard ----
+
+    /// Once a new task's row shows, lets go of the control its form returned focus to, so Enter
+    /// opens the task. Focus the user moved elsewhere stays.
+    pub(super) fn added_task_tick(&mut self, tx: &mut Tx) -> bool {
+        if self.areas.refresh_pending {
+            return false;
+        }
+        let Some((row, returned)) = self.tasks.added.take() else {
+            return false;
+        };
+        let returned = tx.focused() == Some(returned.as_str()) || tx.focus_within("tasks-panel");
+        if !returned
+            || self.tasks.panel.is_some()
+            || !self.tasks.keyboard
+            || self.cursor_row() != Some(row)
+        {
+            return false;
+        }
+        tx.blur();
+        true
+    }
 
     pub fn move_task_cursor(&mut self, delta: isize, tx: &mut Tx) {
         let rows = self.tasks.visible_rows();
@@ -4532,18 +4605,7 @@ fn panel(s: &State, k: &Kit, p: Palette, overlay: bool, layer: &mut Vec<El>) -> 
             foot,
             p,
         )
-        .focus_return(
-            s.tasks
-                .cursor_key()
-                .map(|key| format!("ttask-{key}"))
-                .unwrap_or_else(|| {
-                    if s.tasks.items.is_empty() {
-                        "tasks-empty-add".into()
-                    } else {
-                        "task-add".into()
-                    }
-                }),
-        ),
+        .focus_return(s.tasks.panel_return_key()),
     )
 }
 
@@ -6587,6 +6649,127 @@ mod tests {
             rt.frame(0.0);
         }
         assert_eq!(rt.state.tasks.panel, Some(Panel::Task(rows[0].clone())));
+    }
+
+    fn press_key(rt: &mut rune::Runtime<State>, key: Key) {
+        rt.key(key.into());
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn focused_keys(rt: &rune::Runtime<State>) -> Vec<String> {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.focused)
+            .filter_map(|e| e.key)
+            .collect()
+    }
+
+    /// Opens the add form from its focused button.
+    fn add_form_from_keyboard(root: &Path) -> (rune::Runtime<State>, Instant) {
+        let (mut rt, hang_guard) = stored_tasks_page(root);
+        rt.on_key = Some(super::super::on_key);
+        rt.update(|_, tx| tx.focus("task-add", true));
+        rt.frame(0.0);
+        press_key(&mut rt, Key::Enter);
+        assert!(add_form_shown(&rt) && rt.state.tasks.inputs.title.focused);
+        (rt, hang_guard)
+    }
+
+    /// Saves the form with Enter. The list has not caught up yet. Returns the new row.
+    fn save_added_task(rt: &mut rune::Runtime<State>) -> RowId {
+        rt.paste("Book courier");
+        rt.frame(0.0);
+        press_key(rt, Key::Enter);
+        assert_eq!(rt.state.tasks.panel, None);
+        let manual = &rt.state.tasks.overrides.manual;
+        let task = manual.iter().find(|t| t.task == "Book courier").unwrap();
+        (format!("{MANUAL}/{}", task.id), 0)
+    }
+
+    fn show_added_task(rt: &mut rune::Runtime<State>, hang_guard: Instant) {
+        rt.poll = Some(super::super::poll);
+        drain_task_updates(rt, hang_guard);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn add_form_shown(rt: &rune::Runtime<State>) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("add-title"))
+    }
+
+    #[test]
+    fn enter_after_adding_a_task_opens_that_task() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = add_form_from_keyboard(root.path());
+        let row = save_added_task(&mut rt);
+        assert_eq!(focused_keys(&rt), ["task-add"]);
+        show_added_task(&mut rt, hang_guard);
+        assert_eq!(rt.state.cursor_row(), Some(row.clone()));
+
+        press_key(&mut rt, Key::Enter);
+
+        assert_eq!(rt.state.tasks.panel, Some(Panel::Task(row)));
+        assert!(!add_form_shown(&rt));
+    }
+
+    #[test]
+    fn enter_after_adding_a_task_opens_it_instead_of_the_row_highlighted_before() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = stored_tasks_page(root.path());
+        rt.on_key = Some(super::super::on_key);
+        press_key(&mut rt, Key::Down);
+        let before = rt.state.cursor_row().unwrap();
+        press_key(&mut rt, Key::Text("n".into()));
+        assert!(add_form_shown(&rt));
+        let row = save_added_task(&mut rt);
+        assert_ne!(row, before);
+        show_added_task(&mut rt, hang_guard);
+
+        press_key(&mut rt, Key::Enter);
+
+        assert_eq!(rt.state.tasks.panel, Some(Panel::Task(row)));
+    }
+
+    #[test]
+    fn escape_in_the_add_form_returns_focus_to_its_button() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = add_form_from_keyboard(root.path());
+        press_key(&mut rt, Key::Escape);
+        show_added_task(&mut rt, hang_guard);
+        assert_eq!(rt.state.tasks.panel, None);
+        assert_eq!(focused_keys(&rt), ["task-add"]);
+    }
+
+    #[test]
+    fn focus_moved_after_adding_a_task_stays_when_its_row_shows() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = add_form_from_keyboard(root.path());
+        let row = save_added_task(&mut rt);
+        rt.update(|_, tx| tx.focus("redo-meeting-open", true));
+        rt.frame(0.0);
+        assert_eq!(focused_keys(&rt), ["redo-meeting-open"]);
+        show_added_task(&mut rt, hang_guard);
+        assert_eq!(rt.state.cursor_row(), Some(row));
+        assert_eq!(focused_keys(&rt), ["redo-meeting-open"]);
+    }
+
+    #[test]
+    fn adding_a_task_the_filters_hide_keeps_focus_on_the_add_button() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = add_form_from_keyboard(root.path());
+        rt.update(|s, _| s.tasks.done = DoneFilter::Done);
+        save_added_task(&mut rt);
+        show_added_task(&mut rt, hang_guard);
+        assert_eq!(rt.state.cursor_row(), None);
+        assert_eq!(focused_keys(&rt), ["task-add"]);
     }
 
     #[test]
@@ -9274,6 +9457,123 @@ mod tests {
         assert!(!rt.state.updates.applying);
         assert_eq!(rt.state.view, View::Home);
         assert_eq!(rt.state.tasks.inputs.title.text, "Collect Fabrikam samples");
+    }
+
+    const NOTES_DRAFT: &str = "Ask Northwind about the pallets";
+
+    fn type_personal_notes(rt: &mut rune::Runtime<State>, root: &Path) {
+        let folder = root.join(MEETING);
+        rt.update(|s, _| {
+            s.personal =
+                crate::ui::meeting::personal::Editor::unsaved_for_test(folder, NOTES_DRAFT);
+        });
+        rt.frame(0.2);
+    }
+
+    /// Asks for an install. The receiver gets a message once the stand-in installer runs and
+    /// disconnects once the install is dropped.
+    fn start_install(rt: &mut rune::Runtime<State>) -> std::sync::mpsc::Receiver<()> {
+        let (started, installer) = std::sync::mpsc::channel();
+        rt.update(|s, _| {
+            let _ = s.install_update_with(move |_| {
+                let _ = started.send(());
+                Err("Stand-in installer".into())
+            });
+        });
+        rt.frame(0.2);
+        installer
+    }
+
+    fn answer_prompt(rt: &mut rune::Runtime<State>, key: &str) {
+        rt.settle_all();
+        rt.frame(0.0);
+        tap_task_control(rt, key);
+    }
+
+    fn installed(installer: &std::sync::mpsc::Receiver<()>, hang_guard: Instant) -> bool {
+        use std::sync::mpsc::RecvTimeoutError;
+        match installer.recv_timeout(hang_guard.saturating_duration_since(Instant::now())) {
+            Ok(()) => true,
+            Err(RecvTimeoutError::Disconnected) => false,
+            Err(RecvTimeoutError::Timeout) => panic!("the install is still waiting"),
+        }
+    }
+
+    #[test]
+    fn installing_asks_about_personal_notes_and_discard_goes_on_to_install() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = ready_to_install(root.path(), |_| {});
+        type_personal_notes(&mut rt, root.path());
+
+        let installer = start_install(&mut rt);
+        assert!(rt.state.personal.asking_to_quit());
+        assert!(!rt.state.updates.applying);
+        assert!(installer.try_recv().is_err());
+        assert_eq!(rt.state.personal.draft_for_test(), NOTES_DRAFT);
+
+        rt.update(|s, _| s.edit_busy = true);
+        answer_prompt(&mut rt, "personal-discard");
+        assert!(!rt.state.updates.applying, "another save is still running");
+        rt.update(|s, _| s.edit_busy = false);
+        rt.frame(0.2);
+
+        assert!(installed(&installer, hang_guard));
+        assert!(!crate::ui::window::close_accepted());
+    }
+
+    #[test]
+    fn keep_editing_cancels_the_install_and_a_later_close_only_closes() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = ready_to_install(root.path(), |_| {});
+        type_personal_notes(&mut rt, root.path());
+
+        let installer = start_install(&mut rt);
+        answer_prompt(&mut rt, "personal-keep");
+        assert!(!installed(&installer, hang_guard));
+        assert_eq!(rt.state.personal.draft_for_test(), NOTES_DRAFT);
+
+        let installer = start_install(&mut rt);
+        assert!(!close_app(&mut rt, hang_guard));
+        assert!(!installed(&installer, hang_guard));
+        answer_prompt(&mut rt, "personal-discard");
+        assert!(crate::ui::window::close_accepted());
+        assert!(!rt.state.updates.applying);
+        crate::ui::window::reset_close_accepted();
+    }
+
+    #[test]
+    fn installing_does_not_start_while_personal_notes_are_saving() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = ready_to_install(root.path(), |_| {});
+        type_personal_notes(&mut rt, root.path());
+        rt.update(|s, _| s.personal.busy = true);
+
+        let installer = start_install(&mut rt);
+        assert!(!installed(&installer, hang_guard));
+        assert!(!rt.state.personal.asking_to_quit());
+        assert!(!rt.state.updates.applying);
+        assert_eq!(rt.state.personal.draft_for_test(), NOTES_DRAFT);
+    }
+
+    #[test]
+    fn an_automatic_install_waits_for_unsaved_personal_notes() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, _) = ready_to_install(root.path(), |_| {});
+        type_personal_notes(&mut rt, root.path());
+        rt.update(|s, _| s.go_home());
+
+        for saving in [false, true] {
+            rt.update(|s, _| s.personal.busy = saving);
+            assert_eq!(ask_to_install(&mut rt).try_recv(), Ok(false));
+            assert!(!rt.state.personal.asking_to_quit());
+            assert!(!rt.state.updates.applying);
+            assert_eq!(rt.state.view, View::Home);
+            assert_eq!(rt.state.personal.draft_for_test(), NOTES_DRAFT);
+        }
     }
 
     #[test]
