@@ -191,6 +191,13 @@ pub(crate) fn read_fresh(path: &Path, cap: u64) -> io::Result<Arc<[u8]>> {
 pub fn read(path: &Path, cap: u64) -> io::Result<Arc<[u8]>> {
     read_with(path, cap, read_fresh)
 }
+/// A Windows publisher can still hold write and delete access while flushing the renamed file.
+pub(super) fn read_published(path: &Path, cap: u64) -> io::Result<Arc<[u8]>> {
+    read_with(path, cap, |path, cap| {
+        super::meeting_router::inputs::Snapshot::read_file_live(path, cap)
+            .map(|(bytes, _)| Arc::<[u8]>::from(bytes))
+    })
+}
 /// Like `read`, for the live transcript: the recorder can add to it meanwhile, so the last
 /// line can be cut.
 pub fn read_live(path: &Path, cap: u64) -> io::Result<Arc<[u8]>> {

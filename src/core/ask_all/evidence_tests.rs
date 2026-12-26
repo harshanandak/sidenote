@@ -617,3 +617,19 @@ fn personal_notes_are_bounded_meeting_evidence_for_both_helpers() {
         assert!(!rendered.contains('界') && !rendered.contains("Discard tail"));
     }
 }
+
+#[test]
+fn all_meetings_answers_have_no_transcript_notice() {
+    let tmp = tempfile::tempdir().unwrap();
+    let text = "[00:00:09] Northwind (English): Contoso approved.";
+    let context = context_of(&[meeting(at(4), "Northwind", "Plan", text.into())]);
+    for (question, files) in [
+        ("Contoso?", false),
+        ("Fabrikam?", false),
+        ("Fabrikam?", true),
+    ] {
+        let (prompt, _lease) =
+            prepare_prompt_in(tmp.path(), "RULES", &context, &asked(question), files).unwrap();
+        assert_eq!(prompt.coverage.answer("Answer".into()), "Answer");
+    }
+}
