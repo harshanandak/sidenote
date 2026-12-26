@@ -76,6 +76,24 @@ pub enum Scope {
     Retired,
 }
 
+impl Scope {
+    fn saved_name(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::NeedsReview => "review",
+            Self::Retired => "retired",
+        }
+    }
+}
+
+/// What an automatic tab goes by when the next snapshot lands.
+#[derive(Clone, Copy, Default)]
+pub(super) enum AutoTab {
+    #[default]
+    Open,
+    Diary(Option<NaiveDate>),
+}
+
 /// Before migration: the old text, or the claims that would be imported.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Before {
@@ -148,6 +166,7 @@ pub struct MemState {
     pub legacy: String,
     pub tab: Tab,
     pub(super) tab_auto: bool,
+    pub(super) auto_tab: AutoTab,
     pub(super) kind: Option<RecordType>,
     pub scope: Scope,
     pub before: Before,
@@ -238,6 +257,7 @@ impl Default for MemState {
             legacy: String::new(),
             tab: Tab::All,
             tab_auto: false,
+            auto_tab: AutoTab::Open,
             kind: None,
             scope: Scope::Active,
             before: Before::Text,
@@ -540,10 +560,10 @@ impl MemState {
         if !self.migrated {
             self.tab = Tab::All;
         } else if std::mem::take(&mut self.tab_auto) {
-            self.tab = if self.proposals.is_empty() {
-                Tab::Accepted
-            } else {
-                Tab::Review
+            self.tab = match self.auto_tab {
+                AutoTab::Diary(day) => super::diary::link_tab(&self.proposals, day),
+                AutoTab::Open if self.proposals.is_empty() => Tab::Accepted,
+                AutoTab::Open => Tab::Review,
             };
         }
         if !self.editing && self.cursor.as_ref().is_some_and(|c| !self.has_target(c)) {
@@ -972,30 +992,10 @@ impl State {
         self.refresh_memory(true);
     }
 
-    fn save_memory_filters(&mut self) {
-        self.write_memory_filters(false);
-    }
-
-    fn write_memory_filters(&mut self, save_kind: bool) {
+    /// Saves only the fields `set` writes, so filters a Diary link set for this visit stay unsaved.
+    fn save_memory_choice(&mut self, set: impl FnOnce(&mut sidenote::core::UiPrefs)) {
         let mut prefs = sidenote::core::UiPrefs::load(&self.store.root);
-        if save_kind {
-            prefs.memory_kind = self.memory.kind;
-        }
-        if matches!(self.memory.tab, Tab::All | Tab::Review | Tab::Accepted) {
-            prefs.memory_pending = self.memory.tab == Tab::Review;
-        }
-        prefs.memory_scope = match self.memory.scope {
-            Scope::Active => "active",
-            Scope::NeedsReview => "review",
-            Scope::Retired => "retired",
-        }
-        .into();
-        prefs.memory_project = self.memory.project.clone();
-        prefs.memory_meeting = self.memory.meeting.clone();
-        self.save_memory_prefs(prefs);
-    }
-
-    fn save_memory_prefs(&mut self, prefs: sidenote::core::UiPrefs) {
+        set(&mut prefs);
         if prefs.save(&self.store.root).is_err() {
             self.memory.notice = Some("Could not remember filters on this PC.".into());
         }
@@ -1004,9 +1004,31 @@ impl State {
     fn set_memory_kind(&mut self, kind: Option<RecordType>) {
         if self.change_memory_filters(|m| m.kind = kind) {
             self.close_record();
-            let mut prefs = sidenote::core::UiPrefs::load(&self.store.root);
-            prefs.memory_kind = kind;
-            self.save_memory_prefs(prefs);
+            self.save_memory_choice(|prefs| prefs.memory_kind = kind);
+        }
+    }
+
+    fn set_memory_project(&mut self, project: Option<String>) {
+        if self.change_memory_filters(|m| m.project.clone_from(&project)) {
+            self.save_memory_choice(|prefs| prefs.memory_project = project);
+        }
+    }
+
+    fn clear_memory_meeting(&mut self) {
+        if self.change_memory_filters(|m| m.meeting = None) {
+            self.save_memory_choice(|prefs| prefs.memory_meeting = None);
+        }
+    }
+
+    fn set_memory_scope(&mut self, scope: Scope) {
+        if self.change_memory_filters(|m| {
+            m.tab = Tab::All;
+            m.scope = scope;
+        }) {
+            self.save_memory_choice(|prefs| {
+                prefs.memory_pending = false;
+                prefs.memory_scope = scope.saved_name().into();
+            });
         }
     }
 
@@ -1031,7 +1053,7 @@ impl State {
         if (unchanged || self.change_memory_filters(|m| m.tab = tab))
             && matches!(tab, Tab::All | Tab::Review | Tab::Accepted)
         {
-            self.save_memory_filters();
+            self.save_memory_choice(|prefs| prefs.memory_pending = tab == Tab::Review);
         }
     }
 
@@ -1046,13 +1068,16 @@ impl State {
             m.person = None;
             m.search = TextEdit::default();
         }) {
-            self.write_memory_filters(clear_kind);
-        }
-    }
-
-    fn apply_memory_filter(&mut self, change: impl FnOnce(&mut MemState)) {
-        if self.change_memory_filters(change) {
-            self.save_memory_filters();
+            self.save_memory_choice(|prefs| {
+                if tab != Tab::Conflicts {
+                    prefs.memory_pending = tab == Tab::Review;
+                }
+                if clear_kind {
+                    prefs.memory_kind = None;
+                }
+                prefs.memory_project = None;
+                prefs.memory_meeting = None;
+            });
         }
     }
 
@@ -5220,6 +5245,183 @@ mod refresh_tests {
         assert!(rt.find("memory-matrix").is_some());
         press_memory_button(&mut rt, "memory-layout-List");
         assert!(rt.find("mprop-sample").is_some());
+    }
+
+    fn open_diary(rt: &mut Runtime<State>) {
+        rt.update(|s, _| s.open_check());
+        rt.frame(0.0);
+        wait_memory(rt);
+    }
+
+    fn press_diary_day_link(rt: &mut Runtime<State>, at: &str, link: &str) {
+        let date = parse_day(at).unwrap();
+        press_memory_button(rt, &format!("diary-fold-{date}:outcomes"));
+        press_memory_button(rt, &format!("diary-{link}-{date}"));
+    }
+
+    fn dated_proposal(id: &str, op: ProposalOp, at: &str) -> PendingProposal {
+        let mut pending = sample_proposal();
+        pending.proposal.id = id.into();
+        pending.proposal.op = op;
+        pending.created_at = at.into();
+        pending
+    }
+
+    #[test]
+    fn memory_view_buttons_leave_diary_filters_unsaved() {
+        const AT: &str = "2026-11-01T12:00:00Z";
+        let day = parse_day(AT).unwrap();
+        for from_claim in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let mut file = migrated_snapshot().file.file;
+            file.records = vec![synthetic_record("claim", RecordType::Decision, "Northwind")];
+            file.events = vec![MemoryEvent {
+                record_id: "claim".into(),
+                operation: "accept_proposal".into(),
+                at: AT.into(),
+                proposal_id: None,
+                undo: None,
+                undone_at: None,
+                decision: None,
+            }];
+            file.proposals = vec![dated_proposal("add", ProposalOp::Add, AT)];
+            seed_memory(root.path(), &file);
+            let before = sidenote::core::UiPrefs {
+                memory_scope: "retired".into(),
+                memory_project: Some("Contoso".into()),
+                memory_meeting: Some("synthetic-meeting".into()),
+                ..Default::default()
+            };
+            before.save(root.path()).unwrap();
+            let saved = || {
+                let prefs = sidenote::core::UiPrefs::load(root.path());
+                (
+                    prefs.memory_pending,
+                    prefs.memory_scope,
+                    prefs.memory_project,
+                    prefs.memory_meeting,
+                )
+            };
+            let expected = |pending, project: &str| {
+                (
+                    pending,
+                    "retired".to_string(),
+                    Some(project.to_string()),
+                    Some("synthetic-meeting".to_string()),
+                )
+            };
+
+            let mut rt = open_memory_fixture(root.path());
+            assert_eq!(rt.state.memory.project.as_deref(), Some("Contoso"));
+            open_diary(&mut rt);
+            if from_claim {
+                press_memory_button(&mut rt, &format!("diary-fold-{day}:outcomes"));
+                press_memory_button(&mut rt, &format!("diary-memory-{day}-claim"));
+                assert_eq!(rt.state.memory.scope, Scope::Active);
+            } else {
+                press_memory_button(&mut rt, "diary-memory-all");
+            }
+            wait_memory(&mut rt);
+            assert!(rt.state.on_memory());
+            assert!(rt.state.memory.project.is_none() && rt.state.memory.meeting.is_none());
+            press_memory_button(&mut rt, "memory-view-Pending");
+            assert_eq!(saved(), expected(true, "Contoso"));
+            press_memory_button(&mut rt, "memory-view-Accepted");
+            assert_eq!(saved(), expected(false, "Contoso"));
+            press_memory_button(&mut rt, "memory-view-Pending");
+
+            press_memory_button(&mut rt, "memory-filter");
+            select_memory_item(&mut rt, "Northwind (1)");
+            assert_eq!(saved(), expected(true, "Northwind"));
+
+            let reopened = open_memory_fixture(root.path());
+            let memory = &reopened.state.memory;
+            assert_eq!((memory.tab, memory.scope), (Tab::Review, Scope::Retired));
+            assert_eq!(memory.project.as_deref(), Some("Northwind"));
+            assert_eq!(memory.meeting.as_deref(), Some("synthetic-meeting"));
+        }
+    }
+
+    #[test]
+    fn diary_day_link_picks_the_tab_from_that_day() {
+        const REVIEW_DAY: &str = "2026-11-01T12:00:00Z";
+        const PENDING_DAY: &str = "2026-11-03T12:00:00Z";
+        const MIXED_DAY: &str = "2026-11-05T12:00:00Z";
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        file.proposals = vec![
+            dated_proposal("review-only", ProposalOp::Supersede, REVIEW_DAY),
+            dated_proposal("pending-only", ProposalOp::Add, PENDING_DAY),
+            dated_proposal("mixed-review", ProposalOp::Supersede, MIXED_DAY),
+            dated_proposal("mixed-pending", ProposalOp::Add, MIXED_DAY),
+        ];
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        for (at, tab, id) in [
+            (REVIEW_DAY, Tab::Conflicts, "review-only"),
+            (PENDING_DAY, Tab::Review, "pending-only"),
+            (MIXED_DAY, Tab::Review, "mixed-pending"),
+        ] {
+            open_diary(&mut rt);
+            press_diary_day_link(&mut rt, at, "proposals");
+            assert_eq!(rt.state.memory.tab, tab, "{id} on arrival");
+            wait_memory(&mut rt);
+            assert_eq!(rt.state.memory.tab, tab, "{id} after the refresh");
+            assert!(rt.state.memory.shown_ids().iter().any(|shown| shown == id));
+        }
+    }
+
+    #[test]
+    fn diary_link_picks_the_tab_again_until_the_person_chooses_one() {
+        const REVIEW_DAY: &str = "2026-11-01T12:00:00Z";
+        const PENDING_DAY: &str = "2026-11-03T12:00:00Z";
+        for (day_link, rejected, chosen, arrival, landed) in [
+            (false, "add", None, Tab::Review, Tab::Conflicts),
+            (true, "review", None, Tab::Conflicts, Tab::Review),
+            (
+                false,
+                "add",
+                Some("memory-view-Pending"),
+                Tab::Review,
+                Tab::Review,
+            ),
+            (
+                true,
+                "review",
+                Some("memory-view-Accepted"),
+                Tab::Conflicts,
+                Tab::Accepted,
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut file = migrated_snapshot().file.file;
+            file.proposals = vec![
+                dated_proposal("review", ProposalOp::Supersede, REVIEW_DAY),
+                dated_proposal("add", ProposalOp::Add, PENDING_DAY),
+            ];
+            let store = seed_memory(root.path(), &file);
+            let mut rt = open_memory_fixture(root.path());
+            open_diary(&mut rt);
+            store.reject_proposal(rejected).unwrap();
+            let poll = rt.poll.take();
+            if day_link {
+                press_diary_day_link(&mut rt, REVIEW_DAY, "proposals");
+            } else {
+                press_memory_button(&mut rt, "diary-memory-all");
+            }
+            assert!(rt.state.memory.refresh_pending);
+            assert_eq!(rt.state.memory.tab, arrival);
+            if let Some(key) = chosen {
+                press_memory_button(&mut rt, key);
+            }
+            rt.poll = poll;
+            wait_memory(&mut rt);
+            assert_eq!(rt.state.memory.proposals.len(), 1);
+            assert_eq!(rt.state.memory.tab, landed, "{rejected} then {chosen:?}");
+            if chosen.is_none() {
+                assert_eq!(rt.state.memory.shown_ids().len(), 1);
+            }
+        }
     }
 
     #[test]

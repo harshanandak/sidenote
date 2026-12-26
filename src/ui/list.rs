@@ -3085,6 +3085,316 @@ mod tests {
         assert!(rt.find("companies-title").is_some());
     }
 
+    const COMPANY: &str = "company-northwind-co";
+
+    /// The company list with Northwind Co and Contoso.
+    fn companies_page() -> rune::Runtime<State> {
+        let mut state = home_state(solo_meeting());
+        state.config.features.people = true;
+        for (id, name) in [("northwind-co", "Northwind Co"), ("contoso", "Contoso")] {
+            state
+                .tasks
+                .store
+                .update_org(id, |org| org.name = name.into())
+                .unwrap();
+        }
+        state.orgs = state.tasks.store.orgs_snapshot().unwrap();
+        state.open_company(None);
+        let mut rt = render_home(state, 1320.0);
+        settle(&mut rt);
+        rt
+    }
+
+    fn company_list_through_home(rt: &mut rune::Runtime<State>) {
+        for key in [
+            "nav-home",
+            "nav-people",
+            "settings-tab-1",
+            "people-companies",
+        ] {
+            tap(rt, key);
+        }
+        assert!(rt.find("companies-title").is_some());
+    }
+
+    fn type_into(rt: &mut rune::Runtime<State>, key: &str, text: &str) {
+        tap(rt, key);
+        rt.ime(rune::Ime::Commit(text.into()));
+        settle(rt);
+    }
+
+    fn finish_company_save(rt: &mut rune::Runtime<State>) {
+        rt.update(|s, _| {
+            while s.edit_busy {
+                let event = s
+                    .events_rx
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                s.apply_event(event);
+            }
+        });
+        settle(rt);
+    }
+
+    fn company_form_open(rt: &rune::Runtime<State>) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("company-editor"))
+    }
+
+    #[test]
+    fn company_form_text_is_still_there_after_settings_or_home() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = companies_page();
+        tap(&mut rt, COMPANY);
+        tap(&mut rt, "company-more");
+        type_into(&mut rt, "company-notes", "Call on Monday");
+
+        settings_and_back(&mut rt);
+        assert!(company_form_open(&rt));
+        assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+        assert_eq!(rt.state.companies.name.text, "Northwind Co");
+        tap(&mut rt, "company-more");
+        assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+
+        company_list_through_home(&mut rt);
+        assert!(!company_form_open(&rt));
+        tap(&mut rt, COMPANY);
+        assert!(company_form_open(&rt));
+        assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+        assert!(rt.state.orgs.orgs["northwind-co"].data.notes.is_empty());
+    }
+
+    #[test]
+    fn saving_kept_company_text_leaves_fields_changed_elsewhere_alone() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = companies_page();
+        tap(&mut rt, COMPANY);
+        tap(&mut rt, "company-more");
+        type_into(&mut rt, "company-notes", "Call on Monday");
+        rt.update(|s, _| s.open_hex());
+        settle(&mut rt);
+        rt.update(|s, _| {
+            let store = &s.tasks.store;
+            store
+                .update_org("northwind-co", |org| {
+                    org.name = "Northwind Group".into();
+                    org.instructions = "Use full names".into();
+                })
+                .unwrap();
+            s.orgs = store.orgs_snapshot().unwrap();
+        });
+        tap(&mut rt, "settings-back");
+        assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+        tap(&mut rt, "company-save");
+        finish_company_save(&mut rt);
+        let saved = &rt.state.orgs.orgs["northwind-co"].data;
+        assert_eq!(saved.notes, "Call on Monday");
+        assert_eq!(saved.name, "Northwind Group");
+        assert_eq!(saved.instructions, "Use full names");
+    }
+
+    #[test]
+    fn a_name_another_company_took_meanwhile_blocks_only_a_changed_name() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = companies_page();
+        tap(&mut rt, COMPANY);
+        tap(&mut rt, "company-more");
+        type_into(&mut rt, "company-notes", "Call on Monday");
+        rt.update(|s, _| s.open_hex());
+        settle(&mut rt);
+        rt.update(|s, _| {
+            let store = &s.tasks.store;
+            for (id, name) in [
+                ("northwind-co", "Northwind Group"),
+                ("contoso", "Northwind Co"),
+            ] {
+                store.update_org(id, |org| org.name = name.into()).unwrap();
+            }
+            s.orgs = store.orgs_snapshot().unwrap();
+        });
+        tap(&mut rt, "settings-back");
+        assert_eq!(rt.state.companies.name.text, "Northwind Co");
+        tap(&mut rt, "company-save");
+        assert_eq!(rt.state.companies.notice, None);
+        finish_company_save(&mut rt);
+        let saved = &rt.state.orgs.orgs["northwind-co"].data;
+        assert_eq!(saved.notes, "Call on Monday");
+        assert_eq!(saved.name, "Northwind Group");
+
+        tap(&mut rt, "company-more");
+        rt.update(|s, _| s.companies.name = rune::TextEdit::new("Northwind Co"));
+        tap(&mut rt, "company-save");
+        let notice = rt.state.companies.notice.as_deref().unwrap_or_default();
+        assert!(notice.contains("belongs to"), "{notice}");
+        let name = &rt.state.orgs.orgs["northwind-co"].data.name;
+        assert_eq!(name, "Northwind Group");
+    }
+
+    #[test]
+    fn add_company_text_is_still_there_after_settings_or_home() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = companies_page();
+        tap(&mut rt, "company-add");
+        type_into(&mut rt, "company-name", "Fabrikam");
+
+        settings_and_back(&mut rt);
+        assert!(company_form_open(&rt));
+        assert_eq!(rt.state.companies.name.text, "Fabrikam");
+        tap(&mut rt, "company-add");
+        assert_eq!(rt.state.companies.name.text, "Fabrikam");
+
+        company_list_through_home(&mut rt);
+        assert!(company_form_open(&rt));
+        assert_eq!(rt.state.companies.name.text, "Fabrikam");
+        assert_eq!(rt.state.orgs.orgs.len(), 2);
+    }
+
+    #[test]
+    fn company_form_text_stays_with_its_own_company() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = companies_page();
+        tap(&mut rt, COMPANY);
+        tap(&mut rt, "company-more");
+        type_into(&mut rt, "company-notes", "Northwind only");
+
+        company_list_through_home(&mut rt);
+        tap(&mut rt, "company-add");
+        assert!(rt.state.companies.notes.text.is_empty());
+        type_into(&mut rt, "company-name", "Fabrikam");
+
+        company_list_through_home(&mut rt);
+        tap(&mut rt, "company-contoso");
+        assert!(!company_form_open(&rt));
+        tap(&mut rt, "company-more");
+        assert_eq!(rt.state.companies.name.text, "Contoso");
+        assert!(rt.state.companies.notes.text.is_empty());
+        type_into(&mut rt, "company-notes", "Contoso only");
+        tap(&mut rt, "company-save");
+        finish_company_save(&mut rt);
+        assert!(!company_form_open(&rt));
+
+        company_list_through_home(&mut rt);
+        assert_eq!(rt.state.companies.name.text, "Fabrikam");
+        tap(&mut rt, COMPANY);
+        assert!(company_form_open(&rt));
+        assert_eq!(rt.state.companies.notes.text, "Northwind only");
+        tap(&mut rt, "company-save");
+        finish_company_save(&mut rt);
+        let orgs = &rt.state.orgs.orgs;
+        assert_eq!(orgs["northwind-co"].data.notes, "Northwind only");
+        assert_eq!(orgs["contoso"].data.notes, "Contoso only");
+        assert_eq!(orgs.len(), 2);
+    }
+
+    #[test]
+    fn unchanged_and_cancelled_company_forms_stay_closed() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = companies_page();
+        for (row, open, field) in [
+            (None, "company-add", "company-name"),
+            (Some(COMPANY), "company-more", "company-notes"),
+        ] {
+            for cancel in [false, true] {
+                if let Some(row) = row {
+                    tap(&mut rt, row);
+                }
+                tap(&mut rt, open);
+                assert!(company_form_open(&rt));
+                if cancel {
+                    type_into(&mut rt, field, "Not wanted");
+                    settings_and_back(&mut rt);
+                    assert!(company_form_open(&rt));
+                    tap(&mut rt, "company-cancel");
+                }
+                settings_and_back(&mut rt);
+                assert!(!company_form_open(&rt), "{open} {cancel}");
+                company_list_through_home(&mut rt);
+                assert!(!company_form_open(&rt), "{open} {cancel}");
+                if let Some(row) = row {
+                    tap(&mut rt, row);
+                    assert!(!company_form_open(&rt), "{open} {cancel}");
+                }
+                tap(&mut rt, open);
+                assert!(rt.state.companies.notes.text.is_empty());
+                assert_ne!(rt.state.companies.name.text, "Not wanted");
+                tap(&mut rt, "company-cancel");
+                company_list_through_home(&mut rt);
+            }
+        }
+    }
+
+    #[test]
+    fn a_saved_company_form_stays_closed_even_when_left_while_saving() {
+        let _scoped = crate::test_paths::scoped();
+        for leave_first in [false, true] {
+            let mut rt = companies_page();
+            tap(&mut rt, COMPANY);
+            tap(&mut rt, "company-more");
+            type_into(&mut rt, "company-notes", "Saved ");
+            tap(&mut rt, "company-save");
+            assert!(rt.state.edit_busy);
+            if leave_first {
+                company_list_through_home(&mut rt);
+            }
+            finish_company_save(&mut rt);
+            if !leave_first {
+                settings_and_back(&mut rt);
+                assert!(!company_form_open(&rt));
+                company_list_through_home(&mut rt);
+            }
+            tap(&mut rt, COMPANY);
+            assert!(!company_form_open(&rt), "{leave_first}");
+            let saved = rt.state.orgs.orgs["northwind-co"].data.notes.clone();
+            assert!(saved.contains("Saved"));
+            tap(&mut rt, "company-more");
+            assert_eq!(rt.state.companies.notes.text, saved);
+        }
+    }
+
+    #[test]
+    fn text_for_a_company_deleted_or_merged_while_away_is_not_put_on_another() {
+        let _scoped = crate::test_paths::scoped();
+        for merged in [true, false] {
+            let mut rt = companies_page();
+            let gone = if merged { "northwind-co" } else { "contoso" };
+            tap(&mut rt, &format!("company-{gone}"));
+            tap(&mut rt, "company-more");
+            type_into(&mut rt, "company-notes", "Old company");
+            rt.update(|s, _| s.open_hex());
+            settle(&mut rt);
+            rt.update(|s, _| {
+                let store = &s.tasks.store;
+                if merged {
+                    store.merge_orgs(gone, "contoso").unwrap();
+                } else {
+                    store.update_org(gone, |org| org.archived = true).unwrap();
+                }
+                s.orgs = store.orgs_snapshot().unwrap();
+            });
+            tap(&mut rt, "settings-back");
+            assert_eq!(
+                rt.state.companies.selected.as_deref(),
+                merged.then_some("contoso")
+            );
+            assert!(!company_form_open(&rt));
+            tap(
+                &mut rt,
+                if merged {
+                    "company-more"
+                } else {
+                    "company-add"
+                },
+            );
+            assert!(company_form_open(&rt));
+            assert!(rt.state.companies.notes.text.is_empty());
+            let store = &rt.state.tasks.store;
+            for org in store.orgs_snapshot().unwrap().orgs.values() {
+                assert!(org.data.notes.is_empty());
+            }
+        }
+    }
+
     #[test]
     fn settings_back_returns_to_projects_an_open_project_and_chats() {
         let _scoped = crate::test_paths::scoped();
