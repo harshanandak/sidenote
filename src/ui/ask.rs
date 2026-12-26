@@ -1506,7 +1506,7 @@ fn input_menu_row(
     on_press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
     let label = label.into();
-    super::widgets::scope_list_row(label.clone(), "", icon, active, ink, p)
+    super::widgets::scope_list_row(label.clone(), "", None, icon, active, ink, p)
         .key(key)
         .label(label)
         .focus_selected(active)
@@ -1792,6 +1792,7 @@ fn at_menu_row(
     super::widgets::scope_list_row(
         entry.display_name(),
         entry.kind.unwrap_or_default(),
+        None,
         entry.icon(),
         active,
         p.ink,

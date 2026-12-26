@@ -732,6 +732,15 @@ impl State {
             Err(_) => self.companies.org_read_error = true,
         }
     }
+    pub(super) fn company_read_status(&self) -> Option<&'static str> {
+        if self.companies.read_error || self.companies.org_read_error {
+            Some("Could not read companies.")
+        } else if self.companies.reading || self.orgs_unread() || self.companies.migrating {
+            Some("Reading companies...")
+        } else {
+            None
+        }
+    }
     pub(super) fn load_missing_orgs(&mut self) {
         if !self.companies.read_error && self.orgs.orgs.is_empty() {
             self.reload_orgs();
