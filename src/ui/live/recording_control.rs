@@ -1660,8 +1660,11 @@ mod tests {
         assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(true));
         let last = transcript_element(&rt, "live-line-4000-true-false-0");
         assert!(last.visible[3] >= last.rect[3] - 0.5 && last.rect[3] > 0.0);
-        rt.update(|_, tx| tx.scroll_to_y(TRANSCRIPT_SCROLL, 2000.0));
+        rt.update(|_, tx| tx.focus(TRANSCRIPT_SCROLL, true));
         settle_transcript(&mut rt);
+        rt.key(rune::Key::PageUp.into());
+        settle_transcript(&mut rt);
+        assert_eq!(rt.scroll_pinned(TRANSCRIPT_SCROLL), Some(false));
         assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(false));
         let anchor = rt
             .elements()
@@ -3332,6 +3335,10 @@ mod tests {
         let mut rt = navigate_to_live(Live::scene(Phase::Recording, None).scene_feed(&lines));
         rt.update(|s, _| s.live.as_mut().unwrap().tab = LiveTab::Transcript);
         settle_transcript(&mut rt);
+        rt.update(|_, tx| tx.focus(TRANSCRIPT_SCROLL, true));
+        settle_transcript(&mut rt);
+        rt.key(rune::Key::Home.into());
+        settle_transcript(&mut rt);
         let paths = |rt: &Runtime<State>| {
             ["First retained line", "Second retained line"].map(|text| {
                 rt.elements()
@@ -3356,6 +3363,7 @@ mod tests {
             feed.version += 1;
         });
         settle_transcript(&mut rt);
+        assert!(transcript_element(&rt, TRANSCRIPT_SCROLL).focused);
         assert_eq!(paths(&rt), before);
         assert!(
             rt.elements()
