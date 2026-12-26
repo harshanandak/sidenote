@@ -481,6 +481,10 @@ impl State {
         } else {
             super::Operation::default()
         };
+        if tab != Tab::Transcript && self.meeting_ui.time_open {
+            self.meeting_ui.time_open = false;
+            self.transcript_jump.focused = false;
+        }
         self.meeting_tab = tab;
         if tab == Tab::Steps {
             self.sync_meeting_step_selection();
@@ -500,6 +504,16 @@ impl State {
         timing.ready();
     }
 
+    fn close_transcript_time(&mut self, tx: &mut Tx) {
+        if self.meeting_ui.time_open {
+            self.meeting_ui.time_open = false;
+            self.transcript_jump.focused = false;
+            if let Some(id) = &self.selected {
+                tx.focus(&format!("more-meeting-{id}-button"), true);
+            }
+        }
+    }
+
     /// The "Go to" box: lands on the line for a time such as 14:22 or 1:02:30.
     pub fn jump_to_typed(&mut self, tx: &mut Tx) {
         let typed = self.transcript_jump.text.trim().to_string();
@@ -515,6 +529,7 @@ impl State {
             self.pending_scroll = None;
             return;
         };
+        self.close_transcript_time(tx);
         self.notice = None;
         self.transcript_filter = TextEdit::new("");
         self.highlight = Some(line);
@@ -769,13 +784,15 @@ fn reading_intro(window: &TranscriptWindow, minutes: Option<u64>, tools: El, p: 
         .items_center()
         .flex_wrap()
         .gap(Space::X8);
-    if !summary.is_empty() {
+    let summary_empty = summary.is_empty();
+    if !summary_empty {
         bar = bar.child(roles::meta(summary, p).key("transcript-counts"));
     }
     col()
         .key("transcript-intro")
         .w_full()
         .child(bar.child(tools))
+        .pb(if summary_empty { 0.0 } else { 10.0 })
 }
 
 /// Where `needle` (already lower case) occurs in `text`, as byte ranges that are safe to
@@ -1520,7 +1537,13 @@ fn transcript_panel(
                 .width(Some(104.0))
                 .on_edit(|s: &mut State| &mut s.transcript_jump)
                 .on_submit(|s: &mut State, tx| s.jump_to_typed(tx))
-                .on_key(transcript_key)
+                .on_key(|s: &mut State, e: &rune::KeyEvent, tx: &mut Tx| {
+                    if e.key == Key::Escape && s.meeting_ui.time_open {
+                        s.close_transcript_time(tx);
+                        return true;
+                    }
+                    transcript_key(s, e, tx)
+                })
                 .build(k)
                 .key("transcript-jump")
                 .border(
@@ -1533,21 +1556,6 @@ fn transcript_panel(
                 )
                 .radius(corner(10.0))
                 .fill(p.bg),
-        );
-    }
-    if window.has_time && !s.meeting_ui.tabs {
-        tools = tools.child(
-            quiet_button(
-                if s.meeting_ui.time_open {
-                    "Hide time"
-                } else {
-                    "Go to time"
-                },
-                "transcript-time-toggle",
-                p,
-            )
-            .h(control_h)
-            .on_press(|s: &mut State| s.meeting_ui.time_open = !s.meeting_ui.time_open),
         );
     }
     let total = window.prepared.lines.len();
@@ -2422,7 +2430,10 @@ mod tests {
 
     fn goto_submit(rt: &mut Runtime<State>, stamp: &str) {
         if !rt.state.meeting_ui.time_open {
+            let id = rt.state.selected.clone().unwrap();
+            goto_press(rt, &format!("more-meeting-{id}-button"));
             goto_press(rt, "transcript-time-toggle");
+            assert!(rt.state.transcript_jump.focused);
         }
         if !rt.state.transcript_jump.focused {
             goto_press(rt, "transcript-jump");
