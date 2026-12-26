@@ -27,6 +27,7 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     let reconcile = crate::hex_reconcile::enable_startup;
     #[cfg(not(windows))]
     let reconcile = || {};
+    let desktop_begin = std::time::Instant::now();
     let _instance = match launch_instance(
         headless || probe::active(),
         false,
@@ -46,6 +47,7 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
             return;
         }
     };
+    let instance_ready = std::time::Instant::now();
     #[cfg(windows)]
     let _update_window = if probe::active() {
         let guard =
@@ -74,7 +76,16 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     };
     probe::mark(probe::Stage::LocksAcquired, std::time::Instant::now);
     if !headless && !probe::active() {
+        let locks_ready = std::time::Instant::now();
         startup::start(process_started);
+        #[cfg(windows)]
+        if let Some(&(begin, end)) = startup::UPDATE_TIMES.get() {
+            startup::observe(startup::UPDATE_BEGIN, begin);
+            startup::observe(startup::UPDATE_END, end);
+        }
+        startup::observe(startup::DESKTOP_BEGIN, desktop_begin);
+        startup::observe(startup::INSTANCE_READY, instance_ready);
+        startup::observe(startup::WINDOW_LOCK_READY, locks_ready);
         let pass = crate::recorder::RecoveryPass::begin();
         let _ = std::thread::Builder::new()
             .name("meeting-recovery".into())
@@ -98,6 +109,7 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     }
     #[cfg(windows)]
     let _shortcut = (!headless && !probe::active()).then(platform::meeting_shortcut::desktop);
+    startup::observe(startup::SCREENS_BEGIN, std::time::Instant::now());
     open_screens();
     if probe::active() {
         probe::fail("STARTUP_PROBE_NATIVE_FRAME_UNAVAILABLE");
