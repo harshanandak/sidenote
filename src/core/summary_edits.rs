@@ -14,6 +14,16 @@ pub(super) const FILE: &str = "summary-edits.json";
 pub const STALE: &str = "This note line changed. Your changes are kept.";
 pub const CONSENT_REQUIRED: &str = "summary_edits_need_consent";
 
+/// Scope of one meeting's keys in the saved edits, for [`key_in_scope`].
+pub(super) fn key_scope(meeting: &str) -> Vec<String> {
+    vec!["edits".into(), format!("{meeting}/")]
+}
+
+pub(super) fn key_in_scope(key: &[String], scope: &[String]) -> bool {
+    matches!((key, scope), ([kind, id, ..], [scope_kind, meeting])
+        if kind == scope_kind && id.starts_with(meeting.as_str()))
+}
+
 pub fn needs_replace_consent(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::PermissionDenied
         && store_io::message(error) == Some(CONSENT_REQUIRED)

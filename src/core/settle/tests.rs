@@ -272,3 +272,58 @@ fn multiple_task_undos_are_independent_and_counts_follow_redo() {
     f.store.undo(&undo.id).unwrap();
     assert_eq!(f.store.meeting_count(ID).unwrap(), 1);
 }
+
+fn edit_title(f: &Fixture, text: &str) -> String {
+    use super::super::summary_edits::{Field, Store as Edits};
+    let folder = f.store.meetings.join(ID);
+    let edits = Edits::new(&f.store.root, &folder, ID);
+    let line = edits.current(Field::Title).unwrap();
+    edits.save(Field::Title, &line, text).unwrap();
+    edits.edit_revision().unwrap().unwrap()
+}
+
+#[test]
+fn recovery_of_a_replacement_needs_the_edits_it_was_agreed_against() {
+    for edit_again in [false, true] {
+        let f = Fixture::new();
+        f.publish(Kind::TaskProperties);
+        let consent = edit_title(&f, "My workshop");
+        let path = f.store.source(ID, &FileKind::Summary).unwrap();
+        let before = f.store.read(&path).unwrap().unwrap();
+        let mut next = f.summary();
+        next["todo"][0]["owner"] = json!("Jamie");
+        f.store
+            .publish_replaced_summary(ID, &next, Some(&consent))
+            .unwrap();
+        // As if the app stopped after saving its intent and before writing the summary.
+        let intent = f.store.intents().unwrap().pop().unwrap();
+        fs::remove_file(f.store.dir().join(format!("{}.done.json", intent.id))).unwrap();
+        store_io::write(&path, &before).unwrap();
+        if edit_again {
+            edit_title(&f, "My second title");
+        }
+        assert_eq!(f.store.recover().unwrap(), usize::from(!edit_again));
+        let expected = if edit_again { &before } else { &next };
+        assert_eq!(&f.store.read(&path).unwrap().unwrap(), expected);
+        assert_eq!(f.store.recover().unwrap(), 0);
+    }
+}
+
+#[test]
+fn a_summary_edit_after_a_replacement_does_not_block_task_undo_or_redo() {
+    let f = Fixture::new();
+    f.publish(Kind::TaskProperties);
+    let consent = edit_title(&f, "My workshop");
+    let mut next = f.summary();
+    next["todo"][0]["owner"] = json!("Jamie");
+    f.store
+        .publish_replaced_summary(ID, &next, Some(&consent))
+        .unwrap();
+    let entry = f.store.history().unwrap()[0].entry.clone();
+    assert_eq!(entry.after["owner"], "Jamie");
+    edit_title(&f, "My second title");
+    let undo = f.store.undo(&entry.id).unwrap();
+    assert_eq!(f.value(&entry), entry.before);
+    f.store.undo(&undo.id).unwrap();
+    assert_eq!(f.value(&entry), entry.after);
+}
