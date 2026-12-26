@@ -1,7 +1,7 @@
 use crate::mcp::access;
 use axum::{
     Router,
-    body::{Body, to_bytes},
+    body::Body,
     http::{Request, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -69,22 +69,55 @@ async fn authorize(
         return reject(StatusCode::PAYLOAD_TOO_LARGE);
     }
     let (parts, body) = request.into_parts();
-    let result = tokio::time::timeout(Duration::from_secs(5), async {
-        let body = to_bytes(body, BODY_LIMIT)
-            .await
-            .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
-        Ok::<_, StatusCode>(next.run(Request::from_parts(parts, Body::from(body))).await)
+    let result = handle_body(body, |bytes| {
+        next.run(Request::from_parts(parts, Body::from(bytes)))
     })
     .await;
     if access::check(&root, &grant).is_err() {
         return reject(StatusCode::UNAUTHORIZED);
     }
-    match result {
-        Ok(Ok(response)) => response,
-        Ok(Err(status)) => reject(status),
-        Err(_) => reject(StatusCode::GATEWAY_TIMEOUT),
-    }
+    result.unwrap_or_else(reject)
 }
+
+async fn handle_body<T, F: Future<Output = T>>(
+    mut body: Body,
+    process: impl FnOnce(Vec<u8>) -> F,
+) -> Result<T, StatusCode> {
+    use hyper::body::Body as _;
+    use tokio::time::{Instant, timeout, timeout_at};
+
+    let total = Instant::now() + Duration::from_secs(90);
+    let stall = Duration::from_secs(10);
+    let mut idle = Instant::now() + stall;
+    let mut bytes = Vec::new();
+    loop {
+        let limit = total.min(idle);
+        if Instant::now() >= limit {
+            return Err(StatusCode::GATEWAY_TIMEOUT);
+        }
+        let next = std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx));
+        let Some(frame) = timeout_at(limit, next)
+            .await
+            .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+        else {
+            break;
+        };
+        let frame = frame.map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+        if let Ok(data) = frame.into_data()
+            && !data.is_empty()
+        {
+            if data.len() > BODY_LIMIT - bytes.len() {
+                return Err(StatusCode::PAYLOAD_TOO_LARGE);
+            }
+            bytes.extend_from_slice(&data);
+            idle = Instant::now() + stall;
+        }
+    }
+    timeout(Duration::from_secs(5), process(bytes))
+        .await
+        .map_err(|_| StatusCode::GATEWAY_TIMEOUT)
+}
+
 fn argument(name: &str) -> io::Result<Option<OsString>> {
     #[cfg(all(test, feature = "asr-runtime"))]
     if super::proofs::active() {
@@ -362,3 +395,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod upload_tests;
