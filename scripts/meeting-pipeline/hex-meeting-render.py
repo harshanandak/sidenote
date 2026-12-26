@@ -11,6 +11,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 from pathlib import Path
 import runpy
@@ -83,14 +84,37 @@ def nice_date(iso):
         return iso or ""
 
 
-def load(meeting):
+def summary_view(meeting, publishing):
+    try:
+        exe = os.environ.get("SIDENOTE_NOTES_QUERY_EXE") or (
+            Path(os.environ["LOCALAPPDATA"]) / "Sidenote/current/sidenote.exe")
+        result = subprocess.run([exe, "--script-summary", meeting.absolute()], timeout=15,
+                                capture_output=True, check=True)
+        view = json.loads(result.stdout)
+        version = view["version"]
+        changed = view["title_changed"]
+        if (version not in ("ai_original", "user_edited") or type(changed) is not bool
+                or not isinstance(view["summary"], dict) or (changed and version != "user_edited")):
+            raise ValueError("Invalid summary response")
+        return view["summary"], changed, "Summary edited by you" if version == "user_edited" else None
+    except (KeyError, OSError, subprocess.SubprocessError, TypeError, ValueError):
+        warning = "Could not read saved summary edits"
+        if publishing:
+            raise SystemExit(warning + ". Publishing stopped. Check Sidenote and try again.") from None
+        original = json.loads((meeting / "english-summary.json").read_text(encoding="utf-8-sig"))
+        return original, False, warning + ". Showing the AI original."
+
+
+def load(meeting, *, publishing=False):
     meeting = Path(meeting)
-    data = json.loads((meeting / "english-summary.json").read_text(encoding="utf-8"))
+    data, title_changed, notice = summary_view(meeting, publishing)
     meta = {"id": meeting.name, "title": data.get("title") or meeting.name, "started": None, "minutes": None}
+    if notice:
+        meta["notice"] = notice
     manifest = meeting / "manifest.json"
     if manifest.exists():
         m = json.loads(manifest.read_text(encoding="utf-8"))
-        if m.get("title_source") in ("call", "calendar", "user") and m.get("title"):
+        if not title_changed and m.get("title_source") in ("call", "calendar", "user") and m.get("title"):
             meta["title"] = m["title"]
         if m.get("created_at_ms"):
             meta["started"] = dt.datetime.fromtimestamp(m["created_at_ms"] / 1000)
@@ -136,6 +160,8 @@ def markdown(data, meta, with_title=True):
                              ", ".join(data.get("people") or [])) if x]
         if facts:
             out += ["**" + "** · **".join(facts) + "**", ""]
+    if meta.get("notice"):
+        out += [meta["notice"], ""]
     out += ["## Context", ""] + [f"- {c}" for c in data.get("context", [])] + [""]
     decided = [(t, p) for t, p in points(data) if p.get("type") == "decided"]
     if decided:
@@ -178,7 +204,7 @@ def cell(text):
 
 # ---------- Hex Summary box (plain text only) ----------
 
-def hex_text(data):
+def hex_text(data, notice=None):
     def block(title, lines):
         return f"{title.upper()}\n{'━' * min(len(title), 28)}\n\n" + "\n\n".join(lines)
     parts = [block("Context", [f"• {c}" for c in data.get("context", [])])]
@@ -198,6 +224,8 @@ def hex_text(data):
     parts.append(block("Discussion", story))
     if data.get("verify"):
         parts.append(block("Check before acting", [f"• {v}" for v in data["verify"]]))
+    if notice:
+        parts.insert(0, notice)
     return "\n\n\n".join(parts)
 
 
@@ -369,7 +397,7 @@ def meeting_html(data, meta, lines):
         return (f'<div class="row {e(kind)}"><span class="ic {e(kind if icon is None else "num")}">{e(mark)}</span>'
                 f'<div class="tx">{e(text)}{tail}</div></div>')
 
-    chips = [meta["started"] and meta["started"].strftime("%a %d %b %Y · %H:%M"),
+    chips = [meta.get("notice"), meta["started"] and meta["started"].strftime("%a %d %b %Y · %H:%M"),
              meta["minutes"] and f"{meta['minutes']} min", data.get("kind"), ", ".join(data.get("people") or [])]
     nav = ['<div class="label">On this page</div>', '<a href="#context">Context</a>']
     b = ['<a class="back" href="index.html">← All meetings</a>', f"<h1>{e(meta['title'])}</h1>",
@@ -439,8 +467,8 @@ def write_index(folder, selected=None):
     safe_export(folder / "index.html").write_text(page("Meeting", body), encoding="utf-8")
 
 
-def render(meeting):
-    data, meta, lines = load(meeting)
+def render(meeting, selected=None):
+    data, meta, lines = selected or load(meeting)
     if meta.get("export"):
         safe_export(meta["export"])
     folder = safe_export(viewer_dir())

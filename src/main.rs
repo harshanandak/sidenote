@@ -156,6 +156,20 @@ fn main() {
     if args.iter().any(|a| a == "--language-detect") {
         std::process::exit(sidenote::core::lid::run_cli(&args));
     }
+    if let [flag, folder] = tool_args.as_slice()
+        && flag == "--script-summary"
+    {
+        if sidenote::core::configure_paths(&args).is_ok()
+            && let Ok(view) = sidenote::core::summary_edits::script_summary(
+                &sidenote::core::state_dir(),
+                std::path::Path::new(folder),
+            )
+        {
+            println!("{view}");
+            return;
+        }
+        std::process::exit(2);
+    }
     if args.iter().any(|a| a == "--notes-engine") {
         let policy = if sidenote::core::configure_paths(&args).is_ok() {
             sidenote::core::notes::scripts_policy()

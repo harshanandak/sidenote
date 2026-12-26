@@ -474,6 +474,25 @@ impl<'a> Store<'a> {
     }
 }
 
+/// Resolve the bundled renderer's meeting using the same folder ID as Meeting::load_inner.
+pub fn script_summary(root: &Path, folder: &Path) -> io::Result<Value> {
+    let id = folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| store_io::invalid("Missing meeting id"))?;
+    let store = Store::new(root, folder, id);
+    let generated = store.generated()?;
+    let view = store.effective(&generated)?;
+    if view.warning {
+        return Err(store_io::invalid("Could not read saved summary edits"));
+    }
+    Ok(json!({
+        "version": view.version,
+        "title_changed": view.value.get("title") != generated.get("title"),
+        "summary": view.value,
+    }))
+}
+
 fn stale() -> io::Error {
     store_io::invalid(STALE)
 }
@@ -487,6 +506,56 @@ mod tests {
         let (root, folder) = (dir.path().join("state"), dir.path().join("100-200"));
         std::fs::create_dir(&folder).unwrap();
         (dir, root, folder)
+    }
+
+    #[test]
+    fn script_summary_tracks_joined_edits_detachment_and_revert() {
+        let (_dir, root, _) = fixture();
+        let folder = super::super::meeting_parts::inputs(&root).join("300-400");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut original = json!({
+            "title":"First", "context":["One","Two"], "verify":["Check"],
+            "topics":[{"title":"Topic","points":[{"text":"Point"}]}]
+        });
+        let bytes = write_summary(&folder, original.clone());
+        let read = || script_summary(&root, &folder).unwrap();
+        assert_eq!(read()["version"], "ai_original");
+        let store = Store::new(&root, &folder, "300-400");
+        let fields = [
+            Field::Title,
+            Field::Context,
+            Field::Heading(0),
+            Field::Point(0, 0),
+            Field::Verify(0),
+        ];
+        let saves: Vec<_> = reviewed(&store, &fields)
+            .into_iter()
+            .map(|(field, line)| draft(field, line, &format!("Edited {}", field.id())))
+            .collect();
+        store.save_many(&saves).unwrap();
+        let before = edits_json(&store);
+        let view = read();
+        assert_eq!(view["version"], "user_edited");
+        assert_eq!(view["title_changed"], true);
+        for save in saves {
+            assert_eq!(save.field.read(&view["summary"]).unwrap(), save.text);
+        }
+        assert_eq!(before, edits_json(&store));
+        assert_eq!(
+            std::fs::read(folder.join("english-summary.json")).unwrap(),
+            bytes
+        );
+        original["title"] = json!("Regenerated");
+        write_summary(&folder, original.clone());
+        let changed = read();
+        assert_eq!(changed["title_changed"], false);
+        assert_eq!(changed["summary"]["title"], "Regenerated");
+        assert_eq!(changed["summary"]["verify"][0], "Edited verify-0");
+        store
+            .revert_to_original(&reviewed(&store, &fields[1..]))
+            .unwrap();
+        assert_eq!(read()["version"], "ai_original");
+        assert_eq!(read()["summary"], original);
     }
 
     fn copy_journal(from: &Path, to: &Path) {
@@ -983,5 +1052,6 @@ mod tests {
         std::fs::write(journal, b"corrupt").unwrap();
         let effective = store.effective(&generated).unwrap();
         assert!(effective.warning);
+        assert!(script_summary(&root, &folder).is_err());
     }
 }

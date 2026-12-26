@@ -109,8 +109,9 @@ def publish(meeting):
 
     render = renderer()
     export = render.safe_export(manifest["export_path"]) if manifest.get("export_path") else None
-    page = render.render(meeting)  # english-summary.md and the viewer page
-    data, meta, _ = render.load(meeting)
+    selected = render.load(meeting, publishing=True)
+    page = render.render(meeting, selected)
+    data, meta, _ = selected
     entries = entries_from(meeting)
 
     original = meeting / "hex-original"
@@ -135,7 +136,7 @@ def publish(meeting):
     transcript_chars = sum(len(e["text"]) for e in entries)
     manifest["notes"] = {
         "title": data["title"],
-        "summary": render.hex_text(data),
+        "summary": render.hex_text(data, meta.get("notice")),
         "generated_at_ms": int(time.time() * 1000),
         "elapsed_ms": 0,
         "excerpt_chars": transcript_chars,
