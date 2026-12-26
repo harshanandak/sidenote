@@ -114,6 +114,7 @@ impl hyper::body::Body for Flood {
     }
 }
 
+/// In memory, so the operating system cannot take more bytes late and restart the wait.
 #[tokio::test(start_paused = true)]
 async fn blocked_event_stream_is_dropped_after_sixty_seconds() {
     let frames = Arc::new(AtomicUsize::new(0));
@@ -130,7 +131,6 @@ async fn blocked_event_stream_is_dropped_after_sixty_seconds() {
             },
         ),
     );
-    // In memory, so the operating system cannot take more bytes late and restart the wait.
     let (mut peer, stream) = tokio::io::duplex(4096);
     tokio::spawn(converse(stream, router));
     peer.write_all(b"GET /events HTTP/1.1\r\nHost: finch\r\n\r\n")
