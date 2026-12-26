@@ -1821,6 +1821,44 @@ mod tests {
     }
 
     #[test]
+    fn notes_search_keeps_its_quiet_fill_and_accent_focus_border() {
+        use crate::ui::theme;
+
+        crate::test_paths::isolate();
+        for (dark, rgb) in [(false, [0xec, 0xe4, 0xd3]), (true, [0x35, 0x39, 0x30])] {
+            let p = theme::palette(dark);
+            assert_eq!(theme::color_to_rgb(p.chip), rgb);
+            let view: fn(&State, &mut rune::Cx<State>) -> rune::El = if dark {
+                |s, _| search_box(s, &theme::kit(&theme::palette(true)), theme::palette(true))
+            } else {
+                |s, _| {
+                    search_box(
+                        s,
+                        &theme::kit(&theme::palette(false)),
+                        theme::palette(false),
+                    )
+                }
+            };
+            for focused in [false, true] {
+                let mut state = home_state(Vec::new());
+                state.search.focused = focused;
+                let mut rt = rune::Runtime::new(state, view, (320.0, 60.0), rune::Env::default());
+                rt.frame(0.0);
+                let elements = rt.elements();
+                let field = elements
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some("search"))
+                    .unwrap();
+                assert_eq!(field.fill, p.chip);
+                if focused {
+                    assert_eq!(field.border_color, Some(p.accent));
+                    assert!(theme::contrast_ratio(p.accent, field.fill) >= 3.0);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn day_headings_sit_above_their_rows() {
         crate::test_paths::isolate();
         let today = chrono::Local::now().date_naive();
