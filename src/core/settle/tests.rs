@@ -295,7 +295,6 @@ fn recovery_of_a_replacement_needs_the_edits_it_was_agreed_against() {
         f.store
             .publish_replaced_summary(ID, &next, Some(&consent))
             .unwrap();
-        // As if the app stopped after saving its intent and before writing the summary.
         let intent = f.store.intents().unwrap().pop().unwrap();
         fs::remove_file(f.store.dir().join(format!("{}.done.json", intent.id))).unwrap();
         store_io::write(&path, &before).unwrap();

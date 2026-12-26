@@ -293,6 +293,8 @@ impl Store {
             .collect())
     }
     /// The summary edits a replacement was agreed against, so recovery refuses if they change.
+    /// Read it before checking consent, so an edit arriving in between is refused too.
+    /// Undo ignores it: a later summary edit says nothing about the task being undone.
     fn edit_guard(&self, meeting: &str) -> io::Result<Guard> {
         let store = super::summary_edits::FILE.to_string();
         let prefixes = vec![super::summary_edits::key_scope(meeting)];
@@ -576,7 +578,6 @@ impl Store {
         }
         let mut edit_guard = None;
         if check_edits && before.is_some() {
-            // Read before the check, so an edit that arrives during it is refused too.
             edit_guard = Some(self.edit_guard(meeting)?);
             let folder = path
                 .parent()
@@ -800,7 +801,6 @@ impl Store {
         if !active[&entry.id] {
             return Err(invalid("This change has already been undone."));
         }
-        // Later summary edits only matter while a replacement is landing, not to a task undo.
         let mut entry = entry.clone();
         entry
             .target
