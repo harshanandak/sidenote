@@ -914,6 +914,7 @@ pub(super) fn manifest(folder: &Path) -> io::Result<serde_json::Value> {
 pub const MISSING_TEXT: &str =
     "There is no transcript to summarise yet. Transcribe this meeting again, then generate notes.";
 pub const MISSING_AUDIO: &str = "No audio was saved, so notes can't be made.";
+pub const INPUT_UNREADABLE: &str = "This meeting's saved words can't be read right now.";
 
 pub fn interruption_error(error: &io::Error) -> Option<&'static str> {
     let message = store_io::message(error)?;

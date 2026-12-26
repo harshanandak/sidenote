@@ -211,7 +211,7 @@
 
   "src/core/meeting_delete.rs": "d18685f154771a37898a435c91fd5ba2cb8239fa9dc7d28a95f4e9ae9fed7de2",
 
-  "src/core/meeting_evidence.rs": "8e85ec655d793e4e035f9c1b72c9e10f1410838c76283148337f30ef59c76206",
+  "src/core/meeting_evidence.rs": "a170f247870e199692d17f2efe9f352664292655139a8252c963ec4cc6291e39",
 
   "src/core/meeting_evidence/speech_host_tests.rs": "2585e0adf54387350e30e656c8fdc3cbd40e5853360bb06a9bae193ad2f6cf79",
 
@@ -579,6 +579,8 @@
 
   "src/service/speech/events.rs": "b61a26af16d7b2f6d23fab961077baeb7079225098ee236674ed198cf0d3122b",
 
+  "src/service/speech/events/socket_tests.rs": "a31f7d7b136297accd1ab53b8b9c49625d0cd028bc887d9ecbf04e31f71f3a36",
+
   "src/service/speech/listener.rs": "111bff4ec8e952cf1faff3a303b21884414935b8428ac97b259547a4a1e66f13",
 
   "src/service/speech/listener_tests.rs": "a2c402053a0738161fa7044356b4ac339048227c553a0ca705ba6b70d69c20b9",
@@ -609,7 +611,7 @@
 
   "src/ui/annotations/note_links.rs": "fbd7ab6dbe69cf2934bcc4f128af06b148fd4f710bbc437e927d3ba2a8d76d89",
 
-  "src/ui/annotations/notebooks.rs": "6cc704a52886045bab0b78d3a59e0f0b14acb815a8e4d2aed4e2d178e34a273b",
+  "src/ui/annotations/notebooks.rs": "18492e1765e6dbe15367eb090719dcc9186fecb6666b3f9395fc14178fd58910",
 
   "src/ui/annotations/video.rs": "6b11c25e7d8f7c01fac99659c48a442be9375ec18fb4977c99cc3d0aa8f177f0",
 

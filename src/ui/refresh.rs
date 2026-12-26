@@ -1666,7 +1666,7 @@ fn start_worker(
         roots,
         watcher_source,
         recover,
-        core::retranscribe::transcript_status,
+        core::retranscribe::recording_status,
     )
 }
 
