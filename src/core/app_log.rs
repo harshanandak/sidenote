@@ -52,12 +52,23 @@ fn append_with(
     let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     let parent = store_io::checked_parent(path)?;
     let target = parent.path.join(name);
-    let lock_path = path.with_file_name("logs").join("app-log.lock");
+    let legacy = name == "hex-meeting-watch.log";
+    let directory = if legacy {
+        super::state_dir().join("logs")
+    } else {
+        path.with_file_name("logs")
+    };
+    let lock_path = directory.join("app-log.lock");
     let logs = store_io::checked_parent(&lock_path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let expected = parent.path.join("logs").symlink_metadata()?;
+        let expected = if legacy {
+            directory
+        } else {
+            parent.path.join("logs")
+        }
+        .symlink_metadata()?;
         let actual = logs.path.metadata()?;
         if (expected.dev(), expected.ino()) != (actual.dev(), actual.ino()) {
             return Err(store_io::linked_path());
@@ -67,15 +78,17 @@ fn append_with(
     lock.lock()?;
     let mut file = open(&target)?;
     let len = file.metadata()?.len();
-    let room = (LIMIT - record.len()) as u64;
-    if len > room {
+    if len >= (LIMIT - record.len()) as u64 {
+        let room = (LIMIT / 2).saturating_sub(record.len());
         let rotate = || -> io::Result<()> {
-            file.seek(SeekFrom::Start(len - room - 1))?;
-            let mut tail = vec![0; room as usize + 1];
-            file.read_exact(&mut tail)?;
             let mut temp = tempfile::NamedTempFile::new_in(&logs.path)?;
-            if let Some(end) = tail.iter().position(|&byte| byte == b'\n') {
-                temp.write_all(&tail[end + 1..])?;
+            if room > 0 {
+                file.seek(SeekFrom::Start(len - room as u64 - 1))?;
+                let mut tail = vec![0; room + 1];
+                file.read_exact(&mut tail)?;
+                if let Some(end) = tail.iter().position(|&byte| byte == b'\n') {
+                    temp.write_all(&tail[end + 1..])?;
+                }
             }
             temp.write_all(record)?;
             drop(file);
@@ -102,7 +115,9 @@ mod tests {
     #[test]
     fn repeated_launches_keep_only_whole_newest_records() {
         let root = tempfile::tempdir().unwrap();
-        for name in ["sidenote.log", "hex-meeting-watch.log"] {
+        let state = root.path().join("state");
+        let previous = crate::core::set_test_scoped_paths((Some(state.clone()), None, None));
+        for name in ["hex-meeting-watch.log", "sidenote.log"] {
             let path = root.path().join(name);
             let mut expected = std::collections::VecDeque::new();
             let mut size = 0;
@@ -114,16 +129,44 @@ mod tests {
                 append(&path, line.as_bytes()).unwrap();
                 size += line.len();
                 expected.push_back(line);
-                while size > LIMIT {
-                    size -= expected.pop_front().unwrap().len();
+                if size >= LIMIT {
+                    while size > LIMIT / 2 {
+                        size -= expected.pop_front().unwrap().len();
+                    }
                 }
                 assert_eq!(path.metadata().unwrap().len(), size as u64);
+            }
+            if name == "hex-meeting-watch.log" {
+                assert!(state.join("logs/app-log.lock").is_file());
+                assert!(!root.path().join("logs").exists());
             }
             assert_eq!(
                 fs::read_to_string(path).unwrap(),
                 expected.into_iter().collect::<String>()
             );
         }
+        crate::core::restore_test_scoped_paths(previous);
+    }
+
+    #[test]
+    fn short_records_do_not_rotate_again_after_reaching_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("sidenote.log");
+        fs::write(&path, "old\n".repeat(LIMIT / 4 - 1)).unwrap();
+        let mut rotations = 0;
+        for _ in 0..257 {
+            append_with(&path, b"new\n", |temp, target| {
+                rotations += 1;
+                temp.persist(target).map_err(|error| error.error)?;
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert_eq!(rotations, 1);
+        assert_eq!(
+            fs::metadata(path).unwrap().len(),
+            (LIMIT / 2 + 256 * 4) as u64
+        );
     }
 
     #[test]
@@ -194,9 +237,10 @@ mod tests {
             assert!(child.wait().unwrap().success());
         }
         let data = fs::read_to_string(path).unwrap();
-        assert_eq!(data.len(), LIMIT);
-        let (history, records) = data.split_at(LIMIT - 64 * 4);
-        assert_eq!(history, "old\n".repeat(LIMIT / 4 - 64));
+        let retained = LIMIT / 2 - 4;
+        assert_eq!(data.len(), retained + 64 * 4);
+        let (history, records) = data.split_at(retained);
+        assert_eq!(history, "old\n".repeat(retained / 4));
         let mut lines = records.lines().collect::<Vec<_>>();
         lines.sort_unstable();
         let expected = ["a", "b"]

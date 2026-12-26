@@ -112,6 +112,7 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     crate::recorder::cancel_speaker_passes(std::time::Duration::from_secs(3));
     // Stop Ask and Memory helpers before exiting so their processes and scratch folders go with them.
     crate::core::ask::cancel_all(std::time::Duration::from_secs(3));
+    startup::flush();
     std::process::exit(0);
 }
 

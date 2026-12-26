@@ -2290,6 +2290,8 @@ fn deferred_when_busy(intent: ApplyIntent, result: Result<(), String>) -> Result
 
 fn exit_after_handoff(outcome: ApplyOutcome, exit: impl FnOnce()) {
     if outcome == ApplyOutcome::HandedOff {
+        #[cfg(feature = "desktop")]
+        crate::desktop::startup::flush();
         exit();
     }
 }
@@ -2650,18 +2652,14 @@ mod window_lock_tests {
             assert!(String::from_utf8_lossy(&output.stdout).contains("listener stage recorded"));
             return;
         }
+        let state = crate::test_home().join("state");
+        assert_eq!(crate::core::log_path(), state.join("sidenote.log"));
         assert!(crate::desktop::start_interactive(Instant::now(), false));
         assert!(finish_listener(&Ok(())).ready);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let log = std::fs::read_to_string(crate::core::log_path()).unwrap_or_default();
-            if log.contains("startup stage=listener_ready ") {
-                println!("listener stage recorded");
-                break;
-            }
-            assert!(Instant::now() < deadline, "missing listener stage: {log}");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        crate::desktop::startup::flush();
+        let log = std::fs::read_to_string(state.join("sidenote.log")).unwrap();
+        assert!(log.contains("startup stage=listener_ready "), "{log}");
+        println!("listener stage recorded");
     }
 
     #[test]

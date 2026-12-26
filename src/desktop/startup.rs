@@ -49,6 +49,7 @@ static PENDING: AtomicUsize = AtomicUsize::new(0);
 
 enum Entry {
     Stage(String),
+    Flush(mpsc::Sender<()>),
     Diagnostic(Option<std::path::PathBuf>, String),
 }
 
@@ -119,7 +120,7 @@ pub fn input(at: Instant) {
 
 impl Log {
     fn new(started: Instant) -> (Self, Receiver<Entry>) {
-        let (lines, receiver) = mpsc::sync_channel(STAGE_COUNT + DIAGNOSTIC_CAPACITY);
+        let (lines, receiver) = mpsc::sync_channel(STAGE_COUNT + DIAGNOSTIC_CAPACITY + 1);
         (
             Self {
                 started,
@@ -149,6 +150,20 @@ impl Log {
     }
 }
 
+pub(crate) fn flush() {
+    let lines = LOG.lock().unwrap().as_ref().map(|log| log.lines.clone());
+    if let Some(lines) = lines {
+        flush_with(&lines, std::time::Duration::from_secs(1));
+    }
+}
+
+fn flush_with(lines: &SyncSender<Entry>, timeout: std::time::Duration) {
+    let (done, wait) = mpsc::channel();
+    if lines.try_send(Entry::Flush(done)).is_ok() {
+        let _ = wait.recv_timeout(timeout);
+    }
+}
+
 fn spawn_writer(
     lines: Receiver<Entry>,
     mut append: impl FnMut(&str) + Send + 'static,
@@ -159,6 +174,9 @@ fn spawn_writer(
             for line in lines {
                 match line {
                     Entry::Stage(line) => append(&line),
+                    Entry::Flush(done) => {
+                        let _ = done.send(());
+                    }
                     Entry::Diagnostic(path, line) => {
                         PENDING.fetch_sub(1, Ordering::Relaxed);
                         if let Some(path) = path {
@@ -176,6 +194,43 @@ fn spawn_writer(
 mod tests {
     use super::*;
     use std::{fs, time::Duration};
+
+    #[test]
+    fn flush_waits_for_queued_diagnostic() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("sidenote.log");
+        let (log, lines) = Log::new(Instant::now());
+        let writer = spawn_writer(lines, |_| unreachable!()).unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                assert!(WINDOW_WRITER.with(|w| w.set(log.lines.clone())).is_ok());
+                enqueue(Some(path.clone()), "queued\n".into()).unwrap();
+                flush_with(&log.lines, Duration::from_secs(1));
+                assert_eq!(fs::read_to_string(&path).unwrap(), "queued\n");
+            });
+        });
+        drop(log);
+        writer.join().unwrap();
+    }
+
+    #[test]
+    fn flush_times_out_when_writer_is_stuck() {
+        let (mut log, lines) = Log::new(Instant::now());
+        let (release, blocked) = mpsc::channel();
+        let writer = spawn_writer(lines, move |_| {
+            let _ = blocked.recv_timeout(Duration::from_secs(5));
+        })
+        .unwrap();
+        log.submit(PROCESS_START, Instant::now());
+        let started = Instant::now();
+        let timeout = Duration::from_millis(50);
+        flush_with(&log.lines, timeout);
+        let elapsed = started.elapsed();
+        release.send(()).unwrap();
+        drop(log);
+        writer.join().unwrap();
+        assert!(elapsed >= timeout && elapsed < Duration::from_secs(1));
+    }
 
     #[test]
     fn startup_log_writes_each_stage_once_in_order() {
