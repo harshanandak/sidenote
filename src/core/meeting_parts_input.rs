@@ -102,6 +102,7 @@ fn backfill_baselines(path: &Path, bytes: &[u8]) -> io::Result<()> {
 enum PartPolicy {
     Complete,
     LeaveOut,
+    QueuedReprepare,
     Retranscribed,
 }
 
@@ -178,6 +179,43 @@ impl Meeting {
         self.prepare_with_policy(root, hex, PartPolicy::Retranscribed)
             .map(drop)
     }
+    /// Rebuild missing or mismatched prepared inputs for a queued job owned by the notes worker.
+    pub(crate) fn reprepare_for_queued_job(
+        &mut self,
+        root: &Path,
+        hex: &Path,
+        allow: impl FnOnce() -> io::Result<bool>,
+        commit: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<bool> {
+        let _claim = self.claim(root).map_err(record_busy)?;
+        let record = path(root, &self.id)?;
+        let _lock = crate::core::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))
+            .map_err(record_busy)?;
+        let mut saved = read_locked(&record, &self.id)?.ok_or(io::ErrorKind::NotFound)?;
+        if !saved.same_parts(self)
+            || saved.ended_in_hex()
+            || saved.phase != Phase::Ended
+            || saved.pending_start_ms.is_some()
+            || (saved.requested_parts != 0 && saved.requested_parts != saved.parts.len())
+        {
+            return Err(store_io::invalid("The saved recording changed"));
+        }
+        let _job =
+            super::super::notes::queue::try_job_claim(root, &self.id).map_err(record_busy)?;
+        if !allow()? {
+            return Ok(false);
+        }
+        let folder = saved.prepare_inner(
+            root,
+            hex,
+            &record,
+            PartPolicy::QueuedReprepare,
+            &mut Vec::new(),
+        )?;
+        commit(&folder)?;
+        *self = saved;
+        Ok(true)
+    }
     fn prepare_with_policy(
         &mut self,
         root: &Path,
@@ -226,10 +264,11 @@ impl Meeting {
         }
         let external = self.ended_in_hex();
         let reuse = external && self.requested_parts == self.parts.len();
-        let _job = (external && !reuse)
+        let claimed_queued = policy == PartPolicy::QueuedReprepare;
+        let _job = (!claimed_queued && external && !reuse)
             .then(|| super::super::notes::queue::try_job_claim(root, &self.id).map_err(record_busy))
             .transpose()?;
-        if !reuse && super::super::notes::queue::active(root, &self.id)? {
+        if !claimed_queued && !reuse && super::super::notes::queue::active(root, &self.id)? {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "notes_busy"));
         }
         let folder = inputs(root).join(&self.id);
@@ -262,7 +301,7 @@ impl Meeting {
             }
             manifests.push(manifest);
         }
-        let leave_out = policy == PartPolicy::LeaveOut;
+        let leave_out = matches!(policy, PartPolicy::LeaveOut | PartPolicy::QueuedReprepare);
         let interrupted = !external
             && manifests.len() == 1
             && manifests[0]["status"] == "interrupted"

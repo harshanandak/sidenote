@@ -19,6 +19,13 @@ use std::{
 
 pub const OPENCODE_THINKING: &str = "OpenCode has no separate effort flag. Choose a thinking variant with provider/model#variant in Models and agents.";
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum QuestionOwner {
+    Shared,
+    Meeting(String),
+    Company(String),
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum AskOptionsSection {
     Mode,
@@ -59,6 +66,7 @@ pub struct AskSettings {
     /// The scope from before the open project page. Choosing another scope there clears it.
     pub(super) before_project: Option<Option<core::ask_scope::AskScope>>,
     pub scoped_threads: HashMap<String, String>,
+    pub(super) question_drafts: HashMap<QuestionOwner, String>,
     pub loaded_scope: String,
     pub live_chat: String,
     pub chat: Thinking,
@@ -113,6 +121,7 @@ impl AskSettings {
             scoped: None,
             before_project: None,
             scoped_threads: HashMap::new(),
+            question_drafts: HashMap::new(),
             loaded_scope: String::new(),
             live_chat: core::live_ask_key(&chrono::Local::now().timestamp_millis().to_string()),
             chat: prefs.ask_chat_thinking,
@@ -133,6 +142,45 @@ impl AskSettings {
     }
 }
 impl State {
+    pub(super) fn question_owner(&self) -> QuestionOwner {
+        if self.companies.open
+            && let Some(id) = &self.companies.selected
+        {
+            return QuestionOwner::Company(id.clone());
+        }
+        if let Some(id) = &self.selected {
+            return QuestionOwner::Meeting(id.clone());
+        }
+        QuestionOwner::Shared
+    }
+
+    pub(super) fn switch_question_draft(&mut self, from: QuestionOwner, to: QuestionOwner) {
+        if from == to {
+            return;
+        }
+        let text = std::mem::take(&mut self.question.text);
+        if text.trim().is_empty() {
+            self.ask_settings.question_drafts.remove(&from);
+        } else {
+            self.ask_settings.question_drafts.insert(from, text);
+        }
+        let restored = self
+            .ask_settings
+            .question_drafts
+            .remove(&to)
+            .unwrap_or_default();
+        self.question = TextEdit::new(&restored);
+    }
+
+    pub(super) fn clear_question_draft(&mut self) {
+        let owner = self.question_owner();
+        self.ask_settings.question_drafts.remove(&owner);
+        self.question = TextEdit::new("");
+    }
+
+    pub(super) fn drop_question_draft(&mut self, owner: &QuestionOwner) {
+        self.ask_settings.question_drafts.remove(owner);
+    }
     pub(super) fn active_scoped_ask(&self) -> Option<&core::ask_scope::AskScope> {
         (!self.companies.open)
             .then_some(self.ask_settings.scoped.as_ref())
