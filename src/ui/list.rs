@@ -477,16 +477,7 @@ fn row_project(s: &State, id: &str, p: Palette) -> Option<El> {
         .meeting_project(id)?
         .name
         .filter(|n| !n.trim().is_empty())?;
-    let token = s
-        .areas
-        .catalog
-        .projects
-        .values()
-        .find(|pr| pr.name.eq_ignore_ascii_case(&name))
-        .and_then(|pr| s.areas.catalog.project_meta.get(&pr.id))
-        .and_then(|meta| meta.core.as_ref())
-        .and_then(|core| core.data.color_token.as_deref());
-    let dot_color = super::projects_page::project_dot_color(token, true, p);
+    let dot_color = super::projects_page::named_project_dot_color(s, &name, p);
     Some(
         row()
             .items_center()

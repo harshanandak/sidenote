@@ -74,15 +74,31 @@ pub(super) struct ProjectEntry {
 }
 
 /// Resolves a project's optional color token to a palette color.
-pub(super) fn project_dot_color(token: Option<&str>, active: bool, p: Palette) -> Color {
+pub(super) fn project_dot_color(token: Option<&str>, id: &str, p: Palette) -> Color {
     match token {
         Some("accent" | "green" | "olive" | "ok" | "teal" | "mint") => p.ok,
         Some("warn" | "amber" | "orange") => p.warn,
         Some("danger" | "red" | "rose") => p.danger,
         Some("open" | "blue" | "sky") => p.open,
-        _ if active => p.ok,
-        _ => p.faint,
+        _ => {
+            let markers = [p.ok, p.warn, p.danger, p.open];
+            markers[usize::from(blake3::hash(id.as_bytes()).as_bytes()[0]) % markers.len()]
+        }
     }
+}
+
+pub(super) fn named_project_dot_color(s: &State, name: &str, p: Palette) -> Color {
+    let catalog = &s.areas.catalog;
+    let project_id = catalog.project(&s.tasks.projects, name).map_or_else(
+        || core::areas::project_id(name),
+        |project| project.id.clone(),
+    );
+    let token = catalog
+        .project_meta
+        .get(&project_id)
+        .and_then(|meta| meta.core.as_ref())
+        .and_then(|core| core.data.color_token.as_deref());
+    project_dot_color(token, &project_id, p)
 }
 
 /// Collects live, non-retired projects for both the sidebar switcher and the directory.
@@ -366,7 +382,7 @@ fn project_card(entry: &ProjectEntry, p: Palette) -> El {
     let open_id = entry.id.clone();
     let pin_id = entry.id.clone();
     let next_pinned = !entry.pinned;
-    let dot_color = project_dot_color(entry.color_token.as_deref(), entry.active, p);
+    let dot_color = project_dot_color(entry.color_token.as_deref(), &entry.id, p);
     let status_label = if entry.active { "Active" } else { "Quiet" };
     let mut stats = vec![
         format!(
@@ -408,7 +424,7 @@ fn project_card(entry: &ProjectEntry, p: Palette) -> El {
         .w_full()
         .items_center()
         .gap(Space::X8)
-        .child(dot(Space::X8, dot_color).a11y_hidden())
+        .child(dot(9.0, dot_color).a11y_hidden())
         .child(roles::NAME.line(entry.name.clone(), p.ink).grow(Space::X1))
         .child(chip(status_label, ChipVariant::Quiet, p))
         .child(pin_btn);
@@ -599,6 +615,37 @@ mod tests {
     use super::*;
     use crate::ui::nav::Page;
     use sidenote::core::StateStore;
+
+    #[test]
+    fn project_markers_follow_identity_and_saved_tokens() {
+        crate::test_paths::isolate();
+        for dark in [false, true] {
+            let p = crate::ui::theme::palette(dark);
+            let marker = |id| project_dot_color(None, id, p);
+            let before = ["alpha", "beta"].map(marker);
+            let after = ["gamma", "beta", "delta", "alpha"].map(marker);
+            assert_eq!(before, [after[3], after[1]]);
+            assert!(
+                (0..32).any(|n| project_dot_color(None, &format!("project-{n}"), p) != before[0])
+            );
+            let state = State::new();
+            let id = core::areas::project_id("Moonflower");
+            assert_eq!(
+                named_project_dot_color(&state, "Moonflower", p),
+                project_dot_color(None, &id, p)
+            );
+            for id in ["alpha", "beta"] {
+                for (token, expected) in [
+                    ("green", p.ok),
+                    ("amber", p.warn),
+                    ("red", p.danger),
+                    ("blue", p.open),
+                ] {
+                    assert_eq!(project_dot_color(Some(token), id, p), expected);
+                }
+            }
+        }
+    }
 
     #[test]
     fn blank_descriptions_have_no_row() {

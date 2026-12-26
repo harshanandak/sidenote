@@ -1067,7 +1067,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
 
     let pin_id = entry.id.clone();
     let next_pinned = !entry.pinned;
-    let dot_color = project_dot_color(entry.color_token.as_deref(), entry.active, p);
+    let dot_color = project_dot_color(entry.color_token.as_deref(), &entry.id, p);
     let breadcrumb = pressable(
         row()
             .items_center()

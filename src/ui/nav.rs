@@ -469,8 +469,7 @@ pub fn width(s: &State) -> f32 {
 // ---- the sidebar ------------------------------------------------------------------------------
 
 use super::kit::nav_item::{
-    ICON_SLOT, ITEM_GAP, NavItemState, ROW_GAP, ROW_H, ROW_PAD, ROW_RADIUS, icon_slot,
-    styled_nav_item,
+    ICON_SLOT, ITEM_GAP, NavItemState, ROW_GAP, ROW_H, ROW_PAD, ROW_RADIUS, styled_nav_item,
 };
 
 const RAIL_ITEM_H: f32 = crate::ui::kit::tokens::Size::CONTROL;
@@ -480,11 +479,6 @@ const AVATAR_D: f32 = 20.0;
 const RAIL_ITEM_W: f32 = 36.0;
 const SIGNAL_D: f32 = 6.0;
 const SIGNAL_INSET: f32 = 10.0;
-
-/// Signals for memory proposals to review and high findings in the Diary.
-fn signal(c: Color) -> El {
-    dot(SIGNAL_D, c)
-}
 
 /// The fill and the hover fill. A selected row keeps its fill under the pointer.
 fn fills(active: bool, p: Palette) -> (Color, Color) {
@@ -503,6 +497,10 @@ fn sidebar_count(n: usize, p: Palette) -> El {
     .line(n.to_string(), p.faint)
     .shrink_by(0.0)
     .a11y_hidden()
+}
+
+fn project_count(open: usize, p: Palette) -> Option<El> {
+    (open > 0).then(|| sidebar_count(open, p))
 }
 
 fn sidebar_item(
@@ -530,10 +528,7 @@ fn sidebar_item(
 
 /// One of the places in the open sidebar: an icon and a name.
 fn main_row(place: Place, icon: El, p: Palette) -> El {
-    let trailing = place
-        .count
-        .map(|n| sidebar_count(n, p))
-        .or_else(|| place.flag.map(signal));
+    let trailing = place.count.map(|n| sidebar_count(n, p));
     let state = if place.active {
         NavItemState::Selected
     } else {
@@ -549,9 +544,9 @@ fn main_row(place: Place, icon: El, p: Palette) -> El {
 /// A place or a tool in the rail: the icon alone, with the place's dot on its corner.
 fn rail_item(place: Place, icon: El, p: Palette) -> El {
     let mut b = col().size(RAIL_ITEM_W, RAIL_ITEM_H).center().child(icon);
-    if let Some(c) = place.flag.or(place.count.map(|_| p.warn)) {
+    if place.count.is_some() {
         b = b.child(
-            signal(c)
+            dot(SIGNAL_D, p.warn)
                 .absolute(RAIL_ITEM_W - SIGNAL_INSET - SIGNAL_D, 5.0)
                 .border(1.5, p.side),
         );
@@ -618,7 +613,6 @@ struct Place {
     help: String,
     active: bool,
     icon: &'static rune::Icon,
-    flag: Option<Color>,
     count: Option<usize>,
     press: fn(&mut State),
 }
@@ -631,7 +625,7 @@ impl Place {
 }
 
 /// The main places and the filter for meetings from other devices, when there are any.
-fn places(s: &State, p: Palette) -> (Vec<Place>, Option<Place>) {
+fn places(s: &State) -> (Vec<Place>, Option<Place>) {
     let page = s.page();
     let features = &s.config.features;
     let open_tasks = s.tasks.counts.open;
@@ -651,7 +645,6 @@ fn places(s: &State, p: Palette) -> (Vec<Place>, Option<Place>) {
         },
         active: page == Page::Home,
         icon: icons::HOME,
-        flag: (high > 0).then_some(p.warn),
         count: None,
         press: |s| {
             s.go_home();
@@ -667,7 +660,6 @@ fn places(s: &State, p: Palette) -> (Vec<Place>, Option<Place>) {
         help: "Notes".into(),
         active: page == Page::Meetings && s.filter == Filter::All,
         icon: &icons::MEETINGS,
-        flag: None,
         count: None,
         press: State::go_meetings,
     });
@@ -678,7 +670,6 @@ fn places(s: &State, p: Palette) -> (Vec<Place>, Option<Place>) {
             help: "Diary".into(),
             active: page == Page::Check,
             icon: &icons::DIARY,
-            flag: None,
             count: None,
             press: |s| {
                 s.open_check();
@@ -696,7 +687,6 @@ fn places(s: &State, p: Palette) -> (Vec<Place>, Option<Place>) {
             ),
             active: page == Page::Tasks,
             icon: &icons::TASKS,
-            flag: None,
             count: None,
             press: |s| {
                 s.set_view(View::Tasks);
@@ -710,7 +700,6 @@ fn places(s: &State, p: Palette) -> (Vec<Place>, Option<Place>) {
         help: "People".into(),
         active: page == Page::People,
         icon: &icons::PEOPLE,
-        flag: None,
         count: None,
         press: State::open_people,
     }));
@@ -725,7 +714,6 @@ fn places(s: &State, p: Palette) -> (Vec<Place>, Option<Place>) {
             },
             active: page == Page::Memory,
             icon: &icons::MEMORY,
-            flag: None,
             count: (proposals > 0).then_some(proposals),
             press: |s| {
                 s.open_memory();
@@ -739,7 +727,6 @@ fn places(s: &State, p: Palette) -> (Vec<Place>, Option<Place>) {
         help: "Annotations".into(),
         active: page == Page::Annotations,
         icon: &icons::ANNOTATIONS,
-        flag: None,
         count: None,
         press: |s| s.open_annotations(),
     }));
@@ -752,7 +739,6 @@ fn places(s: &State, p: Palette) -> (Vec<Place>, Option<Place>) {
         ),
         active: page == Page::Meetings && s.filter == Filter::Peers,
         icon: &icons::DEVICE,
-        flag: None,
         count: None,
         press: |s| s.set_filter(Filter::Peers),
     });
@@ -770,42 +756,12 @@ pub(super) fn search(p: Palette) -> El {
     .on_press(|s: &mut State| s.toggle_finder())
 }
 
-/// The open sidebar's search field, with the same key and action as the compact search button.
-fn search_field(p: Palette) -> El {
-    pressable(
-        row()
-            .w_full()
-            .h(ROW_H)
-            .gap(ITEM_GAP)
-            .items_center()
-            .px(ROW_PAD)
-            .child(icon_slot(icons::draw(&icons::SEARCH, ICON_SLOT, p.faint)))
-            .child(roles::NAV.line("Search", p.faint).grow(1.0).min_w(0.0))
-            .child(
-                roles::META
-                    .line("Ctrl K", p.faint)
-                    .px(6.0)
-                    .radius(crate::ui::kit::tokens::corner(5.0))
-                    .border(1.0, p.line),
-            ),
-    )
-    .key("nav-search")
-    .label("Search (/ or Ctrl+K)")
-    .help("Search (/ or Ctrl+K)")
-    .radius(crate::ui::kit::tokens::corner(ROW_RADIUS))
-    .fill(p.chip)
-    .hover(p.chip)
-    // Inset so the sidebar edge does not clip it.
-    .focus_ring(2.0, -2.0, p.accent)
-    .on_press(|s: &mut State| s.toggle_finder())
-}
-
 /// The sidebar. `wide` is the open sidebar; otherwise the rail of icons.
 pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>) -> El {
     if !wide && !s.hex_recording() && !s.native_recording_active() {
         return el().w(0.0).h_full();
     }
-    let (places, peers) = places(s, p);
+    let (places, peers) = places(s);
 
     let mut top = col().w_full().gap(ROW_GAP).items_center();
     for place in places {
@@ -865,10 +821,6 @@ pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec
                 .w(open_width(s))
                 .mx(-SIDEBAR_PAD),
         );
-        // A phone drawer keeps search in the title bar beside its toggle, so focus stays put.
-        if controls {
-            pane = pane.child(search_field(p).mb(SIDEBAR_PAD));
-        }
         let body = col()
             .w_full()
             .child(top)
@@ -957,17 +909,14 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
                 let id = entry.id.clone();
                 let selected =
                     page == Page::ProjectDetail && s.hub.project_id.as_deref() == Some(id.as_str());
-                let dot_color = super::projects_page::project_dot_color(
-                    entry.color_token.as_deref(),
-                    entry.active,
-                    p,
-                );
+                let dot_color =
+                    super::projects_page::project_dot_color(entry.color_token.as_deref(), &id, p);
                 let marker = super::theme::sidebar_marker(dot_color, selected, p);
                 rows.push(
                     sidebar_item(
                         entry.name.clone(),
-                        Some(dot(Space::X6, marker).a11y_hidden()),
-                        None,
+                        Some(dot(9.0, marker).a11y_hidden()),
+                        project_count(entry.open_tasks, p),
                         if selected {
                             NavItemState::Selected
                         } else {
@@ -975,6 +924,20 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
                         },
                         p,
                     )
+                    .label(if entry.open_tasks > 0 {
+                        format!(
+                            "{}, {} open {}",
+                            entry.name,
+                            entry.open_tasks,
+                            if entry.open_tasks == 1 {
+                                "task"
+                            } else {
+                                "tasks"
+                            }
+                        )
+                    } else {
+                        entry.name.clone()
+                    })
                     .key(format!("nav-project-{}", entry.id))
                     .on_press(move |s: &mut State| s.open_project_detail(Some(id.clone()))),
                 );
@@ -1096,15 +1059,23 @@ fn workspace_header(p: Palette, controls: bool, in_sidebar: bool) -> El {
             10.0
         })
         .pr(if in_sidebar { SIDEBAR_PAD } else { 10.0 })
-        .gap(if in_sidebar { ITEM_GAP } else { 2.0 })
+        .gap(if in_sidebar { 0.0 } else { 2.0 })
         .items_center()
         .child(identity);
     out = if controls { out.window_drag() } else { out };
     if controls {
-        out = out.child(collapse(p));
-        if !in_sidebar {
-            out = out.child(search(p));
-        }
+        let button = |button: El| {
+            if in_sidebar {
+                button
+                    .size(28.0, 28.0)
+                    .radius(crate::ui::kit::tokens::corner(ROW_RADIUS))
+            } else {
+                button
+            }
+        };
+        out = out
+            .child(button(collapse(p)))
+            .child(button(search(p).focus_ring(2.0, -2.0, p.accent)));
     }
     out
 }
@@ -1741,11 +1712,12 @@ mod tests {
         const NAME: &str = "Moonflower project with an exceptionally long name";
         for width in [WIDE, f32::from(core::MIN_SIDEBAR_WIDTH)] {
             let view = |p: &Palette, _: &mut rune::Cx<Palette>| {
+                assert!(project_count(0, *p).is_none());
                 col().w_full().px(SIDEBAR_PAD).child(
                     sidebar_item(
                         NAME,
-                        Some(dot(6.0, p.body)),
-                        Some(sidebar_count(123, *p)),
+                        Some(dot(9.0, p.body)),
+                        project_count(123, *p),
                         NavItemState::Selected,
                         *p,
                     )
@@ -2593,8 +2565,6 @@ mod tests {
 
     #[test]
     fn sidebar_top_row_geometry() {
-        // The open sidebar is 204 wide, nav rows are 28 high, and the first top row is 48 high
-        // with the collapse button and search field inside the sidebar, which starts at the top.
         let rt = new_meeting_runtime(1334.0, false);
         let (nav, header) = (el(&rt, "nav"), el(&rt, "page-header"));
         assert_eq!((nav.rect[1], nav.rect[2]), (0.0, 204.0));
@@ -2688,26 +2658,19 @@ mod tests {
         assert_eq!((sw, hx - sx, sx + sw - hx - hw), (204.0, 8.0, 8.0));
         assert_eq!(wh, 48.0);
 
-        let search = el(&rt, "nav-search");
+        let [x, y, w, h] = el(&rt, "nav-search").rect;
         assert_eq!(
-            (
-                search.rect[0] - sx,
-                search.rect[1] - wy - wh,
-                search.rect[2],
-                search.rect[3],
-                hy - search.rect[1] - search.rect[3]
-            ),
-            (SIDEBAR_PAD, 0.0, 188.0, ROW_H, SIDEBAR_PAD)
+            (wx + ww - x - w, y - wy, w, h, hy - wy - wh),
+            (SIDEBAR_PAD, 10.0, 28.0, 28.0, 0.0)
         );
-
         let [lx, _, lw, _] = el(&rt, "nav-logo").rect;
         let [nx, _, _, _] = el(&rt, "nav-name").rect;
-        let [cx, _, cw, _] = el(&rt, "nav-collapse").rect;
+        let [cx, cy, cw, ch] = el(&rt, "nav-collapse").rect;
         assert_eq!(
-            (lx - wx, wx + ww - cx - cw),
-            (SIDEBAR_PAD + ROW_PAD - 1.0, SIDEBAR_PAD)
+            (lx - wx, nx - lx - lw),
+            (SIDEBAR_PAD + ROW_PAD - 1.0, ITEM_GAP - 1.0)
         );
-        assert_eq!((nx - lx - lw, cw), (ITEM_GAP - 1.0, Size::ICON_BUTTON));
+        assert_eq!((cx + cw, cy, cw, ch), (x, y, w, h));
 
         let notes = el(&rt, "nav-meetings");
         assert_eq!(
@@ -3270,13 +3233,8 @@ mod tests {
             let collapse = el(rt, "nav-collapse");
             let search = el(rt, "nav-search");
             assert!(right <= collapse.rect[0] + 0.5);
-            if search.path.starts_with(&format!("{}/", workspace.path)) {
-                // Hex Settings keeps the compact search button in the header, after the name.
-                assert!(right <= search.rect[0] + 0.5);
-            } else {
-                // Elsewhere the search field sits under the header row.
-                assert!(search.rect[1] >= workspace.rect[1] + workspace.rect[3] - 0.5);
-            }
+            assert!(search.path.starts_with(&format!("{}/", workspace.path)));
+            assert!(collapse.rect[0] + collapse.rect[2] <= search.rect[0] + 0.5);
         }
     }
     fn assert_compact_identity(rt: &rune::Runtime<State>) {
@@ -3399,13 +3357,8 @@ mod tests {
                     assert_eq!(count(rt, other_toggle), 0, "{context}");
                     for key in [toggle, "nav-search"] {
                         assert_eq!(count(rt, key), 1, "{context}: {key}");
-                        let expected = if !narrow && key == "nav-search" {
-                            &sidebar
-                        } else {
-                            &parent
-                        };
                         assert!(
-                            el(rt, key).path.starts_with(&format!("{}/", expected.path)),
+                            el(rt, key).path.starts_with(&format!("{}/", parent.path)),
                             "{context}: {key} left its parent"
                         );
                     }
@@ -3685,7 +3638,7 @@ mod tests {
 
         s.config.features.other_devices = true;
         s.nav.peers = 1;
-        let (places, peers) = places(&s, super::super::theme::palette(true));
+        let (places, peers) = places(&s);
         let names: Vec<_> = places.iter().map(|place| place.name).collect();
         let expected = "Home, Notes, Diary, Tasks, People, Memory, Annotations";
         assert_eq!(
@@ -3719,11 +3672,11 @@ mod tests {
         s.open_check();
         s.check.latest.high = 2;
         assert!(s.page() == Page::Check);
-        let (places, _) = places(&s, super::super::theme::palette(true));
+        let (places, _) = places(&s);
         let keys: Vec<_> = places.iter().map(|place| place.key).collect();
         assert!(places.iter().any(|place| place.key == "nav-home"
             && !place.active
-            && place.flag.is_some()
+            && place.count.is_none()
             && place.help == "Home, 2 open high-severity findings"));
         assert!(
             places
@@ -3749,7 +3702,7 @@ mod tests {
         state.config.features.memory = false;
         state.config.features.daily_check = true;
         state.config.features.annotations = false;
-        let (places, _) = places(&state, super::super::theme::palette(true));
+        let (places, _) = places(&state);
         assert_eq!(
             places.iter().map(|place| place.name).collect::<Vec<_>>(),
             ["Home", "Notes", "Tasks"]
@@ -3917,7 +3870,51 @@ mod tests {
     }
 
     #[test]
-    fn docked_search_field_shows_a_focus_ring() {
+    fn search_opens_once_from_each_sidebar_layout() {
+        for dark in [false, true] {
+            for width in [360.0, 1320.0] {
+                let mut rt = identity_rt(width, 900.0, dark);
+                own_prefs(&mut rt);
+                rt.set_full_keyboard_access(true);
+                for open in [false, true] {
+                    if rt.state.sidebar_is_open() != open {
+                        key_backslash(&mut rt);
+                    }
+                    assert_eq!(rt.state.sidebar_is_open(), open);
+                    assert_eq!(count(&rt, "nav-search"), 1);
+                    tap(&mut rt, "nav-search");
+                    assert!(rt.state.finder.is_some());
+                    rt.key(rune::Key::Escape.into());
+                    settle(&mut rt);
+                    assert!(rt.state.finder.is_none());
+                    rt.update(|_, tx| tx.focus("nav-search", true));
+                    settle(&mut rt);
+                    assert!(el(&rt, "nav-search").focused);
+                    rt.key(rune::Key::Enter.into());
+                    settle(&mut rt);
+                    assert!(rt.state.finder.is_some());
+                    rt.key(rune::Key::Escape.into());
+                    settle(&mut rt);
+                    assert!(rt.state.finder.is_none());
+                    rt.key(rune::KeyEvent {
+                        key: rune::Key::Command('k'),
+                        mods: rune::Mods {
+                            ctrl: true,
+                            ..Default::default()
+                        },
+                    });
+                    settle(&mut rt);
+                    assert!(rt.state.finder.is_some());
+                    rt.key(rune::Key::Escape.into());
+                    settle(&mut rt);
+                    assert!(rt.state.finder.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn docked_search_button_shows_a_focus_ring() {
         for dark in [false, true] {
             let mut rt = identity_rt(1334.0, 900.0, dark);
             rt.set_full_keyboard_access(true);
@@ -4075,9 +4072,14 @@ mod tests {
                 );
             } else {
                 let name = format!("Project {}", len - 1);
-                let last = el(
-                    &rt,
-                    &format!("nav-project-{}", core::areas::project_id(&name)),
+                let key = format!("nav-project-{}", core::areas::project_id(&name));
+                let last = el(&rt, &key);
+                assert_eq!(row_texts(&rt, &key), [name]);
+                assert!(
+                    rt.elements()
+                        .iter()
+                        .any(|e| e.path.starts_with(&format!("{}/", last.path))
+                            && e.rect[2..] == [9.0, 9.0])
                 );
                 assert_eq!(
                     all.rect[1],
@@ -4270,12 +4272,12 @@ mod tests {
             }
         }
 
-        let (places, _) = places(&rt.state, super::super::theme::palette(dark));
+        let (places, _) = places(&rt.state);
         let mem = places
             .iter()
             .find(|place| place.key == "view-memory")
             .unwrap();
-        assert!(mem.flag.is_none());
+        assert_eq!(mem.help, "Memory, 3 proposals to review");
         assert_eq!(mem.count, Some(3));
 
         rt.update(|s, _| {
@@ -4423,7 +4425,6 @@ mod tests {
                     .collect::<Vec<_>>()
             };
             let mut rows = vec![
-                "nav-search".to_string(),
                 "nav-home".to_string(),
                 "nav-meetings".to_string(),
                 "nav-diary".to_string(),
@@ -4462,7 +4463,7 @@ mod tests {
                 );
                 if matches!(
                     key.as_str(),
-                    "nav-search" | "view-memory" | "nav-all-chats" | "profile-button"
+                    "view-memory" | "nav-all-chats" | "profile-button"
                 ) {
                     let trailing = kids.last().expect("trailing element");
                     let right = trailing.rect[0] + trailing.rect[2];
@@ -4617,7 +4618,8 @@ mod tests {
             for key in ["nav-search", "nav-meetings", "profile-button"] {
                 let item = el(&rt, key);
                 assert_eq!(item.radius, radius, "{key} at {corners}");
-                assert_eq!(item.rect[3], ROW_H, "{key} at {choice:?}");
+                let height = if key == "nav-search" { 28.0 } else { ROW_H };
+                assert_eq!(item.rect[3], height, "{key} at {choice:?}");
             }
         }
         set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
