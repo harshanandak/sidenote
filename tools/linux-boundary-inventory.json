@@ -515,6 +515,8 @@
 
   "src/listener.rs": "3dedce06cb9757934d02bedcef79557c0f4f84f9f6395e7e79c8eb85aeb882d6",
 
+  "src/listener/app_log.rs": "e9ea86ac19aebe85de92c23a7608bfe43c3919c142204bb4cd494e1f40c8e57e",
+
   "src/listener/completion.rs": "df9820d0eaeda7c09ef983a2ee3b05081bbb39be6c29f0c01024a247917a7a2b",
 
   "src/listener/heartbeat.rs": "28cec0bad548062894f443c8b6794d837a58dc3e8031ad0670092f746c894ec9",
