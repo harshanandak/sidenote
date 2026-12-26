@@ -150,6 +150,7 @@ fn late_reply_of_first_start_ignored() {
     let (first_recording, id) = state.test_pending_start();
     let first_sequence = u64::MAX - 1;
     state.hex.start_command = Some(StartCommand {
+        resume: false,
         sequence: first_sequence,
         action: None,
         recording: Some(first_recording),

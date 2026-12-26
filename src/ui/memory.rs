@@ -201,6 +201,11 @@ pub struct MemState {
     pub today: NaiveDate,
 }
 
+pub(super) struct CitationView {
+    pub settle_all: bool,
+    pub settle_meeting: Option<String>,
+}
+
 struct Rewrite {
     cancel: sidenote::core::ask::Cancel,
     next: Option<RevisionRequest>,
@@ -987,7 +992,18 @@ impl State {
         self.memory_open && self.view.is_base() && self.selected.is_none()
     }
 
+    pub(super) fn memory_citation_view(&self) -> CitationView {
+        CitationView {
+            settle_all: self.memory.settle_all,
+            settle_meeting: self.memory.settle_meeting.clone(),
+        }
+    }
+
     pub fn open_memory(&mut self) {
+        self.open_memory_with(None);
+    }
+
+    pub(super) fn open_memory_with(&mut self, restore: Option<CitationView>) {
         if !self.config.features.memory {
             return;
         }
@@ -1024,6 +1040,16 @@ impl State {
         self.memory.diary_claim_only = false;
         self.memory.settle_all = false;
         self.memory.settle_meeting = None;
+        if let Some(view) = restore {
+            match view.settle_meeting {
+                Some(id) if self.meetings.iter().any(|m| m.id == id) => {
+                    self.memory.settle_all = view.settle_all;
+                    self.memory.settle_meeting = Some(id);
+                }
+                Some(_) => {}
+                None => self.memory.settle_all = view.settle_all,
+            }
+        }
         self.memory.panel = self.memory.editing || self.memory.dirty_proposal().is_some();
         if self.memory.snapshot_loaded {
             self.select_initial_proposal();

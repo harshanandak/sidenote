@@ -6029,6 +6029,13 @@ const CITED_MEETING: &str = "1800000000002-2";
 
 fn citation_return_fixture() -> Runtime<State> {
     page_with(DEFAULT_SIZE, || {
+        std::fs::write(
+            core::meetings_dir()
+                .join(MEETING)
+                .join("english-transcript.md"),
+            "[00:00:27.000] Maya (English): Ready?",
+        )
+        .unwrap();
         let folder = core::meetings_dir().join(CITED_MEETING);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(
@@ -6090,6 +6097,71 @@ fn citation_back_unwinds_two_citations_one_page_at_a_time() {
         s.go_back(tx);
         assert!(s.page() == nav::Page::Home);
         assert!(s.selected.is_none());
+    });
+}
+
+#[test]
+fn citation_back_keeps_unsent_questions_with_their_owner() {
+    if in_parent("citation_back_keeps_unsent_questions_with_their_owner") {
+        return;
+    }
+    let mut rt = citation_return_fixture();
+    rt.update(|s, tx| {
+        s.go_home();
+        s.question.text = "Which workshop?".into();
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        assert!(s.question.text.is_empty());
+        s.question.text = "When?".into();
+        s.go_back(tx);
+        assert_eq!(s.question.text, "Which workshop?");
+        s.clear_question_draft();
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        assert_eq!(s.question.text, "When?");
+        s.go_back(tx);
+        assert!(s.question.text.is_empty());
+    });
+}
+
+fn check_summary_return(s: &mut State, tx: &mut rune::Tx) {
+    let answer = s.msg_key(1);
+    s.open_citation(MEETING, answer.clone(), tx);
+    s.jump("00:27", "pt-0-0".into(), tx);
+    assert!(s.meeting_tab == meeting::Tab::Transcript);
+    assert!(!s.returns_to_answer());
+    s.go_back(tx);
+    assert_eq!(s.selected.as_deref(), Some(MEETING));
+    assert!(s.meeting_tab == meeting::Tab::Summary);
+    assert_eq!(s.back.as_deref(), Some(answer.as_str()));
+    assert!(s.returns_to_answer());
+    s.go_back(tx);
+}
+
+#[test]
+fn citation_back_returns_to_summary_before_home() {
+    if in_parent("citation_back_returns_to_summary_before_home") {
+        return;
+    }
+    let mut rt = page_with_cited_point();
+    rt.update(|s, tx| {
+        s.go_home();
+        check_summary_return(s, tx);
+        assert!(s.page() == nav::Page::Home);
+    });
+}
+
+#[test]
+fn citation_back_unwinds_a_jump_then_two_citations() {
+    if in_parent("citation_back_unwinds_a_jump_then_two_citations") {
+        return;
+    }
+    let mut rt = citation_return_fixture();
+    rt.update(|s, tx| {
+        s.go_home();
+        s.open_citation(CITED_MEETING, s.msg_key(1), tx);
+        check_summary_return(s, tx);
+        assert_eq!(s.selected.as_deref(), Some(CITED_MEETING));
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Home);
     });
 }
 
@@ -6225,15 +6297,250 @@ fn citation_back_keeps_the_area_inactive_toggle() {
     if in_parent("citation_back_keeps_the_area_inactive_toggle") {
         return;
     }
-    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    let mut rt = citation_return_fixture();
     let area = nav::Filter::Area("studio".into());
-    rt.update(|s, _| {
+    rt.update(|s, tx| {
+        s.reset_navigation();
         s.filter = area.clone();
         s.areas.show_all = true;
-        s.restore_citation_origin(nav::Page::Meetings);
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        assert_eq!(s.selected.as_deref(), Some(MEETING));
+        s.go_back(tx);
+        assert!(s.selected.is_none());
     });
     assert!(rt.state.filter == area);
     assert!(rt.state.areas.show_all);
+}
+
+#[test]
+fn citation_back_restores_the_open_annotation_notebook() {
+    if in_parent("citation_back_restores_the_open_annotation_notebook") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    let book = core::annotations::notebook::Notebook::new("Northwind notes");
+    let book_id = book.id.clone();
+    rt.update(|s, tx| {
+        core::annotations::notebook::save(&s.store.root, &book).unwrap();
+        s.open_annotations();
+        s.open_notebook(&book_id);
+        assert_eq!(s.annotations.selected_notebook(), Some(book_id.as_str()));
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        assert_eq!(s.selected.as_deref(), Some(MEETING));
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Annotations);
+        assert_eq!(s.annotations.selected_notebook(), Some(book_id.as_str()));
+        s.open_annotations();
+        assert!(s.annotations.selected_notebook().is_none());
+    });
+}
+
+#[test]
+fn citation_back_loads_notebook_frame_images() {
+    if in_parent("citation_back_loads_notebook_frame_images") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    let mut book_id = String::new();
+    let mut expected_keys = Vec::new();
+    let mut want_seq = 0;
+    rt.update(|s, tx| {
+        let (mut book, inputs, _) =
+            core::annotations::notebook::synthetic(&s.store.root, 1).unwrap();
+        let doc = core::annotations::notebook::synthetic_document(&book, &inputs).unwrap();
+        expected_keys = doc
+            .assets
+            .iter()
+            .flat_map(|asset| {
+                asset
+                    .approved
+                    .approval
+                    .frames
+                    .iter()
+                    .map(move |frame| format!("{}:{}", asset.key, frame.index))
+            })
+            .collect();
+        assert!(!expected_keys.is_empty());
+        book_id = book.id.clone();
+        book.note = Some(doc);
+        book.note_revision = book.revision;
+        core::annotations::notebook::save(&s.store.root, &book).unwrap();
+        s.open_annotations();
+        s.open_notebook(&book_id);
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Annotations);
+        assert_eq!(s.annotations.selected_notebook(), Some(book_id.as_str()));
+        assert!(s.annotations.notebook_images().is_empty());
+        want_seq = s.annotations.notebook_images_seq();
+    });
+    loop {
+        let event = rt.state.events_rx.recv().unwrap();
+        let done = matches!(
+            &event,
+            Event::Annotations(annotations::Msg::NotebookImages { book_id: id, seq, .. })
+                if id == &book_id && *seq == want_seq
+        );
+        rt.update(|s, _| s.apply_event(event));
+        if done {
+            break;
+        }
+    }
+    for key in &expected_keys {
+        let image = rt
+            .state
+            .annotations
+            .notebook_images()
+            .get(key)
+            .unwrap_or_else(|| panic!("missing notebook image {key}"));
+        image.wait().unwrap();
+    }
+}
+
+#[test]
+fn late_notebook_images_for_another_notebook_are_dropped() {
+    if in_parent("late_notebook_images_for_another_notebook_are_dropped") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    let first = core::annotations::notebook::Notebook::new("Northwind first");
+    let second = core::annotations::notebook::Notebook::new("Contoso second");
+    let first_id = first.id.clone();
+    let second_id = second.id.clone();
+    rt.update(|s, _| {
+        core::annotations::notebook::save(&s.store.root, &first).unwrap();
+        core::annotations::notebook::save(&s.store.root, &second).unwrap();
+        s.open_annotations();
+        s.open_notebook(&first_id);
+        let stale_seq = s.annotations.notebook_images_seq();
+        s.open_notebook(&second_id);
+        let img = rune::ImageCache::new(std::sync::Arc::new(|| {})).rgba(1, 1, vec![0, 0, 0, 255]);
+        img.wait().unwrap();
+        let mut stale = std::collections::BTreeMap::new();
+        stale.insert("stale:1".to_owned(), img);
+        s.apply_event(Event::Annotations(annotations::Msg::NotebookImages {
+            book_id: first_id.clone(),
+            seq: stale_seq,
+            result: Ok(stale),
+        }));
+        assert!(s.annotations.notebook_images().is_empty());
+
+        let old_second_seq = s.annotations.notebook_images_seq();
+        s.open_notebook(&second_id);
+        let img2 = rune::ImageCache::new(std::sync::Arc::new(|| {})).rgba(1, 1, vec![0, 0, 0, 255]);
+        img2.wait().unwrap();
+        let mut stale_same = std::collections::BTreeMap::new();
+        stale_same.insert("stale:2".to_owned(), img2);
+        s.apply_event(Event::Annotations(annotations::Msg::NotebookImages {
+            book_id: second_id.clone(),
+            seq: old_second_seq,
+            result: Ok(stale_same),
+        }));
+        assert!(s.annotations.notebook_images().is_empty());
+    });
+}
+
+#[test]
+fn citation_back_opens_annotations_normally_when_notebook_is_deleted() {
+    if in_parent("citation_back_opens_annotations_normally_when_notebook_is_deleted") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    let book = core::annotations::notebook::Notebook::new("Contoso notes");
+    let book_id = book.id.clone();
+    rt.update(|s, tx| {
+        core::annotations::notebook::save(&s.store.root, &book).unwrap();
+        s.open_annotations();
+        s.open_notebook(&book_id);
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        let file = s
+            .store
+            .root
+            .join("annotations/notebooks")
+            .join(format!("{book_id}.json"));
+        std::fs::remove_file(file).unwrap();
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Annotations);
+        assert!(s.annotations.selected_notebook().is_none());
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("notebooks-list").is_some());
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some("Notebook unavailable"))
+    );
+}
+
+#[test]
+fn citation_back_restores_diary_days_and_open_panels() {
+    if in_parent("citation_back_restores_diary_days_and_open_panels") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, tx| {
+        s.open_check();
+        let part = diary::part_key(s.check.today, diary::Part::Outcomes);
+        s.check.shown = diary::PAGE * 3;
+        s.check.open_parts.insert(part.clone());
+        s.check.diary_review_open = true;
+        s.check.diary_week_open = true;
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        assert_eq!(s.selected.as_deref(), Some(MEETING));
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Check);
+        assert_eq!(s.check.shown, diary::PAGE * 3);
+        assert!(s.check.open_parts.contains(&part));
+        assert!(s.check.diary_review_open);
+        assert!(s.check.diary_week_open);
+        s.open_check();
+        assert_eq!(s.check.shown, diary::PAGE);
+        assert!(!s.check.open_parts.contains(&part));
+        assert!(!s.check.diary_review_open);
+        assert!(!s.check.diary_week_open);
+
+        s.check.report_open = true;
+        s.check.date = chrono::NaiveDate::from_ymd_opt(2020, 1, 1);
+        s.check.panel = true;
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Check);
+        assert!(!s.check.report_open);
+        assert!(!s.check.panel);
+    });
+}
+
+#[test]
+fn citation_back_restores_memory_meeting_view() {
+    if in_parent("citation_back_restores_memory_meeting_view") {
+        return;
+    }
+    let mut rt = citation_return_fixture();
+    rt.update(|s, tx| {
+        s.config.features.memory = true;
+        s.open_memory();
+        s.memory.settle_all = true;
+        s.memory.settle_meeting = Some(MEETING.into());
+        s.open_citation(CITED_MEETING, s.msg_key(1), tx);
+        assert_eq!(s.selected.as_deref(), Some(CITED_MEETING));
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Memory);
+        assert!(s.memory.settle_all);
+        assert_eq!(s.memory.settle_meeting.as_deref(), Some(MEETING));
+        s.open_memory();
+        assert!(!s.memory.settle_all);
+        assert!(s.memory.settle_meeting.is_none());
+
+        s.memory.settle_all = true;
+        s.memory.settle_meeting = Some(MEETING.into());
+        s.open_citation(CITED_MEETING, s.msg_key(1), tx);
+        s.meetings.retain(|m| m.id != MEETING);
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Memory);
+        assert!(!s.memory.settle_all);
+        assert!(s.memory.settle_meeting.is_none());
+    });
 }
 
 #[test]
@@ -10025,6 +10332,7 @@ fn meeting_switch_drops_late_answer_for_closed_meeting() {
     rt.state.question = TextEdit::new("Home draft");
     wake.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(!rt.state.poll_meeting_switch());
+    assert!(rt.state.transcribe.status.is_none());
     assert!(rt.state.saved.checked.is_empty());
     assert_eq!(rt.state.question.text, "Home draft");
 }

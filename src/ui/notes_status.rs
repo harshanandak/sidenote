@@ -466,7 +466,7 @@ fn job_banner_generates(job: &Job) -> bool {
 
 pub(in crate::ui) fn meeting_banner(s: &State, m: &Meeting, p: Palette) -> Option<MeetingBanner> {
     let id = &m.id;
-    if s.notes_blocked_by_parts(id) {
+    if s.notes_blocked_by_parts(id) || super::meeting::transcribe_again::notes_blocked(s, m) {
         return None;
     }
     match meeting_phase(s, m) {

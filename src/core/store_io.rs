@@ -754,8 +754,6 @@ pub(super) fn publish_artifact(
     stamped: bool,
 ) -> io::Result<Option<String>> {
     use super::meeting_router::inputs::Snapshot;
-    #[cfg(windows)]
-    use super::meeting_router::inputs::file_id;
     let mut temp = temporary(path, bytes, &mut |_| Ok(()), checked_parent(path)?)?;
     #[cfg(windows)]
     let target = path.to_owned();
@@ -765,13 +763,9 @@ pub(super) fn publish_artifact(
         .path
         .join(path.file_name().ok_or_else(|| invalid("Missing name"))?);
     #[cfg(windows)]
-    let staged_id = if stamped {
-        Snapshot::open_file(&temp.path)
-            .and_then(|file| file_id(&file))
-            .ok()
-    } else {
-        None
-    };
+    if stamped {
+        temp.file = Snapshot::open_file_live(&temp.path).ok();
+    }
     if replace {
         crate::platform::replace_file(&temp.path, &target)?;
     } else {
@@ -781,21 +775,8 @@ pub(super) fn publish_artifact(
         #[cfg(test)]
         publish_fault::fail_after_link(path)?;
     }
-    #[cfg(windows)]
-    let stamp = staged_id.and_then(|id| {
-        // Rename changes ChangeTime. Sample the final name only if it still names our file.
-        let published = Snapshot::open_file(&target).ok()?;
-        if file_id(&published).ok()? != id {
-            return None;
-        }
-        Snapshot::stamp(&published).ok()
-    });
     let staged = temp.file.take();
     drop(temp);
-    #[cfg(windows)]
-    drop(staged);
-    // Unix rename and link cleanup change ctime. Read it from the original descriptor.
-    #[cfg(unix)]
     let stamp = staged
         .filter(|_| stamped)
         .and_then(|file| Snapshot::stamp(&file).ok());

@@ -1635,6 +1635,11 @@ impl State {
     }
     pub(in crate::ui) fn meeting_resume_for(&mut self, rendered_id: Option<&str>) {
         if self.updates.applying || self.hex_stop_pending() {
+            hex::log_resume(if self.updates.applying {
+                "command_refused:update"
+            } else {
+                "command_refused:stopping"
+            });
             return;
         }
         let Some(rendered_id) = rendered_id else {
@@ -1647,6 +1652,7 @@ impl State {
             .is_some_and(|selected| selected != rendered_id)
         {
             self.hex.error = Some("This meeting is not the live recording.");
+            hex::log_resume("command_refused:changed");
             return;
         }
         if super::meeting_state::elsewhere(self, Some(rendered_id)).is_some_and(|other| {
@@ -1657,6 +1663,7 @@ impl State {
             )
         }) {
             self.hex.error = Some("Another meeting is recording.");
+            hex::log_resume("command_refused:other_recording");
             return;
         }
         let live_id = self
@@ -1666,6 +1673,7 @@ impl State {
             .map(|meeting| meeting.id.as_str());
         if self.selected.is_none() && live_id.is_some_and(|id| id != rendered_id) {
             self.hex.error = Some("This meeting is not the live recording.");
+            hex::log_resume("command_refused:changed");
             return;
         }
         let target = self
@@ -1681,6 +1689,7 @@ impl State {
             });
         if target.is_none() {
             self.hex.error = Some("This meeting is not the live recording.");
+            hex::log_resume("command_refused:missing");
             return;
         }
         self.meeting_resume();
@@ -1696,6 +1705,11 @@ impl State {
     }
     pub(in crate::ui) fn meeting_resume(&mut self) {
         if self.updates.applying || self.hex_stop_pending() {
+            hex::log_resume(if self.updates.applying {
+                "command_refused:update"
+            } else {
+                "command_refused:stopping"
+            });
             return;
         }
         if self
@@ -1713,30 +1727,42 @@ impl State {
             return;
         }
         if self.hex_start_refused() {
+            hex::log_resume("command_refused:pending");
             return;
         }
         if let Some(reason) = hex::start_blocked(self) {
             self.hex.error = Some(reason);
+            hex::log_resume(match reason {
+                "Already recording" => "command_refused:busy",
+                "Working" => "command_refused:pending",
+                hex::NATIVE_UNAVAILABLE => "command_refused:unavailable",
+                _ => "command_refused:listener",
+            });
             return;
         }
         let root = core::state_dir();
         let show_live = self.current().is_some_and(|meeting| !meeting.has_summary());
         if !self.parts_select() {
+            hex::log_resume("command_refused:session");
             return;
         }
         let Some(live) = &mut self.live else {
+            hex::log_resume("command_refused:inactive");
             return;
         };
         let Some(m) = &mut live.session else {
+            hex::log_resume("command_refused:session");
             return;
         };
         if m.pending_start_ms.is_some() {
+            hex::log_resume("command_refused:pending");
             return;
         }
         m.pending_start_ms = Some(chrono::Utc::now().timestamp_millis());
         if m.save(&root).is_err() {
             m.pending_start_ms = None;
             self.hex.error = Some("Could not save meeting before Resume.");
+            hex::log_resume("command_failed:save");
             return;
         }
         live.began = Instant::now();
@@ -1747,7 +1773,7 @@ impl State {
             self.probe_annotation_recording();
         }
         // Keep the page and its notes; the next status supplies the new Hex part id.
-        self.hex_record_start();
+        self.hex_start_part(true);
     }
     pub(in crate::ui) fn meeting_generate(&mut self) {
         if self.hex_stop_pending() {
@@ -2333,10 +2359,31 @@ mod left_out_tests {
         let mut state = transcript_state();
         state.parts_sync();
         let before = revisions(&state);
+        let feed_ptr = state
+            .live
+            .as_ref()
+            .unwrap()
+            .feed
+            .lock()
+            .unwrap()
+            .lines
+            .as_ptr();
         let lines = state.meetings[0].lines.clone();
         assert_eq!(lines.len(), 2);
         state.parts_sync();
         assert_eq!(before, revisions(&state));
+        assert_eq!(
+            feed_ptr,
+            state
+                .live
+                .as_ref()
+                .unwrap()
+                .feed
+                .lock()
+                .unwrap()
+                .lines
+                .as_ptr()
+        );
         assert!(Arc::ptr_eq(&lines, &state.meetings[0].lines));
         let folder = core::meetings_dir().join(SECOND);
         std::fs::write(

@@ -672,7 +672,7 @@ fn report_prompt(
     for meeting in meetings {
         let summary = || {
             if meeting.has_summary() {
-                serde_json::from_str::<Value>(&meeting.summary_raw)
+                serde_json::from_str::<Value>(meeting.selected_summary_raw())
             } else {
                 Ok(Value::Null)
             }

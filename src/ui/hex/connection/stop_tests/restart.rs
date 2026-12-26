@@ -754,6 +754,7 @@ restart_test!(
             resolved: None,
         });
         state.hex.start_command = Some(StartCommand {
+            resume: false,
             sequence: 1,
             action: None,
             recording: None,

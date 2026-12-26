@@ -168,6 +168,7 @@ pub enum RecordCommand {
 }
 
 struct StartCommand {
+    resume: bool,
     sequence: u64,
     action: Option<u64>,
     recording: Option<u64>,
@@ -295,10 +296,22 @@ fn plain(e: &HexError) -> &'static str {
 fn map_native_start(
     result: Result<sidenote_recorder::RecordingId, sidenote_recorder::RecorderError>,
 ) -> StartOutcome {
+    if let Err(error) = &result {
+        sidenote::listener::log_process(&format!("built-in recorder start failed: {error}"));
+    }
+    native_start_outcome(result)
+}
+
+pub(in crate::ui) fn log_resume(stage: &'static str) {
+    sidenote::listener::log(&format!("recorder resume stage={stage}"));
+}
+
+fn native_start_outcome(
+    result: Result<sidenote_recorder::RecordingId, sidenote_recorder::RecorderError>,
+) -> StartOutcome {
     match result {
         Ok(id) => StartOutcome::AcceptedConfirmed(id.as_str().to_owned()),
         Err(error) => {
-            sidenote::listener::log_process(&format!("built-in recorder start failed: {error}"));
             if matches!(error, sidenote_recorder::RecorderError::Busy) {
                 StartOutcome::Failed {
                     kind: StartFailure::Busy,
@@ -1268,6 +1281,9 @@ impl State {
                     .status
                     .as_ref()
                     .and_then(|status| status.as_ref().ok());
+                if command.resume {
+                    log_resume(outcome.stage());
+                }
                 connection::Connection::finish_start(command.action, &outcome, status);
                 if command.retired
                     || command.recording != self.live.as_ref().map(|l| l.recording_id)
@@ -1903,7 +1919,11 @@ impl State {
 
     pub(super) fn hex_detach_start_command(&mut self) {
         if self.hex_owns_live_start() {
-            self.hex.start_command.as_mut().unwrap().retired = true;
+            let command = self.hex.start_command.as_mut().unwrap();
+            command.retired = true;
+            if std::mem::take(&mut command.resume) {
+                log_resume("command_failed:no_reply");
+            }
             self.hex.start_recheck_after = Some(Instant::now());
             self.hex.record_busy = false;
             self.hex.error = Some(START_CONFIRMATION_MISSING);
@@ -2199,6 +2219,9 @@ impl State {
             let Some(command) = self.hex_take_start_command(sequence) else {
                 return;
             };
+            if command.resume {
+                log_resume("command_failed:dispatch");
+            }
             if let Some(action) = command.action {
                 connection::Connection::log_action(action, "completed");
             }
@@ -2464,6 +2487,9 @@ impl State {
         self.finish_progress();
         let Some(snapshot) = self.native_live_snapshot() else {
             self.hex.error = Some("No built-in recording is active.");
+            if !paused {
+                log_resume("command_refused:inactive");
+            }
             return;
         };
         let Some(id) = snapshot
@@ -2472,13 +2498,28 @@ impl State {
             .and_then(sidenote_recorder::RecordingId::new)
         else {
             self.hex.error = Some("No built-in recording is active.");
+            if !paused {
+                log_resume("command_refused:inactive");
+            }
             return;
         };
         let backend = self.recorder_backend();
         let result = if paused {
             backend.pause(&id)
         } else {
-            backend.resume(&id)
+            use sidenote_recorder::RecorderError;
+            let result = backend.resume(&id);
+            log_resume(match &result {
+                Ok(()) => "command_accepted",
+                Err(RecorderError::Unsupported) => "command_refused:unsupported",
+                Err(RecorderError::NotRecording) => "command_refused:inactive",
+                Err(RecorderError::Busy) => "command_refused:busy",
+                Err(RecorderError::Unavailable(_)) => "command_refused:unavailable",
+                Err(RecorderError::Device(_)) => "command_failed:device",
+                Err(RecorderError::Io(_)) => "command_failed:io",
+                Err(RecorderError::Other(_)) => "command_failed:backend",
+            });
+            result
         };
         match result {
             Ok(()) => {
@@ -2567,11 +2608,21 @@ impl State {
     }
 
     pub fn hex_record_start(&mut self) {
+        self.hex_start_part(false);
+    }
+
+    pub(in crate::ui) fn hex_start_part(&mut self, resume: bool) {
         if self.hex.start_command.is_some() {
+            if resume {
+                log_resume("command_refused:pending");
+            }
             self.hex.connection.finish_action();
             return;
         }
         if !super::updates::listener_ready(self) || self.hex_record_busy() {
+            if resume {
+                log_resume("command_refused:not_ready");
+            }
             self.hex_retire_start(START_CONFIRMATION_MISSING);
             self.hex.connection.finish_action();
             return;
@@ -2598,6 +2649,7 @@ impl State {
         static SEQUENCE: AtomicU64 = AtomicU64::new(1);
         let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
         self.hex.start_command = Some(StartCommand {
+            resume,
             sequence,
             action: self.hex.connection.take_action(),
             recording: self.live.as_ref().map(|l| l.recording_id),
@@ -2614,7 +2666,13 @@ impl State {
             system_source: self.hex.recorder_system_source.clone(),
         };
         self.hex_spawn_record_command(RecordCommand::Start(sequence), move |_engine| {
-            Msg::StartDone(sequence, map_native_start(backend.start(&request)))
+            let result = backend.start(&request);
+            let outcome = if resume {
+                native_start_outcome(result)
+            } else {
+                map_native_start(result)
+            };
+            Msg::StartDone(sequence, outcome)
         });
     }
 
@@ -3394,7 +3452,16 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
         };
         let id = meeting?;
         if let Some(&message) = s.hex.notes_error.get(id) {
-            if message == super::live::PART_FINISHING_WAIT {
+            if message == super::live::PART_FINISHING_WAIT
+                || (matches!(
+                    message,
+                    sidenote::core::notes::queue::MISSING_TEXT
+                        | sidenote::core::notes::queue::MISSING_AUDIO
+                ) && !s.on_live()
+                    && s.current()
+                        .and_then(|m| super::meeting::transcribe_again::missing_reason(s, m))
+                        == Some(message))
+            {
                 return None;
             }
             warning_id = Some(id.clone());
@@ -4524,6 +4591,7 @@ pub(super) mod notes_stop_tests {
             let command = RecordCommand::Start(1);
             if let RecordCommand::Start(sequence) = command {
                 state.hex.start_command = Some(StartCommand {
+                    resume: false,
                     sequence,
                     action: None,
                     recording: None,

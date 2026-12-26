@@ -3279,14 +3279,18 @@ fn save_preserves_clears_and_isolates_pending_start_pid() {
     assert_eq!(stored.pending_start_pid, None);
 }
 
-/// Rewrites the record as if process 4242 saved the pending start and exited before sending it.
+/// Above the highest Linux process id, and Windows ids are multiples of four, so the test process
+/// can never have it. A saver that is the current process is ignored.
+const EXITED_PID: u32 = 4_194_305;
+
+/// Rewrites the record as if another process saved the pending start and exited before sending it.
 fn saved_by_exited_process(state: &Path, id: &str) -> Meeting {
     let mut saved = read(state, id).unwrap().unwrap();
     assert_eq!(saved.pending_start_pid, None);
     let saver = saved.pending_start_saver.as_mut().unwrap();
     assert_eq!(Some(saver.start_ms), saved.pending_start_ms);
     assert_eq!(saver.pid, std::process::id());
-    saver.pid = 4242;
+    saver.pid = EXITED_PID;
     store_io::write(&path(state, id).unwrap(), &saved).unwrap();
     read(state, id).unwrap().unwrap()
 }
@@ -3325,7 +3329,10 @@ fn exit_before_the_start_pid_is_saved_still_attaches_our_recording() {
     let temp = tempfile::tempdir().unwrap();
     let state = temp.path();
     let hex = state.join("hex");
-    for (id, own) in unsent_starts(state).iter().zip(["250-4242", "50050-4242"]) {
+    for (id, own) in unsent_starts(state)
+        .iter()
+        .zip(["250-4194305", "50050-4194305"])
+    {
         let mut restarted = saved_by_exited_process(state, id);
         part(&hex, own, 1_000, "complete");
         assert!(matches!(
@@ -3347,7 +3354,7 @@ fn a_start_sent_again_by_a_new_process_replaces_the_saved_process() {
     let id = Meeting::pending(state, 200).unwrap().id;
     let mut restarted = saved_by_exited_process(state, &id);
     assert!(restarted.record_pending_start_pid(state, 200, 777).unwrap());
-    part(&hex, "240-4242", 1_000, "complete");
+    part(&hex, "240-4194305", 1_000, "complete");
     part(&hex, "250-777", 1_000, "complete");
     let restored = restarted.restore(state, &hex).unwrap();
     assert_eq!(restored.parts.len(), 1);

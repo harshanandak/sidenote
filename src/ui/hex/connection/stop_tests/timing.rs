@@ -76,6 +76,7 @@ fn hex_started_recording_shows_recording_on_first_sample() {
 fn retired_start_waiting_for_reply(state: &mut State) -> u64 {
     let sequence = 1;
     state.hex.start_command = Some(StartCommand {
+        resume: false,
         sequence,
         action: None,
         recording: None,
