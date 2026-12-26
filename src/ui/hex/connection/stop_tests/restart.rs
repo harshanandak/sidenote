@@ -1403,7 +1403,7 @@ restart_test!(stop_summary_request_survives_restart_and_queues_once, {
     let work = restarted.capture_live_work();
     restarted.live_sync();
     assert!(restarted.hex_has_finishing(ACTIVE));
-    assert!(work.try_recv().is_err());
+    assert!(restarted.pending_notes_submissions.is_empty());
     assert_eq!(notes::status(ACTIVE), None);
 
     fs::write(
@@ -1419,8 +1419,9 @@ restart_test!(stop_summary_request_survives_restart_and_queues_once, {
     .unwrap();
     restarted.hex.finishing_check = Some(Instant::now());
     restarted.hex_connection_tick(&mut Tx::default());
-    work.try_recv().expect("one queued summary after restart")();
-    assert!(work.try_recv().is_err());
+    assert!(restarted.pending_notes_submissions.contains_key(ACTIVE));
+    assert_eq!(restarted.pending_notes_submissions.len(), 1);
+    work.try_iter().for_each(|job| job());
     assert_eq!(notes::status(ACTIVE), Some(notes::JobState::Queued));
     assert!(!restarted.hex_has_finishing(ACTIVE));
     assert_eq!(saved(ACTIVE).phase, parts::Phase::Ended);
@@ -1432,9 +1433,9 @@ restart_test!(stop_summary_request_survives_restart_and_queues_once, {
     );
 
     let mut second_restart = State::new();
-    let second_work = second_restart.capture_live_work();
+    let _second_work = second_restart.capture_live_work();
     second_restart.live_sync();
-    assert!(second_work.try_recv().is_err());
+    assert!(second_restart.pending_notes_submissions.is_empty());
     assert!(!second_restart.hex_has_finishing(ACTIVE));
 });
 
@@ -1540,9 +1541,9 @@ restart_test!(
         fs::write(&summary_path, existing_summary).unwrap();
 
         let mut restarted = State::new();
-        let work = restarted.capture_live_work();
+        let _work = restarted.capture_live_work();
         restarted.live_sync();
-        assert!(work.try_recv().is_err());
+        assert!(restarted.pending_notes_submissions.is_empty());
         for id in [paused_id, no_stop_id, legacy_id, cancelled_id, existing_id] {
             assert_eq!(notes::status(id), None, "unexpected job for {id}");
             assert!(!restarted.hex_has_finishing(id));
