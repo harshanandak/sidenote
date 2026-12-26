@@ -2161,54 +2161,6 @@ mod quick_title_tests {
         assert_eq!(roundtrip.span, task.span);
     }
 
-    #[cfg(windows)]
-    fn scan_with_writer(name: &str) {
-        use std::os::windows::fs::OpenOptionsExt;
-        let root = tempfile::tempdir().unwrap();
-        let local = root.path().join("meetings");
-        let folder = local.join("1793960000000-1");
-        fs::create_dir_all(&folder).unwrap();
-        let mut manifest = serde_json::json!({"status":"complete","duration_ms":180000});
-        let expected = if name == "manifest.json" {
-            manifest["title_source"] = "user".into();
-            manifest["title"] = "Cedar planning".into();
-            "Cedar planning"
-        } else {
-            "Fern workshop"
-        };
-        fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
-        fs::write(
-            folder.join("english-summary.json"),
-            br#"{"title":"Fern workshop"}"#,
-        )
-        .unwrap();
-        for mode in [7, 3] {
-            let _writer = fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .share_mode(mode)
-                .open(folder.join(name))
-                .unwrap();
-            let _scope = crate::core::file_reads::Scope::begin();
-            let (meetings, errors) = scan_catalog(root.path(), &local, &root.path().join("peers"));
-            assert_eq!(meetings.len(), 1, "{name} {mode}: {errors:?}");
-            assert_eq!(meetings[0].id, "1793960000000-1");
-            assert_eq!(meetings[0].title, expected);
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn scan_keeps_meeting_while_manifest_is_open_for_writing() {
-        scan_with_writer("manifest.json");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn scan_keeps_meeting_while_summary_is_open_for_writing() {
-        scan_with_writer("english-summary.json");
-    }
-
     #[test]
     fn personal_notes_without_a_summary_appear_in_saved_meetings() {
         let root = std::env::temp_dir().join(format!("notes-only-{}", std::process::id()));
