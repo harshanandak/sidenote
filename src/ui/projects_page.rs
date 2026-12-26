@@ -358,6 +358,10 @@ fn create_card(s: &State, k: &Kit, p: Palette) -> El {
         .child(actions)
 }
 
+fn description_line(text: &str, p: Palette) -> Option<El> {
+    (!text.trim().is_empty()).then(|| roles::SMALL.wrap(text.to_owned(), p.soft))
+}
+
 fn project_card(entry: &ProjectEntry, p: Palette) -> El {
     let open_id = entry.id.clone();
     let pin_id = entry.id.clone();
@@ -388,11 +392,6 @@ fn project_card(entry: &ProjectEntry, p: Palette) -> El {
         stats.push(format!("{} overdue", entry.overdue_tasks));
     }
     let stats_line = stats.join(" \u{b7} ");
-    let subtitle = if entry.description.is_empty() {
-        "No description yet".to_string()
-    } else {
-        entry.description.clone()
-    };
     let pin_btn = button(
         if entry.pinned { "Pinned" } else { "Pin" },
         if entry.pinned {
@@ -414,21 +413,18 @@ fn project_card(entry: &ProjectEntry, p: Palette) -> El {
         .child(chip(status_label, ChipVariant::Quiet, p))
         .child(pin_btn);
 
-    let open_row = pressable(
-        col()
-            .w_full()
-            .gap(Space::X6)
-            .child(header)
-            .child(roles::SMALL.wrap(subtitle, p.soft))
-            .child(roles::META.line(
-                stats_line,
-                if entry.overdue_tasks > 0 {
-                    p.warn
-                } else {
-                    p.faint
-                },
-            )),
-    )
+    let mut body = col().w_full().gap(Space::X6).child(header);
+    if let Some(line) = description_line(&entry.description, p) {
+        body = body.child(line);
+    }
+    let open_row = pressable(body.child(roles::META.line(
+        stats_line,
+        if entry.overdue_tasks > 0 {
+            p.warn
+        } else {
+            p.faint
+        },
+    )))
     .key(format!("project-card-{}", entry.id))
     .label(format!("Open project {}", entry.name))
     .px(Space::X16)
@@ -603,6 +599,16 @@ mod tests {
     use super::*;
     use crate::ui::nav::Page;
     use sidenote::core::StateStore;
+
+    #[test]
+    fn blank_descriptions_have_no_row() {
+        for dark in [false, true] {
+            let p = crate::ui::theme::palette(dark);
+            assert!(description_line("", p).is_none());
+            assert!(description_line("  \t", p).is_none());
+            assert!(description_line("Launch notes", p).is_some());
+        }
+    }
 
     #[test]
     fn directory_creates_project_and_opens_project_detail() {
