@@ -231,6 +231,26 @@ class QaRoutineNegativeTests(unittest.TestCase):
             responder.join(1.0)
         self.assertFalse(responder.is_alive())
 
+    def test_windows_unavailable_checks_never_pass(self):
+        coverage, passed, failures = {}, [], []
+        with patch.object(qa.sys, "platform", "win32"):
+            qa.run_platform_checks("", Path("."), {}, 0, coverage, passed.append, failures.append)
+        self.assertEqual((passed, failures), ([], []))
+        self.assertEqual(coverage["unavailable"], ["15_serve_loopback", "16_desktop_live"])
+        for name in ("serve", "desktop"):
+            self.assertEqual(coverage[name]["status"], "unavailable")
+
+    def test_linux_missing_endpoint_and_tool_fail(self):
+        coverage, passed, failures = {}, [], []
+        with patch.object(qa.sys, "platform", "linux"), patch.object(
+            qa, "check_serve", return_value={"status": "failed", "reason": "missing endpoint"}
+        ), patch.object(qa.shutil, "which", return_value=None):
+            qa.run_platform_checks("", Path("."), {"DISPLAY": ":1"}, float("inf"),
+                                   coverage, passed.append, failures.append)
+        self.assertEqual(passed, [])
+        self.assertEqual([failure.step for failure in failures], ["15_serve_loopback", "16_desktop_live"])
+        self.assertIn("xdotool", failures[1].reason)
+
     def test_settings_reject_wrong_content_even_with_correct_navigation(self):
         for page, wrong in (("Meetings", "recorder-native-note"), ("Recording", "notes-options")):
             tree = {"elements": [{"key": "settings-title", "text": page},

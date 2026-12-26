@@ -1796,6 +1796,42 @@ def desktop_validation_failures(desktop_result: dict[str, Any], tmp_root: Path) 
     return failures
 
 
+def run_platform_checks(exe, tmp_root, env, total_deadline_at, coverage, done, record_failure):
+    if sys.platform == "win32":
+        for name, step, reason in (
+            ("serve", "15_serve_loopback", "MCP HTTP loopback is Linux-only"),
+            ("desktop", "16_desktop_live", "live desktop requires X11, xdotool and scrot"),
+        ):
+            coverage[name] = {"status": "unavailable", "reason": reason}
+            coverage.setdefault("unavailable", []).append(step)
+            print(f"{step}: not available here ({reason})", file=sys.stderr)
+        return
+
+    try:
+        serve_remaining = total_deadline_at - time.monotonic()
+        if serve_remaining <= 0:
+            raise QaFailure("15_serve_loopback", "total deadline exceeded before serve loopback check", code=124)
+        coverage["serve"] = check_serve(exe, tmp_root, env, deadline=min(12.0, serve_remaining))
+        if coverage["serve"]["status"] == "failed":
+            raise QaFailure("15_serve_loopback", coverage["serve"].get("reason", "serve loopback check failed"), artifacts={"log": coverage["serve"].get("log", "")})
+        done("15_serve_loopback")
+    except QaFailure as fail:
+        record_failure(fail)
+
+    try:
+        if time.monotonic() >= total_deadline_at:
+            raise QaFailure("16_desktop_live", "total deadline exceeded before live desktop pass", code=124)
+        coverage["desktop"] = run_desktop_pass(exe, tmp_root, env, total_deadline_at)
+        failed_attempts = coverage["desktop"].get("failed_attempts", [])
+        if failed_attempts:
+            for failure in desktop_validation_failures(coverage["desktop"], tmp_root):
+                record_failure(failure)
+        else:
+            done("16_desktop_live")
+    except QaFailure as fail:
+        record_failure(fail)
+
+
 def run_suite(args: argparse.Namespace) -> dict[str, Any]:
     started = time.monotonic()
     total_deadline_at = started + args.deadline
@@ -3085,29 +3121,7 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                     coverage["fixture_scene_renders"] += 1
                     done(step)
 
-            try:
-                serve_remaining = total_deadline_at - time.monotonic()
-                if serve_remaining <= 0:
-                    raise QaFailure("15_serve_loopback", "total deadline exceeded before serve loopback check", code=124)
-                coverage["serve"] = check_serve(args.exe, tmp_root, env, deadline=min(12.0, serve_remaining))
-                if coverage["serve"]["status"] == "failed":
-                    raise QaFailure("15_serve_loopback", coverage["serve"].get("reason", "serve loopback check failed"), artifacts={"log": coverage["serve"].get("log", "")})
-                done("15_serve_loopback")
-            except QaFailure as fail:
-                record_failure(fail)
-
-            try:
-                if time.monotonic() >= total_deadline_at:
-                    raise QaFailure("16_desktop_live", "total deadline exceeded before live desktop pass", code=124)
-                coverage["desktop"] = run_desktop_pass(args.exe, tmp_root, env, total_deadline_at)
-                failed_attempts = coverage["desktop"].get("failed_attempts", [])
-                if failed_attempts:
-                    for failure in desktop_validation_failures(coverage["desktop"], tmp_root):
-                        record_failure(failure)
-                else:
-                    done("16_desktop_live")
-            except QaFailure as fail:
-                record_failure(fail)
+            run_platform_checks(args.exe, tmp_root, env, total_deadline_at, coverage, done, record_failure)
 
         elapsed = round(time.monotonic() - started, 3)
         gallery_count = 0
@@ -3126,6 +3140,7 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
         return {
             "ok": ok,
             "steps": len(completed_steps),
+            "unavailable": coverage.get("unavailable", []),
             "elapsed_s": elapsed,
             "checks": CHECKS_META,
             "coverage": coverage,
@@ -3191,6 +3206,8 @@ def main() -> int:
     parser.add_argument("--keep", action="store_true", help="Keep temp directory on success")
     args = parser.parse_args()
 
+    if args.mode == "full" and sys.platform == "win32":
+        print("Windows full QA excludes Linux MCP loopback and X11 desktop checks.", file=sys.stderr)
     result = run_suite(args)
     code = result.pop("_exit_code", 0 if result.get("ok") else 1)
     print(json.dumps(result, separators=(",", ":")))
