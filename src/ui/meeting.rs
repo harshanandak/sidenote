@@ -42,7 +42,6 @@ pub struct ReadingUi {
     pub tabs: bool,
     pub(super) side_panel_open: bool,
     pub time_open: bool,
-    pub(super) transcript_search_open: bool,
     pub status_open: bool,
     pub(super) rail: reading::RailVisit,
     sections: std::cell::RefCell<sections::Visit>,
@@ -71,7 +70,6 @@ impl ReadingUi {
             tabs: false,
             side_panel_open,
             time_open: false,
-            transcript_search_open: false,
             status_open: false,
             rail: reading::RailVisit::default(),
             sections: Default::default(),
@@ -518,7 +516,6 @@ impl State {
             return;
         };
         self.notice = None;
-        self.meeting_ui.transcript_search_open = false;
         self.transcript_filter = TextEdit::new("");
         self.highlight = Some(line);
         self.pending_scroll = Some(super::PendingScroll {
@@ -1103,7 +1100,11 @@ impl TranscriptWindow {
 /// window it came from, its spot in it, the search highlight, the layout
 /// switches, the measured time column, the palette and fonts.
 fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWindow>) {
-    let filter = s.transcript_filter.text.trim().to_lowercase();
+    let filter = if s.meeting_ui.tabs {
+        s.transcript_filter.text.trim().to_lowercase()
+    } else {
+        String::new()
+    };
     let original = s.transcript_original;
     let saved_parts;
     let parts = match s
@@ -1477,49 +1478,20 @@ fn transcript_panel(
 ) -> El {
     let (lines, window) = transcript_rows(s, m, p);
     let focused = s.transcript_filter.focused;
-    let search =
-        if s.meeting_ui.transcript_search_open || focused || !s.transcript_filter.text.is_empty() {
-            TextInput::new(&s.transcript_filter)
-                .plain()
-                .placeholder("Search the transcript")
-                .label("Search the transcript")
-                .height(Size::CONTROL)
-                .on_line_edit(|s: &mut State| &mut s.transcript_filter)
-                .on_key(|s: &mut State, e, tx| {
-                    if e.key != Key::Escape {
-                        return false;
-                    }
-                    s.transcript_filter = TextEdit::new("");
-                    s.meeting_ui.transcript_search_open = false;
-                    tx.focus("transcript-search", true);
-                    true
-                })
-                .build(k)
-                .key("transcript-filter")
-                .border(1.0, if focused { p.accent } else { p.line })
-                .radius(corner(10.0))
-                .fill(p.bg)
-                .grow(1.0)
-                .min_w(124.0)
-                .chain_on_focus_within_change(|s: &mut State, within, tx| {
-                    if !within && s.transcript_filter.text.is_empty() {
-                        s.meeting_ui.transcript_search_open = false;
-                        tx.focus("transcript-search", true);
-                    }
-                })
-        } else {
-            super::kit::icon_button::icon_button(
-                &icons::SEARCH,
-                "Search the transcript",
-                super::kit::button::ButtonVariant::Neutral,
-                p,
-            )
-            .key("transcript-search")
-            .on_press(|s: &mut State, tx: &mut Tx| {
-                s.meeting_ui.transcript_search_open = true;
-                tx.focus("transcript-filter", true);
-            })
-        };
+    let search = TextInput::new(&s.transcript_filter)
+        .plain()
+        .placeholder("Search the transcript")
+        .label("Search the transcript")
+        .height(Size::CONTROL)
+        .on_line_edit(|s: &mut State| &mut s.transcript_filter)
+        .on_key(transcript_key)
+        .build(k)
+        .key("transcript-filter")
+        .border(1.0, if focused { p.accent } else { p.line })
+        .radius(corner(10.0))
+        .fill(p.bg)
+        .grow(1.0)
+        .min_w(0.0);
     let tabs = s.meeting_ui.tabs;
     let control_h = Size::CONTROL;
     let mut tools = row()
@@ -1528,9 +1500,8 @@ fn transcript_panel(
         .flex_wrap()
         .gaps(8.0, 4.0);
     if tabs {
-        tools = tools.w_full().pb(8.0);
+        tools = tools.w_full().pb(8.0).child(search.min_w(124.0));
     }
-    tools = tools.child(search);
     if m.routed.is_some() {
         tools = tools.child(
             quiet_button(

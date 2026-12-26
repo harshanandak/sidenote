@@ -3472,15 +3472,6 @@ mod tests {
             let viewport = element(&rt, "meeting-scroll").rect;
             press_visible(&mut rt, "meeting-transcript");
             section_absent(&rt, "transcript-filter");
-            press_visible(&mut rt, "transcript-search");
-            assert!(rt.state.transcript_filter.focused);
-            section_key(&mut rt, Key::Escape);
-            assert!(element(&rt, "transcript-search").focused);
-            rt.update(|s, _| s.transcript_filter = rune::TextEdit::new("maps"));
-            settle_reading(&mut rt);
-            assert!(rt.find("transcript-filter").is_some());
-            section_focus(&mut rt, "transcript-filter");
-            section_key(&mut rt, Key::Escape);
             section_absent(&rt, "meeting-hide-transcript");
             let notes = element(&rt, "meeting-scroll");
             assert!(notes.inert && !notes.focusable && notes.opacity == 0.0);
@@ -3926,14 +3917,6 @@ mod tests {
         rt.frame(0.0);
         press_visible(&mut rt, "tab-transcript");
         assert!(rt.find("line-0").is_some() && rt.find("line-1").is_some());
-        section_absent(&rt, "transcript-filter");
-        press_visible(&mut rt, "transcript-search");
-        assert!(rt.state.transcript_filter.focused);
-        rt.update(|_, tx| tx.blur());
-        settle_reading(&mut rt);
-        section_absent(&rt, "transcript-filter");
-        assert!(element(&rt, "transcript-search").focused);
-        press_visible(&mut rt, "transcript-search");
         press_visible(&mut rt, "transcript-filter");
         assert!(rt.state.transcript_filter.focused);
         assert!(rt.elements().iter().any(|item| {
@@ -3946,13 +3929,6 @@ mod tests {
         assert_eq!(rt.state.transcript_filter.text, "maps");
         assert!(rt.find("line-0").is_some());
         section_absent(&rt, "line-1");
-        section_focus(&mut rt, "transcript-jump");
-        assert_eq!(rt.state.transcript_filter.text, "maps");
-        section_focus(&mut rt, "transcript-filter");
-        section_key(&mut rt, Key::Escape);
-        section_absent(&rt, "transcript-filter");
-        assert!(element(&rt, "transcript-search").focused);
-        assert!(rt.find("line-1").is_some());
         isolated_process::acknowledge_pass();
     }
 
