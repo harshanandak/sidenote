@@ -812,6 +812,25 @@ impl ListenerTaskError {
         self.description().into()
     }
 
+    fn setup_message(&self) -> String {
+        let repair = match self {
+            Self::OtherUser => "Ask an administrator to resolve the task ownership conflict",
+            Self::Elevated => "Clear “Run with highest privileges” in Task Scheduler",
+            Self::Disabled => "Enable the task in Task Scheduler",
+            Self::UnmanagedAction => {
+                "Ask an administrator to remove the conflicting task after verifying what it runs"
+            }
+            Self::PermissionDenied => {
+                "Ask an administrator to restore access to the task and its owner information"
+            }
+            Self::TimedOut | Self::Failed(_) => return self.description().into(),
+        };
+        format!(
+            "{} {repair}, then run SideNote Setup again.",
+            self.description()
+        )
+    }
+
     fn description(&self) -> &str {
         match self {
             Self::TimedOut => "The meeting listener setup did not finish. Try again.",
@@ -1889,7 +1908,7 @@ fn hook_failure_reason(error: &str) -> &'static str {
         (UnmanagedAction, "unmanaged_action"),
         (PermissionDenied, "permission_denied"),
     ] {
-        if error == kind.description() {
+        if error == kind.description() || error == kind.setup_message() {
             return reason;
         }
     }
@@ -1945,8 +1964,15 @@ fn reconcile_installed(
     let mut run = run.into();
     let deadline = budget.deadline(run.started);
     let pipeline_deadline = deadline - INSTALL_HOOK_RECOVERY_RESERVE;
-    let preflight =
-        || task(ListenerTaskMode::Preflight, pipeline_deadline).map_err(ListenerTaskError::message);
+    let preflight = || {
+        task(ListenerTaskMode::Preflight, pipeline_deadline).map_err(|error| {
+            if install_state::listener_pending(directory) {
+                error.message()
+            } else {
+                error.setup_message()
+            }
+        })
+    };
     // Fresh installs can reject a foreign task before touching install state.
     if matches!(budget, ReconciliationBudget::InstallOrRecovery)
         && !install_state::pipeline_deferred(directory)
@@ -3676,7 +3702,7 @@ $script:migrated = $false
     #[test]
     fn fast_update_still_fails_on_task_rejection_or_io() {
         for (scenario, expected) in [
-            ("preflight", ListenerTaskError::OtherUser.message()),
+            ("preflight", ListenerTaskError::OtherUser.setup_message()),
             ("timeout", ListenerTaskError::TimedOut.message()),
             (
                 "stop-marker",
@@ -3720,6 +3746,36 @@ $script:migrated = $false
                 "{scenario}"
             );
             assert!(install_state::completion_receipt_version(path).is_none());
+        }
+    }
+
+    #[test]
+    fn refusal_guidance_preserves_diagnostics() {
+        use ListenerTaskError::*;
+        for (error, repair, reason) in [
+            (
+                OtherUser,
+                "resolve the task ownership conflict",
+                "other_user",
+            ),
+            (Elevated, "Clear “Run with highest privileges”", "elevated"),
+            (Disabled, "Enable the task in Task Scheduler", "disabled"),
+            (
+                UnmanagedAction,
+                "remove the conflicting task after verifying what it runs",
+                "unmanaged_action",
+            ),
+            (
+                PermissionDenied,
+                "restore access to the task and its owner information",
+                "permission_denied",
+            ),
+        ] {
+            let message = error.setup_message();
+            assert!(message.contains(repair));
+            assert!(message.ends_with(", then run SideNote Setup again."));
+            assert_eq!(hook_failure_reason(&message), reason);
+            assert_eq!(hook_failure_reason(error.description()), reason);
         }
     }
 
@@ -3773,7 +3829,7 @@ $script:migrated = $false
                 |_| panic!("unexpected listener recovery for {scenario}"),
                 |status| serde_json::json!({"status":status}),
             );
-            let message = error.message();
+            let message = error.setup_message();
             assert_eq!(result.unwrap_err(), message, "{scenario}");
             for file in files {
                 assert_eq!(fs::read_to_string(root.path().join(file)).unwrap(), file);
@@ -3781,6 +3837,7 @@ $script:migrated = $false
             assert_eq!(lock.exists(), scenario == "changed-under-lock");
             assert!(!root.path().join("task-operations").exists(), "{scenario}");
             if scenario == "changed-under-lock" {
+                assert!(install_state::owns_error(root.path(), &message));
                 assert_eq!(read_saved_status(root.path()).error, Some(message));
             } else {
                 assert!(!root.path().join("updates.json").exists(), "{scenario}");
