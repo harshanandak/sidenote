@@ -3549,6 +3549,43 @@ mod tests {
     }
 
     #[test]
+    fn narrow_company_opens_by_keyboard_and_escape_returns_to_people() {
+        let root = tempfile::tempdir().unwrap();
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        store
+            .update_org("northwind", |o| o.name = "Northwind".into())
+            .unwrap();
+        let mut rt = directory_at(root.path(), 360.0);
+        rt.on_key = Some(crate::ui::on_key);
+        assert!(rt.state.narrow.get());
+        assert!(rt.find("companies-title").is_some());
+        assert!(rt.find("company-northwind").is_some());
+
+        rt.update(|_, tx| tx.focus("company-northwind", true));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.focused && e.key.as_deref() == Some("company-northwind"))
+        );
+
+        rt.key(rune::Key::Enter.into());
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.companies.open);
+        assert_eq!(rt.state.companies.selected.as_deref(), Some("northwind"));
+        assert!(rt.find("company-title").is_some());
+
+        rt.key(rune::Key::Escape.into());
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(!rt.state.companies.open);
+        assert_eq!(rt.state.view, crate::ui::tasks::View::People);
+        assert!(rt.find("people-roster").is_some());
+    }
+
+    #[test]
     fn overview_shows_survivor_notes_then_labeled_merged_source_notes() {
         let root = tempfile::tempdir().unwrap();
         let mut rt = directory(root.path());
