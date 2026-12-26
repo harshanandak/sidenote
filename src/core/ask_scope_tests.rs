@@ -464,8 +464,13 @@ fn summary_versions_follow_the_selected_meeting_in_both_scopes() {
         std::slice::from_ref(&meeting),
         AskScope::Meeting(meeting.id.clone()),
     );
-    assert!(!scoped.text.contains("authorized-meetings/"));
-    assert!(matches!(scoped.access, RunnerAccess::Scoped(items) if items.is_empty()));
+    assert!(scoped.text.contains("authorized-meetings/"));
+    assert!(
+        scoped
+            .text
+            .contains("The English transcript is out of date.")
+    );
+    assert!(matches!(scoped.access, RunnerAccess::Scoped(items) if items.len() == 1));
     assert_ne!(revision(&meeting), initial);
 }
 

@@ -149,7 +149,6 @@ impl ScopedContextBuilder {
             RunnerAccess::Scoped(
                 included
                     .iter()
-                    .filter(|m| !m.transcript_out_of_date())
                     .map(|m| AuthorizedTranscript {
                         meeting_id: m.id.clone(),
                         transcript: m.transcript_raw.clone(),
@@ -238,12 +237,11 @@ fn build_blocks<'a>(
         if m.summary.edited_raw.is_some() && !m.summary.verify.is_empty() {
             summary["verify"] = json!(m.summary.verify);
         }
-        let mut block = format!("=== Meeting {} ===\nTitle: {}\n", m.id, m.title);
-        if !m.transcript_out_of_date() {
-            block.push_str("Transcript file (read only): authorized-meetings/");
-            block.push_str(&m.id);
-            block.push_str("/english-transcript.md\n");
-        }
+        let path = format!("authorized-meetings/{}/english-transcript.md", m.id);
+        let mut block = format!(
+            "=== Meeting {} ===\nTitle: {}\nTranscript file (read only): {path}\n",
+            m.id, m.title
+        );
         if let Some(at) = m.started {
             block.push_str(&format!("Date: {}\n", at.format("%a %Y-%m-%d %H:%M")));
         }
