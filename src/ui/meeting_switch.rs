@@ -112,7 +112,7 @@ impl State {
                     && core::meeting_parts::read(&core::state_dir(), &id).is_ok_and(|m| {
                         m.is_some_and(|m| m.parts.is_empty() && m.pending_start_ms.is_none())
                     });
-                let transcript = local.then(|| core::retranscribe::transcript_status(&id));
+                let transcript = local.then(|| core::retranscribe::recording_status(&id));
                 let suggestions = local
                     && core::recognition::RecognitionCache::load(&core::state_dir()).is_ok_and(
                         |cache| cache.meetings.get(&id).is_some_and(|rows| !rows.is_empty()),

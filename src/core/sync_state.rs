@@ -1321,6 +1321,18 @@ impl Session {
         read_only: bool,
         use_preview: bool,
     ) -> io::Result<Self> {
+        let mut session = Self::open_before_import(root, store, read_only, use_preview)?;
+        if !super::file_reads::refreshing() || !use_preview {
+            session.import_legacy()?;
+        }
+        Ok(session)
+    }
+    fn open_before_import(
+        root: &Path,
+        store: &str,
+        read_only: bool,
+        use_preview: bool,
+    ) -> io::Result<Self> {
         if !supported(store) {
             return Err(invalid("Unsupported shared store"));
         }
@@ -1358,7 +1370,7 @@ impl Session {
         } else {
             None
         };
-        let mut session = Self {
+        let session = Self {
             root: root.to_owned(),
             store: store.into(),
             own,
@@ -1372,9 +1384,6 @@ impl Session {
             return Err(invalid(
                 "Own journal is unreadable; refusing to edit or import",
             ));
-        }
-        if !super::file_reads::refreshing() || !use_preview {
-            session.import_legacy()?;
         }
         Ok(session)
     }
@@ -1572,126 +1581,145 @@ impl Session {
             let relative = path
                 .strip_prefix(&self.root)
                 .map_err(|_| invalid("Invalid migration source"))?;
-            let source = hash(&serde_json::to_vec(&(
-                relative.to_string_lossy().replace('\\', "/"),
-                &bytes,
-            ))?);
-            if self
-                .view
-                .sources
-                .contains(&format!("{}:{source}", self.own))
-            {
-                continue;
-            }
-            let values = (|| {
-                let value = if self.store == "memory/legacy.json" {
-                    let text = std::str::from_utf8(&bytes)
-                        .map_err(|_| invalid("Legacy memory is not UTF-8"))?;
-                    json!({"documents": { hash(text.as_bytes()): text }})
-                } else {
-                    let value = parse(&bytes)?;
-                    validate_legacy(&self.store, &value)?;
-                    value
-                };
-                legacy_items(
-                    &self.store,
-                    value,
-                    &format!("{}:{}", self.own, relative.to_string_lossy()),
-                )
-            })();
-            let values = match values {
-                Ok(values) => values,
-                Err(_) => {
-                    self.view
-                        .warnings
-                        .push("Could not read a legacy state file; it was retained".into());
-                    continue;
-                }
-            };
-            // Legacy snapshots seed the same registers in both read and migration modes.
-            let reference = self.import_instant(&source)?;
-            let changes: Vec<Change> = values
-                .into_iter()
-                .map(|(key, value)| Change {
-                    key,
-                    at: normalize_seed_time(legacy_time(&value), reference),
-                    value: Some(value),
-                })
-                .collect();
-            let trust = super::workspace_trust::load_if_enrolled(&self.root)?;
-            let chunks = match plan_journal_chunks(
-                &self.own,
-                &self.store,
-                &source,
-                changes,
-                BTreeSet::from([source.clone()]),
-                trust.is_some(),
-            ) {
-                Ok(chunks) => chunks,
-                Err(_) => {
-                    self.view.warnings.push("Could not import a legacy state file within the journal limit; it was retained".into());
-                    continue;
-                }
-            };
-            let mut oversized = false;
-            let mut journals = Vec::new();
-            for (id, chunk_changes, chunk_sources) in chunks {
-                let mut journal = Journal {
-                    version: if trust.is_some() { 3 } else { 2 },
-                    workspace_id: trust.as_ref().map(|t| t.workspace_id()),
-                    device: self.own.clone(),
-                    id,
-                    store: self.store.clone(),
-                    checksum: String::new(),
-                    sources: chunk_sources,
-                    changes: chunk_changes,
-                    signature: trust.as_ref().map(|_| "0".repeat(128)),
-                };
-                journal.checksum = journal.checksum()?;
-                if journal.bytes().is_err() {
-                    oversized = true;
-                    break;
-                }
-                journals.push(journal);
-            }
-            if oversized {
-                self.view.warnings.push("Could not import a legacy state file within the journal limit; it was retained".into());
-                continue;
-            }
-            if self.read_only || self.preview.is_some() {
-                // Apply exactly the same seed registers in memory without migration or backups.
-                for mut journal in journals {
-                    journal.sources.clear();
-                    journal.signature = None;
-                    self.view.merge_owned(journal);
-                }
-                continue;
-            }
-            let backup = self
-                .root
-                .join("backups/sync-migration")
-                .join(&self.own)
-                .join(&source)
-                .join(relative);
-            match read_optional(&backup)? {
-                Some(old) if old != bytes => {
-                    return Err(invalid("Migration backup differs; refusing replacement"));
-                }
-                Some(_) => {}
-                None => store_io::publish(&backup, &bytes)?,
-            }
-            super::area_ops::proof_boundary(&self.root, "legacy-backup")?;
-            let verified = store_io::read_bounded(&backup, 16 * 1024 * 1024)?;
-            if hash(&verified) != hash(&bytes) {
-                return Err(invalid("Migration backup verification failed"));
-            }
-            let mut merged = Vec::new();
-            for journal in journals {
-                merged.extend(journal.changes);
-            }
-            self.publish_as(source.clone(), merged, BTreeSet::from([source]))?;
+            let source = migration_identity(relative, &bytes)?;
+            self.import_source(relative, bytes, source, false)?;
         }
         Ok(())
+    }
+    fn import_source(
+        &mut self,
+        relative: &Path,
+        bytes: std::sync::Arc<[u8]>,
+        source: String,
+        recovering: bool,
+    ) -> io::Result<()> {
+        if self
+            .view
+            .sources
+            .contains(&format!("{}:{source}", self.own))
+        {
+            return Ok(());
+        }
+        let values = (|| {
+            let value = if self.store == "memory/legacy.json" {
+                let text = std::str::from_utf8(&bytes)
+                    .map_err(|_| invalid("Legacy memory is not UTF-8"))?;
+                json!({"documents": { hash(text.as_bytes()): text }})
+            } else {
+                let value = parse(&bytes)?;
+                validate_legacy(&self.store, &value)?;
+                value
+            };
+            legacy_items(
+                &self.store,
+                value,
+                &format!("{}:{}", self.own, relative.to_string_lossy()),
+            )
+        })();
+        let values = match values {
+            Ok(values) => values,
+            Err(_) => {
+                self.view
+                    .warnings
+                    .push("Could not read a legacy state file; it was retained".into());
+                return Ok(());
+            }
+        };
+        // Legacy snapshots seed the same registers in both read and migration modes.
+        let reference = self.import_instant(&source)?;
+        let changes: Vec<Change> = values
+            .into_iter()
+            .map(|(key, value)| Change {
+                key,
+                at: normalize_seed_time(legacy_time(&value), reference),
+                value: Some(value),
+            })
+            .collect();
+        let trust = super::workspace_trust::load_if_enrolled(&self.root)?;
+        let chunks = match plan_journal_chunks(
+            &self.own,
+            &self.store,
+            &source,
+            changes,
+            BTreeSet::from([source.clone()]),
+            trust.is_some(),
+        ) {
+            Ok(chunks) => chunks,
+            Err(_) => {
+                self.view.warnings.push("Could not import a legacy state file within the journal limit; it was retained".into());
+                return Ok(());
+            }
+        };
+        let mut oversized = false;
+        let mut journals = Vec::new();
+        for (id, chunk_changes, chunk_sources) in chunks {
+            let mut journal = Journal {
+                version: if trust.is_some() { 3 } else { 2 },
+                workspace_id: trust.as_ref().map(|t| t.workspace_id()),
+                device: self.own.clone(),
+                id,
+                store: self.store.clone(),
+                checksum: String::new(),
+                sources: chunk_sources,
+                changes: chunk_changes,
+                signature: trust.as_ref().map(|_| "0".repeat(128)),
+            };
+            journal.checksum = journal.checksum()?;
+            if journal.bytes().is_err() {
+                oversized = true;
+                break;
+            }
+            journals.push(journal);
+        }
+        if oversized {
+            self.view.warnings.push(
+                "Could not import a legacy state file within the journal limit; it was retained"
+                    .into(),
+            );
+            return Ok(());
+        }
+        if self.read_only || self.preview.is_some() {
+            // Apply exactly the same seed registers in memory without migration or backups.
+            for mut journal in journals {
+                journal.sources.clear();
+                journal.signature = None;
+                self.view.merge_owned(journal);
+            }
+            return Ok(());
+        }
+        let backup = self
+            .root
+            .join("backups/sync-migration")
+            .join(&self.own)
+            .join(&source)
+            .join(relative);
+        match read_optional(&backup)? {
+            Some(old) if old != bytes => {
+                return Err(invalid("Migration backup differs; refusing replacement"));
+            }
+            Some(_) => {}
+            None if recovering => return Err(invalid("Missing migration backup")),
+            None => store_io::publish(&backup, &bytes)?,
+        }
+        super::area_ops::proof_boundary(&self.root, "legacy-backup")?;
+        let verified = store_io::read_bounded(&backup, 16 * 1024 * 1024)?;
+        if hash(&verified) != hash(&bytes) {
+            return Err(invalid("Migration backup verification failed"));
+        }
+        let label = self
+            .root
+            .join("backups/sync-migration")
+            .join(&self.own)
+            .join(&source)
+            .join("store");
+        if !label.try_exists()? {
+            store_io::publish(&label, self.store.as_bytes())?;
+        }
+        let mut merged = Vec::new();
+        for journal in journals {
+            merged.extend(journal.changes);
+        }
+        self.publish_as(source.clone(), merged, BTreeSet::from([source]))
     }
     fn value<T: Serialize + DeserializeOwned + Default>(&self) -> io::Result<Value> {
         self.value_report::<T>().map(|(value, _)| value)
@@ -1983,12 +2011,15 @@ fn store_from_legacy_relative(rel: &str) -> Option<String> {
     };
     supported(&candidate).then_some(candidate)
 }
-fn collect_migration_sources(
-    root: &Path,
-    own: &str,
-) -> io::Result<std::collections::BTreeMap<String, BTreeSet<String>>> {
-    let mut stores: std::collections::BTreeMap<String, BTreeSet<String>> =
-        std::collections::BTreeMap::new();
+fn migration_identity(relative: &Path, bytes: &[u8]) -> io::Result<String> {
+    hash_json(&(relative.to_string_lossy().replace('\\', "/"), bytes))
+}
+
+type MigrationSources = BTreeMap<String, BTreeMap<String, Option<PathBuf>>>;
+
+fn collect_migration_sources(root: &Path, own: &str) -> io::Result<MigrationSources> {
+    let mut stores = MigrationSources::new();
+    let mut orphaned = BTreeMap::new();
     let base = root.join("backups/sync-migration").join(own);
     if !base.try_exists()? {
         return Ok(stores);
@@ -1999,6 +2030,7 @@ fn collect_migration_sources(
             continue;
         }
         let source = source_entry.file_name().to_string_lossy().into_owned();
+        let mut found = false;
         let mut stack = vec![source_dir.clone()];
         while let Some(dir) = stack.pop() {
             for entry in entries(&dir)? {
@@ -2010,25 +2042,101 @@ fn collect_migration_sources(
                 if entry.file_name() == "import-at" {
                     continue;
                 }
-                let rel = path
+                let relative = path
                     .strip_prefix(&source_dir)
-                    .map_err(|_| invalid("Invalid migration backup path"))?
-                    .to_string_lossy()
-                    .replace('\\', "/");
+                    .map_err(|_| invalid("Invalid migration backup path"))?;
+                let rel = relative.to_string_lossy().replace('\\', "/");
                 if let Some(store) = store_from_legacy_relative(&rel) {
-                    stores.entry(store).or_default().insert(source.clone());
+                    found = true;
+                    stores
+                        .entry(store)
+                        .or_default()
+                        .insert(source.clone(), Some(relative.to_owned()));
                 }
             }
         }
+        if !found && source_dir.join("import-at").try_exists()? {
+            if let Some(label) = read_optional(&source_dir.join("store"))? {
+                let store =
+                    std::str::from_utf8(&label).map_err(|_| invalid("Invalid migration store"))?;
+                if !supported(store) {
+                    return Err(invalid("Invalid migration store"));
+                }
+                stores.entry(store.into()).or_default().insert(source, None);
+            } else {
+                let first = hash_json(&(&source, 0usize))?[..32].to_owned();
+                orphaned.insert(first, source);
+            }
+        }
+    }
+    if !orphaned.is_empty() {
+        visit_journals(
+            root,
+            None,
+            None,
+            Some(own),
+            None,
+            |_, _, journal| {
+                if journal.device == own
+                    && let Some(source) = orphaned.remove(&journal.id)
+                {
+                    stores
+                        .entry(journal.store)
+                        .or_default()
+                        .insert(source, None);
+                }
+                Ok(())
+            },
+            |_, _, _| Ok(()),
+        )?;
     }
     Ok(stores)
+}
+/// Run before taking the exclusive trust lock. Publication takes the store lock first,
+/// then a shared trust lock. The locked enrollment check still catches concurrent imports.
+pub(super) fn recover_legacy_imports(root: &Path, own: &str) -> io::Result<()> {
+    if super::workspace_trust::is_enrolled(root)? {
+        return Ok(());
+    }
+    let _uncached = super::file_reads::Uncached::begin();
+    for (store, sources) in collect_migration_sources(root, own)? {
+        let view = read_view(root, &store, own)?;
+        for (source, relative) in sources {
+            if view.sources.contains(&format!("{own}:{source}")) {
+                continue;
+            }
+            let Some(relative) = relative else {
+                return Ok(());
+            };
+            let dir = root.join("backups/sync-migration").join(own).join(&source);
+            let Ok(Some(bytes)) = read_optional(&dir.join(&relative)) else {
+                return Ok(());
+            };
+            if migration_identity(&relative, &bytes)? != source
+                || !dir.join("import-at").try_exists()?
+            {
+                return Ok(());
+            }
+            match read_optional(&root.join(&relative)) {
+                Ok(Some(live)) if migration_identity(&relative, &live)? == source => return Ok(()),
+                Err(_) => return Ok(()),
+                _ => {}
+            }
+            let mut session = Session::open_before_import(root, &store, false, true)?;
+            if session.own != own || session.preview.is_some() {
+                return Ok(());
+            }
+            session.import_source(&relative, bytes, source, true)?;
+        }
+    }
+    Ok(())
 }
 /// Returns an actionable error naming the store and backup path if any started legacy migration
 /// for `own` still lacks its final source marker.
 pub(super) fn pending_legacy_import_error(root: &Path, own: &str) -> io::Result<Option<String>> {
     for (store, sources) in collect_migration_sources(root, own)? {
         let view = read_view(root, &store, own)?;
-        for source in sources {
+        for source in sources.keys() {
             if !view.sources.contains(&format!("{own}:{source}")) {
                 let backup = format!("backups/sync-migration/{own}/{source}");
                 return Ok(Some(format!(
@@ -5649,6 +5757,153 @@ mod tests {
         }
         let (reopened, degraded) = load_report::<super::super::Saved>(a.path(), "all.json")?;
         assert!(!degraded && reopened.checked.len() == total);
+        Ok(())
+    }
+
+    fn isolate() -> io::Result<tempfile::TempDir> {
+        tempfile::tempdir_in(crate::test_home())
+    }
+
+    fn interrupted_import(root: &Path, count: usize) -> io::Result<(String, PathBuf)> {
+        let own = DeviceSettings::load_in(root)?.id;
+        let checked: Vec<_> = (0..count).map(|n| format!("Northwind-{n}")).collect();
+        let bytes = serde_json::to_vec(&json!({"checked":checked}))?;
+        let source = hash(&serde_json::to_vec(&("all.json", &bytes))?);
+        let backup = root
+            .join("backups/sync-migration")
+            .join(&own)
+            .join(source)
+            .join("all.json");
+        fs::write(root.join("all.json"), &bytes)?;
+        arm_publish_fail_at_chunk(0);
+        assert!(prepare(root, "all.json").is_err());
+        assert_eq!(fs::read(&backup)?, bytes);
+        fs::remove_file(root.join("all.json"))?;
+        Ok((own, backup))
+    }
+
+    /// Guards recovery before enrollment scans and pins v2 journals.
+    #[test]
+    fn missing_source_recovers_every_record_before_enrollment() -> io::Result<()> {
+        let root = isolate()?;
+        let (own, backup) = interrupted_import(root.path(), 10_001)?;
+        let label = backup.with_file_name("store");
+        if label.try_exists()? {
+            fs::remove_file(label)?;
+        }
+        super::super::workspace_trust::enroll(root.path())?;
+        let saved = load::<super::super::Saved>(root.path(), "all.json")?;
+        assert_eq!(saved.checked.len(), 10_001);
+        assert!((0..10_001).all(|n| saved.checked.contains(&format!("Northwind-{n}"))));
+        assert!(pending_legacy_import_error(root.path(), &own)?.is_none());
+        assert!(!root.path().join("all.json").exists());
+        Ok(())
+    }
+
+    /// Guards replay of the old identity and normal subsequent import of the new identity.
+    #[test]
+    fn changed_source_stays_in_place_and_is_imported_separately() -> io::Result<()> {
+        let root = isolate()?;
+        let (own, backup) = interrupted_import(root.path(), 1)?;
+        let old = fs::read(&backup)?;
+        let live = root.path().join("all.json");
+        let newer = br#"{"checked":["Contoso"]}"#;
+        fs::write(&live, newer)?;
+        super::super::workspace_trust::enroll(root.path())?;
+        prepare(root.path(), "all.json")?;
+        let saved = load::<super::super::Saved>(root.path(), "all.json")?;
+        assert!(saved.checked.contains("Northwind-0"));
+        assert!(saved.checked.contains("Contoso"));
+        assert_eq!(fs::read(live)?, newer);
+        assert_eq!(fs::read(backup)?, old);
+        assert_eq!(own_journal_paths(root.path(), &own, "all.json").len(), 2);
+        Ok(())
+    }
+
+    /// Guards the identity check and store lookup when the saved file is absent.
+    #[test]
+    fn unusable_backup_refuses_without_publishing() -> io::Result<()> {
+        for missing in [false, true] {
+            let root = isolate()?;
+            let (own, backup) = interrupted_import(root.path(), 1)?;
+            if missing {
+                fs::remove_file(&backup)?;
+            } else {
+                fs::write(&backup, br#"{"checked":["Fabrikam"]}"#)?;
+            }
+            let before = fs::read(&backup).ok();
+            let err = super::super::workspace_trust::enroll(root.path())
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("all.json") && err.contains("backups/sync-migration/"),
+                "{err}"
+            );
+            assert_eq!(fs::read(backup).ok(), before);
+            assert!(
+                !root
+                    .path()
+                    .join("state")
+                    .join(own)
+                    .join(hash(b"all.json"))
+                    .exists()
+            );
+            assert!(!super::super::workspace_trust::is_enrolled(root.path())?);
+        }
+        Ok(())
+    }
+
+    /// Guards discovery by first chunk for backups predating the store label.
+    #[test]
+    fn old_partial_import_without_backup_still_blocks_enrollment() -> io::Result<()> {
+        let root = isolate()?;
+        let (own, backup) = interrupted_import(root.path(), 10_001)?;
+        arm_publish_fail_at_chunk(1);
+        assert!(recover_legacy_imports(root.path(), &own).is_err());
+        fs::remove_file(backup.with_file_name("store"))?;
+        fs::remove_file(backup)?;
+        let before = own_journal_paths(root.path(), &own, "all.json");
+        assert_eq!(before.len(), 1);
+        let err = super::super::workspace_trust::enroll(root.path())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("all.json") && err.contains("backups/sync-migration/"),
+            "{err}"
+        );
+        assert_eq!(own_journal_paths(root.path(), &own, "all.json"), before);
+        Ok(())
+    }
+
+    /// Guards deterministic chunk IDs and the final marker at each publication boundary.
+    #[test]
+    fn recovery_retries_each_chunk_once() -> io::Result<()> {
+        for stop in 0..=2 {
+            let root = isolate()?;
+            let (own, _) = interrupted_import(root.path(), 10_001)?;
+            if stop < 2 {
+                arm_publish_fail_at_chunk(stop);
+                assert!(recover_legacy_imports(root.path(), &own).is_err());
+                assert!(pending_legacy_import_error(root.path(), &own)?.is_some());
+            }
+            recover_legacy_imports(root.path(), &own)?;
+            let paths = own_journal_paths(root.path(), &own, "all.json");
+            assert_eq!(paths.len(), 2);
+            let mut keys = BTreeSet::new();
+            let mut markers = 0;
+            for path in &paths {
+                let journal: Journal = serde_json::from_slice(&fs::read(path)?)?;
+                markers += journal.sources.len();
+                for change in journal.changes {
+                    assert!(keys.insert(change.key));
+                }
+            }
+            assert_eq!(keys.len(), 10_001);
+            assert_eq!(markers, 1);
+            recover_legacy_imports(root.path(), &own)?;
+            assert_eq!(own_journal_paths(root.path(), &own, "all.json"), paths);
+            assert!(pending_legacy_import_error(root.path(), &own)?.is_none());
+        }
         Ok(())
     }
 

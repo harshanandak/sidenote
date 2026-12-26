@@ -615,7 +615,7 @@ fn transcript_refresh_rejects_old_recordings_and_closes_during_read() {
         WatcherSource::Native,
         move || started.recv_timeout(timeout).unwrap(),
         move |meeting| {
-            let status = core::retranscribe::transcript_status(meeting);
+            let status = core::retranscribe::recording_status(meeting);
             if enter.send(()).is_ok() {
                 released.recv_timeout(timeout).unwrap();
             }
@@ -626,7 +626,11 @@ fn transcript_refresh_rejects_old_recordings_and_closes_during_read() {
     handle.watch([Some(id), None]);
     start.send(()).unwrap();
     entered.recv_timeout(timeout).unwrap();
-    fs::write(&manifest, br#"{"sidenote_live_only":true}"#).unwrap();
+    fs::write(
+        &manifest,
+        br#"{"sidenote_live_only":true,"status":"interrupted"}"#,
+    )
+    .unwrap();
     release.send(()).unwrap();
     let slot = handle.slot.clone();
     let delivered = || {
@@ -656,6 +660,10 @@ fn transcript_refresh_rejects_old_recordings_and_closes_during_read() {
     assert_eq!(
         stale.transcript.as_ref().unwrap().status.live_only,
         Some(false)
+    );
+    assert_eq!(
+        stale.transcript.as_ref().unwrap().status.interruption,
+        Some(core::notes::queue::MISSING_AUDIO)
     );
     stale.data = None;
     state.apply_event(Event::Refreshed(stale));
