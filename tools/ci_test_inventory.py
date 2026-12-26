@@ -92,12 +92,115 @@ def feature_flags(args):
     return ("!" if "--no-default-features" in args else "") + ",".join(features)
 
 
+def libtest_filters(args):
+    options = args[args.index("--") + 1:] if "--" in args else []
+    return "--exact" in options, [item for item in options if not item.startswith("-")]
+
+
+def selects(item, name, exact):
+    return item == name if exact else item in name
+
+
 def dead_filters(args, active):
     """Return the libtest filters in args that select none of the active test names."""
-    options = args[args.index("--") + 1:] if "--" in args else []
-    exact = "--exact" in options
-    return [item for item in options if not item.startswith("-")
-            and not any(item == name if exact else item in name for name in active)]
+    exact, filters = libtest_filters(args)
+    return [item for item in filters if not any(selects(item, name, exact) for name in active)]
+
+
+# Follow rustfmt module declarations from the two Cargo roots. Ignore unknown
+# predicates and generated items: only the compiled inventory can settle those.
+SOURCE_ITEM = re.compile(
+    r'^(?P<indent> *)(?P<attrs>(?:#\[[^\]]+\]\s*)*)'
+    r'(?:pub(?:\([^)]*\))?\s+)?(?:mod\s+(?P<mod>\w+)\s*(?P<body>[;{])'
+    r'|fn\s+(?P<fn>\w+)\s*\(\s*\)|(?P<end>}))', re.M)
+NON_CODE = re.compile(r'//[^\n]*|/\*.*?\*/|r(#+)".*?"\1|"(?:[^"\\]|\\.)*"', re.S)
+
+
+def windows_cfg(attrs, windows):
+    for attr in re.findall(r'#\[([^]]+)\]', attrs):
+        attr = re.sub(r'\s+', '', attr)
+        if not attr.startswith("cfg("):
+            if attr.startswith(("ignore", "cfg_attr", "path")):
+                return None
+            continue
+        expr = attr[4:-1]
+        if expr.startswith("all("):
+            expr = expr[4:-1]
+        for term in expr.rstrip(",").split(","):
+            if term in ("windows", 'target_os="windows"'):
+                windows = True
+            elif term not in ("test", 'feature="desktop"', 'feature="dev"',
+                              'feature="asr-runtime"', 'feature="ui-kit"'):
+                return None
+    return windows
+
+
+def windows_tests(path, folder, prefix="", windows=False):
+    source = path.read_text(encoding="utf-8")
+    if not windows and "windows" not in source and not re.search(r"\bmod\s+\w+;", source):
+        return
+    if re.search(r"/\*(?:(?!\*/).)*?/\*", source, re.S):
+        return
+
+    def mask(match):
+        value = match[0]
+        if value in ('"windows"', '"desktop"', '"dev"', '"asr-runtime"', '"ui-kit"'):
+            return value
+        return " " + "\n" * value.count("\n")
+
+    source = NON_CODE.sub(mask, source)
+    inner = re.findall(r"^#!\[cfg\([^]]+\)\]", source, re.M)
+    windows = windows_cfg("".join(inner).replace("#!", "#"), windows)
+    stack = [(0, folder, prefix, windows)]
+    for item in SOURCE_ITEM.finditer(source):
+        indent, folder, prefix, enabled = stack[-1]
+        width = len(item["indent"])
+        if item["end"] and width == indent - 4:
+            stack.pop()
+        elif width == indent and enabled is not None:
+            attrs = item["attrs"]
+            active = windows_cfg(attrs, enabled)
+            if name := item["mod"]:
+                child = folder / name
+                if item["body"] == "{":
+                    if not source.startswith("\n", item.end()):
+                        continue
+                    stack.append((indent + 4, child, prefix + name + "::", active))
+                elif active is not None:
+                    file = child.with_suffix(".rs")
+                    if not file.is_file():
+                        file = child / "mod.rs"
+                    if file.is_file():
+                        yield from windows_tests(file, child, prefix + name + "::", active)
+            elif active and item["fn"] and "#[test]" in attrs:
+                yield path, source.count("\n", 0, item.start("fn")) + 1, prefix + item["fn"]
+
+
+def check_windows_source(root):
+    workflow = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    job = re.search(r"^  windows:\s*\n(.*?)(?=^  \S|\Z)", workflow, re.M | re.S)
+    if not job:
+        return 0
+    commands = []
+    for line in job[1].replace("\\\n", " ").splitlines():
+        if line.strip().startswith("inventory run "):
+            args = shlex.split(line, comments=True)
+            if "-p" in args and args[args.index("-p") + 1] == "sidenote":
+                commands.append(args)
+    failed = False
+    for target, file in (("lib", "lib.rs"), ("bin", "main.rs")):
+        runs = [libtest_filters(args) for args in commands if "--" + target in args]
+        if not runs or not (root / "src" / file).is_file():
+            continue
+        for path, line, name in windows_tests(root / "src" / file, root / "src"):
+            if any(not filters or any(selects(item, name, exact) for item in filters)
+                   for exact, filters in runs):
+                continue
+            print(f"{path}:{line}: Windows-only test {name} has no CI filter. "
+                  f"Add {name} to inventory run dev_{target} in .github/workflows/ci.yml "
+                  "and update its WINDOWS_ARGUMENT_FINGERPRINTS entry.")
+            failed = True
+    return int(failed)
 
 
 def listed(output):
@@ -409,6 +512,8 @@ def read_shards(artifacts, job, target):
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     mode, *args = sys.argv[1:]
+    if mode == "check-windows-source":
+        return check_windows_source(Path("."))
     if mode in {"native", "doc"}:
         return harness(mode, args)
     temp = Path(os.environ["RUNNER_TEMP"])

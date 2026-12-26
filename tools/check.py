@@ -39,6 +39,7 @@ def main():
         [python, "-I", "tools/check_links.py"],
         [python, "-I", "tools/icon/check_icon.py"],
         [python, "-I", ".github/ci_changes.py", "--self-test"],
+        [python, "-I", "tools/ci_test_inventory.py", "check-windows-source"],
     ]
     if args.test is not None:
         commands.append(["cargo", "test", "--locked", "-p", "sidenote", "--lib", args.test])

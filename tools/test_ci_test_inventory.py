@@ -99,6 +99,53 @@ def change_argument(directory, command):
     path.write_text(json.dumps(report), encoding="utf-8")
 
 
+class WindowsSource(unittest.TestCase):
+    def test_filters_and_platform_boundaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / ".github/workflows/ci.yml").write_text(
+                "  linux:\n    inventory run dev --lib -p sidenote -- missing\n"
+                "  windows:\n    inventory run dev_lib -p sidenote --lib -- \\\n"
+                "      group::covered_\n"
+                "    inventory run desktop -p sidenote --lib -- --exact group::exact\n"
+                "    inventory run dev_bin -p sidenote --bin sidenote -- missing\n"
+                "  gate:\n    inventory run other -p sidenote --lib -- missing\n")
+            src = root / "src"
+            src.mkdir()
+            (src / "lib.rs").write_text("""#[cfg(windows)]
+#[test]
+fn missing() {}
+#[cfg(all(test, windows, feature = "asr-runtime"))]
+mod group {
+    #[test]
+    fn covered_by_prefix() {}
+    #[test]
+    fn exact() {}
+    #[test]
+    fn exact_suffix() {}
+}
+#[cfg(not(windows))]
+#[test]
+fn other_os() {}
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn shared() {}
+#[test]
+fn portable() {}
+#[cfg(windows)]
+mod platform;
+""")
+            (src / "platform.rs").write_text("#[test]\nfn nested() {}\n")
+            with patch("sys.stdout", new_callable=StringIO) as output:
+                self.assertEqual(MODULE["check_windows_source"](root), 1)
+            lines = output.getvalue().splitlines()
+            self.assertEqual(len(lines), 3)
+            self.assertIn("lib.rs:3: Windows-only test missing ", lines[0])
+            self.assertIn("Add group::exact_suffix to inventory run dev_lib", lines[1])
+            self.assertIn("platform.rs:2: Windows-only test platform::nested ", lines[2])
+
+
 class InventoryWiring(unittest.TestCase):
     def test_read_reports_arguments(self):
         for job, target in TARGETS.items():
