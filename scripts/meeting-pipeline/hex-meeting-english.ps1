@@ -256,19 +256,20 @@ function Publish-MeetingOutput([string]$Target, [string]$Text) {
     $myNotes = if (Test-Path -LiteralPath $NotesFile) { [IO.File]::ReadAllText($NotesFile, $utf8).Trim() } else { '' }
     if (-not $myNotes) { $myNotes = '(none)' }
     $rule = (Read-HexPrompt (Join-Path $promptDir 'meeting-translate-prompt.md')) + "`n## Glossary`n$glossary`n`n## Context`n$context`n`nThe meeting entries are in the Input section."
-    if ($NotesOnly) {
-        $transcript = ([IO.File]::ReadAllText((Join-Path $dir.FullName 'english-transcript.md'), $utf8) -replace '^\s*# Full English transcript\s*', '').Trim()
-    } else {
-    $transcripts = New-Object System.Collections.Generic.List[string]
-    for ($i=0; $i -lt $batches.Count; $i++) {
-        Write-Host "Translating batch $($i+1)/$($batches.Count)"
-        $transcripts.Add((Run-LLM $rule $batches[$i] "batch-$i"))
+    $transcriptPath = Join-Path $dir.FullName 'english-transcript.md'
+    if (-not $NotesOnly) {
+        $transcripts = New-Object System.Collections.Generic.List[string]
+        for ($i=0; $i -lt $batches.Count; $i++) {
+            Write-Host "Translating batch $($i+1)/$($batches.Count)"
+            $transcripts.Add((Run-LLM $rule $batches[$i] "batch-$i"))
+        }
+        $transcript = $transcripts -join "`n`n"
+        # Resolve competing creates before notes start, even if notes later fail.
+        $published = Publish-MeetingOutput -Target $transcriptPath -Text "# Full English transcript`n`n$transcript`n"
+        if ($TranscriptOnly) { return }
     }
-    $transcript = $transcripts -join "`n`n"
-    }
-    if ($TranscriptOnly) {
-        [void](Publish-MeetingOutput -Target (Join-Path $dir.FullName 'english-transcript.md') -Text "# Full English transcript`n`n$transcript`n")
-        return
+    if ($NotesOnly -or $published.Kept) {
+        $transcript = ([IO.File]::ReadAllText($transcriptPath, $utf8) -replace '^\s*# Full English transcript\s*', '').Trim()
     }
     Write-Host 'Creating notes' 
     # The quick title is only a hint, never required: the notes write the final title from the full meeting.
@@ -300,22 +301,15 @@ function Publish-MeetingOutput([string]$Target, [string]$Text) {
     if ((Test-Path -LiteralPath (Join-Path $copyDir "$stamp English Summary.md")) -or (Test-Path -LiteralPath (Join-Path $copyDir "$stamp English Transcript.md"))) {
         $suffix = ' ' + [guid]::NewGuid().ToString('N').Substring(0,8)
     }
-    $transcriptName = if ($isHex) { 'english-transcript.md' } else { "$stamp English Transcript$suffix.md" }
-    $outputs = @(
-        @{ Skip = [bool]$NotesOnly; Local = 'english-transcript.md'; Copy = "$stamp English Transcript$suffix.md"; Text = "# Full English transcript`n`n$transcript`n" },
-        @{ Skip = $false; Local = 'english-summary.json'; Copy = $null; Text = "$notes`n" }
-    )
-    if (-not $isHex -and -not $isJoined) { New-Item -ItemType Directory -Force -Path $copyDir | Out-Null }
-    foreach ($o in $outputs) {
-        if ($o.Skip) { continue }
-        $target = Join-Path $dir.FullName $o.Local
-        [void](Publish-MeetingOutput -Target $target -Text $o.Text)
-        if (-not $isHex -and -not $isJoined -and $o.Copy) {
-            $copyTarget = Join-Path $copyDir $o.Copy
-            [IO.File]::Copy($target, $copyTarget, $false)
+    if (-not $isHex -and -not $isJoined) {
+        New-Item -ItemType Directory -Force -Path $copyDir | Out-Null
+        if (-not $NotesOnly) {
+            $copyTarget = Join-Path $copyDir "$stamp English Transcript$suffix.md"
+            [IO.File]::Copy($transcriptPath, $copyTarget, $false)
             Write-Host "Documents copy: $copyTarget"
         }
     }
+    [void](Publish-MeetingOutput -Target (Join-Path $dir.FullName 'english-summary.json') -Text "$notes`n")
     # The summary is JSON; hex-meeting-render.py writes english-summary.md and the meeting page from it
     # (the publish step runs it for Hex meetings).
     if (-not $isHex) {

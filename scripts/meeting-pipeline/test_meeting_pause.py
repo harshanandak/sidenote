@@ -152,6 +152,7 @@ Copy-Item -LiteralPath $InputFile -Destination (Join-Path $MeetingDir 'notes-req
         notes_fixture.write_text(notes_json, encoding='utf-8')
         (scripts / 'hex-meeting-notes.ps1').write_text(
             "param($InputFile,$OutFile,$MeetingDir,$NotesClaim,$Project,$Model)\n"
+            "[IO.File]::Copy($InputFile, (Join-Path $MeetingDir 'notes-request.txt'))\n"
             "[IO.File]::Copy($env:SIDENOTE_TEST_NOTES, $OutFile, $true)\n",
             encoding='utf-8',
         )
@@ -305,11 +306,14 @@ function Invoke-HexCli {{
             folder = root / '100-1'
             folder.mkdir()
             (folder / 'system.wav').write_bytes(b'RIFF')
-            kept_transcript = b'[00:00:01.000] Them (English): Northwind kept transcript.\r\n'
+            kept_transcript = b'# Full English transcript\r\n\r\n[00:00:01.000] Them (English): Northwind kept transcript.\r\n'
             (folder / 'english-transcript.md').write_bytes(kept_transcript)
             result = self._run_english(root, scripts, appdata, docs, fake_bin, folder)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((folder / 'english-transcript.md').read_bytes(), kept_transcript)
+            request = (folder / 'notes-request.txt').read_text(encoding='utf-8-sig')
+            self.assertIn('## Transcript\n[00:00:01.000] Them (English): Northwind kept transcript.', request)
+            self.assertNotIn('Contoso translated line.', request)
             siblings = list(folder.glob('english-transcript.new-*.md'))
             self.assertEqual(len(siblings), 1, list(folder.iterdir()))
             self.assertIn('Contoso translated line.', siblings[0].read_text(encoding='utf-8'))
@@ -320,6 +324,22 @@ function Invoke-HexCli {{
             self.assertEqual(copies[0].read_bytes(), kept_transcript)
             self.assertEqual(list(folder.glob('*.bak')), [])
             self.assertEqual(list(folder.glob('*.tmp')), [])
+
+    def test_full_run_uses_transcript_created_during_translation(self):
+        with tempfile.TemporaryDirectory(prefix='sidenote-full-race-') as tmp:
+            root = Path(tmp)
+            raced = '[00:00:00.000] Them (English): Northwind raced transcript.\n'
+            fixture = self._prepare_english_fixture(root, run_real_render=True, race_transcript_text=raced)
+            folder = root / '100-1'
+            folder.mkdir()
+            (folder / 'system.wav').write_bytes(b'RIFF')
+            result = self._run_english(root, *fixture, folder)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((folder / 'english-transcript.md').read_bytes(), raced.encode())
+            request = (folder / 'notes-request.txt').read_text(encoding='utf-8-sig')
+            self.assertIn(raced.strip(), request)
+            self.assertNotIn('Contoso translated line.', request)
+            self.assertEqual(len(list(folder.glob('english-transcript.new-*.md'))), 1)
 
     def test_target_appearing_between_check_and_move_is_kept(self):
         with tempfile.TemporaryDirectory(prefix='sidenote-race-transcript-') as tmp:
