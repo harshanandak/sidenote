@@ -642,6 +642,7 @@ pub struct HexState {
     /// The note under the top bar, on every page: why Record or Stop failed.
     pub error: Option<&'static str>,
     pub(super) notes_error: Option<(String, &'static str)>,
+    pub(super) parts_unusable: bool,
     /// A notes message that carries a part's saved reason, so it cannot be `'static`.
     pub(super) parts_notice: Option<(String, String)>,
     pub(super) summary_refusal: Option<(String, &'static str)>,
@@ -745,6 +746,7 @@ impl Default for HexState {
             data_loading: false,
             error: None,
             notes_error: None,
+            parts_unusable: false,
             parts_notice: None,
             summary_refusal: None,
             row_errors: HashMap::new(),

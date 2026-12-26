@@ -1692,6 +1692,7 @@ impl State {
         match preparation {
             Ok(meeting_parts::PreparedNotes { folder, left_out }) => {
                 if !left_out.is_empty() {
+                    self.hex.parts_unusable = false;
                     self.hex.parts_notice = Some((id.clone(), left_out_notice(&left_out)));
                 }
                 let requested_parts = prepared.requested_parts;
@@ -1784,7 +1785,8 @@ impl State {
                         self.hex.error.take_if(|error| *error == WAIT_FOR_PARTS);
                     }
                     self.hex.notes_error.take_if(|(meeting, _)| meeting == &id);
-                    self.hex.parts_notice = Some((id, unusable_notice(parts)));
+                    self.hex.parts_unusable = true;
+                    self.hex.parts_notice = Some((id, unusable_notice(parts, &prepared)));
                     return false;
                 }
                 let message = if error.kind() == std::io::ErrorKind::WouldBlock {
@@ -1803,14 +1805,32 @@ impl State {
     }
 }
 
+impl State {
+    pub(in crate::ui) fn notes_blocked_by_parts(&self, id: &str) -> bool {
+        self.hex.parts_unusable
+            && self
+                .hex
+                .parts_notice
+                .as_ref()
+                .is_some_and(|(meeting, _)| meeting == id)
+    }
+}
+
+const AUDIO_FORMAT: &str = "SideNote couldn't read the audio to generate notes.";
+
 const NO_SAVED_REASON: &str = "the recorder saved no reason";
 
 fn first_reason(parts: &[meeting_parts::LeftOut]) -> &str {
-    parts
+    let reason = parts
         .iter()
         .find_map(|part| part.reason.as_deref())
-        .unwrap_or(NO_SAVED_REASON)
-        .trim_end_matches('.')
+        .unwrap_or(NO_SAVED_REASON);
+    if reason == hound::Error::InvalidSampleFormat.to_string() {
+        sidenote::listener::log(reason);
+        AUDIO_FORMAT
+    } else {
+        reason.trim_end_matches('.')
+    }
 }
 
 /// Said when notes go ahead without some parts.
@@ -1821,13 +1841,25 @@ fn left_out_notice(parts: &[meeting_parts::LeftOut]) -> String {
     };
     format!(
         "Notes leave out {which} that could not be used: {}.",
-        first_reason(parts)
+        first_reason(parts).trim_end_matches('.')
     )
 }
 
 /// Said when every part is final and none can be used.
-fn unusable_notice(parts: &[meeting_parts::LeftOut]) -> String {
-    format!("Notes can't be made: {}.", first_reason(parts))
+fn unusable_notice(parts: &[meeting_parts::LeftOut], meeting: &Meeting) -> String {
+    let reason = first_reason(parts);
+    if reason != AUDIO_FORMAT {
+        return format!("Notes can't be made: {reason}.");
+    }
+    if meeting.view_text(&core::meetings_dir()).is_ok_and(|text| {
+        core::parse_transcript(&text)
+            .iter()
+            .any(|line| !line.text.trim().is_empty())
+    }) {
+        format!("{reason} Open Transcript to see the saved text.")
+    } else {
+        reason.into()
+    }
 }
 
 #[cfg(test)]
@@ -2044,6 +2076,33 @@ mod left_out_tests {
         );
         rt.update(|s, _| s.generate_short_notes(&id));
         assert!(work.try_recv().is_ok());
+    }
+
+    #[test]
+    fn format_failure_only_points_to_saved_words() {
+        for words in [true, false] {
+            let _scope = crate::test_paths::scoped();
+            let (mut state, meeting) = state_with_paused_meeting();
+            for id in [FIRST, SECOND] {
+                write_part(
+                    id,
+                    "failed",
+                    Some(&hound::Error::InvalidSampleFormat.to_string()),
+                );
+                if !words {
+                    std::fs::remove_file(core::meetings_dir().join(id).join("transcript.ndjson"))
+                        .unwrap();
+                }
+            }
+            assert!(!state.generate_meeting_notes(meeting.clone(), true));
+            assert!(state.notes_blocked_by_parts(&meeting.id));
+            let expected = if words {
+                "SideNote couldn't read the audio to generate notes. Open Transcript to see the saved text."
+            } else {
+                AUDIO_FORMAT
+            };
+            assert_eq!(state.hex.parts_notice.unwrap().1, expected);
+        }
     }
 
     #[test]

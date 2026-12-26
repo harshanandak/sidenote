@@ -2054,6 +2054,38 @@ pub(super) mod install_tests {
     }
 
     #[test]
+    fn install_waits_for_the_edit_completion_event() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = ready_card();
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("device.json"),
+            serde_json::json!({"id": "1".repeat(32), "name": "Northwind"}).to_string(),
+        )
+        .unwrap();
+        rt.state.publish_edit(crate::ui::edit_worker::Job::Org {
+            store: sidenote::core::TaskStore::new(root.path().to_path_buf()),
+            run: Box::new(|store| {
+                store
+                    .update_org("o1", |org| org.name = "Northwind".into())
+                    .map(drop)
+            }),
+        });
+        assert_install(&mut rt, "Waiting for edits to save.");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while rt.state.edit_busy {
+            let event = rt
+                .state
+                .events_rx
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .expect("edit completion");
+            rt.update(|s, _| s.apply_event(event));
+        }
+        assert_eq!(rt.state.orgs.orgs["o1"].data.name, "Northwind");
+        assert_install(&mut rt, READY);
+    }
+
+    #[test]
     fn persisted_summary_states_yield_to_the_worker_lifetime() {
         let _scoped = crate::test_paths::scoped();
         let mut rt = ready_card();
