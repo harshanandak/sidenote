@@ -410,12 +410,16 @@ impl State {
         self.nav_done();
     }
 
-    pub fn open_chats(&mut self, id: Option<String>) {
+    pub(super) fn enter_chats_page(&mut self) {
         self.reset_navigation();
         self.sidebar_mode = core::SidebarMode::Chats;
         self.hub.open = Some(HubPage::Chats);
-        self.sync_active_chat(id);
         self.nav_done();
+    }
+
+    pub fn open_chats(&mut self, id: Option<String>) {
+        self.enter_chats_page();
+        self.sync_active_chat(id);
     }
 
     pub fn set_sidebar_mode(&mut self, mode: core::SidebarMode) {

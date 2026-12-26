@@ -1758,6 +1758,7 @@ impl State {
     }
 
     fn reset_navigation(&mut self) {
+        self.chats.cancel_read();
         let from = self.question_owner();
         self.cursor_gone = false;
         self.notes_return = None;
@@ -3778,6 +3779,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
     let mut changed = !s.asks.is_empty() && s.cancel_stale_asks(visibility);
     changed |= s.chats.cancel_visibility_stale_run(visibility);
     changed |= s.poll_meeting_switch();
+    changed |= s.poll_chat_read();
     // Keep timing log writes outside the event drain's budget.
     s.recording_timing.deferred = Some(Vec::new());
     let deadline = Instant::now() + Duration::from_millis(4);
