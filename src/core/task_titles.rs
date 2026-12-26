@@ -115,11 +115,14 @@ fn is_clock_colon(text: &str, index: usize) -> bool {
         && bytes.get(index + 1).is_some_and(u8::is_ascii_digit)
 }
 
+const OPENING_WRAPPERS: [char; 8] = ['(', '[', '<', '"', '\'', '`', '\u{201c}', '\u{2018}'];
+
 fn is_drive_colon(text: &str, index: usize) -> bool {
     let bytes = text.as_bytes();
     index > 0
         && bytes[index - 1].is_ascii_alphabetic()
         && text[..index - 1]
+            .trim_end_matches(OPENING_WRAPPERS)
             .chars()
             .next_back()
             .is_none_or(char::is_whitespace)
@@ -138,7 +141,7 @@ fn inside_link(text: &str, index: usize) -> bool {
         .find(char::is_whitespace)
         .map_or(text.len(), |i| index + i);
     let token = &text[token_start..token_end];
-    let trimmed_start = token.trim_start_matches(['(', '[', '<', '"', '\'']);
+    let trimmed_start = token.trim_start_matches(OPENING_WRAPPERS);
     let link_start = token_start + (token.len() - trimmed_start.len());
     let candidate = trimmed_start.trim_end_matches(['.', ',', ':', ';']);
     let link_end = link_start + candidate.len();
@@ -436,6 +439,38 @@ mod tests {
             (
                 "Open C:\\Reports\\March\\plan.xlsx and update the totals for operations",
                 "Open C:\\Reports\\March\\plan.xlsx",
+            ),
+            (
+                "Open \"C:\\Reports\\March\\plan.xlsx\" and update the totals for operations",
+                "Open \"C:\\Reports\\March\\plan.xlsx\"",
+            ),
+            (
+                "Open (C:\\Reports\\March\\plan.xlsx) and update the totals for operations",
+                "Open (C:\\Reports\\March\\plan.xlsx)",
+            ),
+            (
+                "Review 'D:/Shared/budget.xlsx' and send the comments to the finance team",
+                "Review 'D:/Shared/budget.xlsx'",
+            ),
+            (
+                "Open [C:\\Reports\\March\\plan.xlsx] and update the totals for operations",
+                "Open [C:\\Reports\\March\\plan.xlsx]",
+            ),
+            (
+                "Open \u{201c}C:\\Reports\\March\\plan.xlsx\u{201d} and update the totals for operations",
+                "Open \u{201c}C:\\Reports\\March\\plan.xlsx\u{201d}",
+            ),
+            (
+                "Open `C:\\Reports\\March\\plan.xlsx` and update the totals for operations",
+                "Open `C:\\Reports\\March\\plan.xlsx`",
+            ),
+            (
+                "Check \"A: confirm the totals with operations before Friday\"",
+                "Check \"A",
+            ),
+            (
+                "Review (A: confirm the totals with operations before Friday)",
+                "Review (A",
             ),
             (
                 "Open C:/Reports/March/plan.xlsx and update the totals for operations",
