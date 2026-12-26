@@ -72,7 +72,13 @@ pub fn return_key(origin: &str) -> String {
 pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
     let id = m.id.clone();
     let has_transcript = !m.lines.is_empty();
-    let template = if s.meeting_ui.summary_template_is_standard(&m.id) {
+    let template = if s.meeting_ui.instructions_pending {
+        if s.ai_notes.pending.is_some() {
+            "Loading..."
+        } else {
+            "Unavailable"
+        }
+    } else if s.meeting_ui.summary_template_is_standard(&m.id) {
         "Standard"
     } else {
         "Your instructions"

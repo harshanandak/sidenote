@@ -1065,7 +1065,11 @@ impl State {
             movement_mode: prefs.movement_mode,
             theme_choice_save_failed: false,
             annotations: annotations::Annotations::default().with_view(prefs.annotations_view),
-            meeting_ui: meeting::ReadingUi::new(&store.root),
+            meeting_ui: if previewing {
+                meeting::ReadingUi::preview(prefs.meeting_side_panel_open)
+            } else {
+                meeting::ReadingUi::new(&store.root)
+            },
             transcribe: Default::default(),
             people,
             companies,
