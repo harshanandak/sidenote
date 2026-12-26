@@ -640,7 +640,7 @@ impl State {
                 if core::recording_guard::receipt(&self.store.root, id)
                     == core::recording_guard::Eligibility::Short =>
             {
-                self.hex.notes_error.take_if(|(meeting, _)| meeting == id);
+                self.hex.notes_error.remove(id);
                 self.request_refresh();
             }
             _ => {
@@ -722,7 +722,7 @@ impl State {
             .as_deref()
             .map_or(owns_live, |selected| selected == id)
         {
-            self.hex.notes_error = Some((id.into(), message));
+            self.hex.notes_error.insert(id.into(), message);
         }
         true
     }
@@ -1171,7 +1171,7 @@ impl State {
             && core::file_reads::checked_metadata(&input.join("transcript.ndjson"))
                 .is_ok_and(|metadata| metadata.is_file());
         if !complete && missing.is_none() {
-            self.hex.notes_error = Some((id.clone(), PART_FINISHING_WAIT));
+            self.hex.notes_error.insert(id.clone(), PART_FINISHING_WAIT);
             return false;
         }
         if saved.notes == NotesIntent::Generate && missing.is_none() {
@@ -1188,7 +1188,9 @@ impl State {
             .and_then(|()| meeting.pause(&root))
             .is_err()
         {
-            self.hex.notes_error = Some((id.clone(), "Could not save paused meeting."));
+            self.hex
+                .notes_error
+                .insert(id.clone(), "Could not save paused meeting.");
             return false;
         }
         if let Some(live) = &mut self.live
@@ -1199,9 +1201,9 @@ impl State {
             live.pause_save_pending = false;
             live.stopped = Some(Instant::now());
         }
-        self.hex.notes_error.take_if(|(meeting, _)| meeting == id);
+        self.hex.notes_error.remove(id);
         if let Some(message) = missing {
-            self.hex.notes_error = Some((id.clone(), message));
+            self.hex.notes_error.insert(id.clone(), message);
         }
         self.request_refresh();
         true
@@ -1574,7 +1576,9 @@ impl State {
             if stop_pressed {
                 source.reject("refused reason=parts-pending");
             }
-            self.hex.notes_error = Some((rendered_id.into(), WAIT_FOR_PARTS));
+            self.hex
+                .notes_error
+                .insert(rendered_id.into(), WAIT_FOR_PARTS);
             return;
         }
         if let Some(active) = self.recorded_part(&meeting) {
@@ -1583,10 +1587,10 @@ impl State {
         }
         if meeting.phase == SavedPhase::Recording {
             source.reject("refused reason=changed");
-            self.hex.notes_error = Some((
+            self.hex.notes_error.insert(
                 rendered_id.into(),
                 "Pause the meeting before generating notes.",
-            ));
+            );
             return;
         }
         self.generate_meeting_notes(meeting, true);
@@ -1740,13 +1744,13 @@ impl State {
                     live.generate_after_pause = false;
                     self.hex.error = None;
                 }
-                self.hex.notes_error.take_if(|(meeting, _)| meeting == &id);
+                self.hex.notes_error.remove(&id);
                 self.request_refresh();
                 true
             }
             Err(error) => {
                 if let Some(message) = core::notes::queue::interruption_error(&error) {
-                    self.hex.notes_error = Some((id, message));
+                    self.hex.notes_error.insert(id, message);
                     if owns_live {
                         self.hex.error = Some(message);
                     }
@@ -1758,7 +1762,7 @@ impl State {
                     if owns_live {
                         self.hex.error.take_if(|error| *error == WAIT_FOR_PARTS);
                     }
-                    self.hex.notes_error.take_if(|(meeting, _)| meeting == &id);
+                    self.hex.notes_error.remove(&id);
                     self.hex.parts_unusable = true;
                     self.hex.parts_notice = Some((id, unusable_notice(parts, &prepared)));
                     return false;
@@ -1771,7 +1775,7 @@ impl State {
                 if owns_live {
                     self.hex.error = Some(message);
                 } else {
-                    self.hex.notes_error = Some((id, message));
+                    self.hex.notes_error.insert(id, message);
                 }
                 false
             }
@@ -1966,7 +1970,7 @@ mod left_out_tests {
             })),
         );
         assert!(!state.pending_notes_submissions.contains_key(&id));
-        assert!(state.hex.notes_error.is_none());
+        assert!(state.hex.notes_error.is_empty());
         assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
         (state, id, work)
     }

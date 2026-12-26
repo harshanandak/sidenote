@@ -292,8 +292,7 @@ pub(super) fn status_chip(
 ) -> Option<El> {
     let tab = main_tab(s, m);
     if matches!(tab, Tab::Transcript | Tab::Summary)
-        && let Some((id, message)) = &s.hex.notes_error
-        && id == &m.id
+        && let Some(message) = s.hex.notes_error.get(&m.id)
         && matches!(
             *message,
             core::notes::queue::MISSING_TEXT | core::notes::queue::MISSING_AUDIO
@@ -3070,7 +3069,7 @@ mod tests {
             "Generate must not retarget the live recording"
         );
         assert_eq!(
-            rt.state.hex.notes_error.as_ref().map(|(id, _)| id.as_str()),
+            rt.state.hex.notes_error.keys().next().map(String::as_str),
             Some(id.as_str()),
             "Generate must act on the shown meeting"
         );
