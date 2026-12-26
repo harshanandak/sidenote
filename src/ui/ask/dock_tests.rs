@@ -661,20 +661,20 @@ fn ask_placeholder_and_label_follow_every_page_and_real_scope() {
     });
     settle(&mut rt);
 
-    assert_ask_label(&rt, "Ask about your meetings", "home");
+    assert_ask_label(&rt, "Ask anything", "home");
 
     rt.update(|s, _| {
         s.go_meetings();
         s.filter = crate::ui::nav::Filter::All;
     });
     settle(&mut rt);
-    assert_ask_label(&rt, "Ask about your meetings", "notes-list");
+    assert_ask_label(&rt, "Ask anything", "notes-list");
 
     rt.update(|s, _| {
         s.filter = crate::ui::nav::Filter::Area("Operations".into());
     });
     settle(&mut rt);
-    assert_ask_label(&rt, "Ask about your meetings", "notes-area-unscoped");
+    assert_ask_label(&rt, "Ask anything", "notes-area-unscoped");
 
     rt.update(|s, tx| {
         s.filter = crate::ui::nav::Filter::All;
@@ -686,7 +686,7 @@ fn ask_placeholder_and_label_follow_every_page_and_real_scope() {
 
     rt.update(|s, _| s.set_ask_scope(true));
     settle(&mut rt);
-    assert_ask_label(&rt, "Ask about your meetings", "saved-meeting-all-scope");
+    assert_ask_label(&rt, "Ask anything", "saved-meeting-all-scope");
 
     rt.update(|s, _| s.set_ask_scope(false));
     settle(&mut rt);
@@ -696,10 +696,10 @@ fn ask_placeholder_and_label_follow_every_page_and_real_scope() {
         (
             "tasks",
             (|s: &mut State| s.set_view(crate::ui::tasks::View::Tasks)) as fn(&mut State),
-            "Ask about your meetings",
+            "Ask anything",
         ),
-        ("people", State::open_people, "Ask about your meetings"),
-        ("check", State::open_check, "Ask about your meetings"),
+        ("people", State::open_people, "Ask anything"),
+        ("check", State::open_check, "Ask anything"),
         ("memory", State::open_memory, "Ask about Memory"),
     ] {
         rt.update(|s, _| open(s));
@@ -757,7 +757,7 @@ fn ask_placeholder_and_label_follow_every_page_and_real_scope() {
 
     rt.update(|s, _| s.set_ask_scope(true));
     settle(&mut rt);
-    assert_ask_label(&rt, "Ask about your meetings", "live-recording-all-scope");
+    assert_ask_label(&rt, "Ask anything", "live-recording-all-scope");
 }
 
 #[test]
@@ -1499,7 +1499,7 @@ fn ask_scope_token_geometry_and_at_menu_bounds() {
             let (label, _) = ask_field_a11y(&rt);
             assert_eq!(
                 label.as_deref(),
-                Some("Ask about your meetings"),
+                Some("Ask anything"),
                 "{w}x{h} {mode:?}: input scope label"
             );
 
@@ -1976,6 +1976,55 @@ fn scoped_ask_stop_clear_poll_and_late_answer_isolation() {
 }
 
 #[test]
+fn project_ask_keeps_a_readable_token_and_fitting_placeholder() {
+    let _scoped = crate::test_paths::scoped();
+    let name = "Continental Maritime Logistics Platform Redesign 2026";
+    for width in [360.0, 1280.0] {
+        let mut state = State::new();
+        state.config.features.projects = true;
+        scene_agents(&mut state, ALL_AGENTS);
+        seed_scope_catalog(&mut state);
+        let id = "proj-atlas-111111";
+        state.areas.catalog.projects.get_mut(id).unwrap().name = name.into();
+        state.open_project_detail(Some(id.into()));
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (width, 900.0),
+            Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        settle(&mut rt);
+        let token = element(&rt, "ask-scope-token");
+        assert_eq!(
+            token.label.as_deref(),
+            Some(format!("Ask scope: {name}").as_str())
+        );
+        let text = format!("@{name}");
+        let prefix = format!("{}/", token.path);
+        let title = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                !e.exiting
+                    && e.path.starts_with(&prefix)
+                    && e.text.as_deref() == Some(text.as_str())
+            })
+            .unwrap();
+        assert!(title.rect[2] >= 110.0, "{width}: {:?}", title.rect);
+        assert!(token.rect[0] >= 0.0 && token.rect[0] + token.rect[2] <= width);
+        let expected = if width == 360.0 {
+            "Ask about this project".to_owned()
+        } else {
+            format!("Ask about {name}")
+        };
+        let (label, placeholder) = ask_field_a11y(&rt);
+        assert_eq!(label.as_deref(), Some(expected.as_str()));
+        assert_eq!(placeholder, Some(format!("\u{2009}{expected}")));
+    }
+}
+
+#[test]
 fn scoped_ask_defers_to_open_company_and_restores_on_close() {
     use sidenote::core::ask_scope::AskScope;
 
@@ -2225,5 +2274,52 @@ fn something_else_search_preserves_draft_and_focus() {
         assert!(rt.find("ask-at-menu").is_none());
         assert!(rt.state.question.focused);
         assert_eq!(rt.state.question.text, "Keep this draft");
+    }
+}
+
+#[test]
+fn ask_popovers_keep_the_dock_and_highlight_the_current_choice() {
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        let mut rt = home((1280.0, 900.0));
+        rt.update(|s, _| s.theme_mode = mode);
+        settle(&mut rt);
+        let p = theme::palette(mode.is_dark(rt.env().system_dark));
+        let dock = element(&rt, "ask-pill").rect;
+        assert_eq!(element(&rt, "ask-options-provider").rect[2], 16.0);
+        click(&mut rt, "ask-options");
+        assert_eq!(element(&rt, "ask-options").fill, p.sel);
+        assert_eq!(element(&rt, "ask-pill").rect, dock);
+        press(&mut rt, Key::Escape);
+        focus_question(&mut rt);
+        press(&mut rt, Key::Text("/".into()));
+        for (index, (name, icon)) in [
+            ("Follow-up email", &super::icons::ANNOTATIONS),
+            ("My tasks", &super::icons::LIST_TODO),
+            ("What did we decide?", &super::icons::MESSAGE_SQUARE),
+            ("Prep my next meeting", &super::icons::CALENDAR_CHECK),
+            ("Prompt library", &super::icons::PROMPTS),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let key = if index == 4 {
+                "ask-slash-library".to_owned()
+            } else {
+                format!("ask-slash-{index}")
+            };
+            let item = element(&rt, &key);
+            assert_eq!(item.label.as_deref(), Some(name));
+            assert_eq!(item.rect[3], 32.0);
+            assert_eq!(super::slash_icon(name).name, icon.name);
+        }
+        assert!(rt.find("ask-slash-4").is_none());
+        assert_eq!(element(&rt, "ask-slash-0").fill, p.sel);
+        assert_eq!(element(&rt, "ask-pill").rect, dock);
+        press(&mut rt, Key::Escape);
+        press(&mut rt, Key::Backspace);
+        press(&mut rt, Key::Text("@".into()));
+        assert_eq!(element(&rt, "ask-at-0").fill, p.sel);
+        assert_eq!(element(&rt, "ask-at-0").rect[3], 32.0);
+        assert_eq!(element(&rt, "ask-pill").rect, dock);
     }
 }

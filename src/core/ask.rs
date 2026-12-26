@@ -351,7 +351,8 @@ fn meeting_prompt(rules: &str, meeting: &Meeting, messages: &[Message]) -> Promp
 Conversation so far (answer the last message from Me):
 
 ",
-            meeting.summary_raw, meeting.transcript_raw
+            meeting.selected_summary_raw(),
+            meeting.transcript_raw
         ),
         messages,
     )

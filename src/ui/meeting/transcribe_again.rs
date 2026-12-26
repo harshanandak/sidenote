@@ -266,6 +266,48 @@ fn chosen(picker: &Picker, shown: &[Language]) -> Option<Language> {
     })
 }
 
+pub(in crate::ui) fn needs_check(m: &Meeting) -> bool {
+    m.device.is_none() && m.interrupted && m.lines.is_empty()
+}
+
+/// Whether notes must wait: the saved words are still being checked, or there are none to use.
+pub(in crate::ui) fn notes_blocked(s: &State, m: &Meeting) -> bool {
+    needs_check(m) && !words_saved(s, m)
+}
+
+/// Whether the check found words in the recording's folder, even when the page has no lines.
+pub(super) fn words_saved(s: &State, m: &Meeting) -> bool {
+    matches!(&s.transcribe.status, Some((id, status)) if id == &m.id && status.saved_words)
+}
+
+pub(in crate::ui) fn missing_reason(s: &State, m: &Meeting) -> Option<&'static str> {
+    if !needs_check(m) || s.selected.as_ref() != Some(&m.id) {
+        return None;
+    }
+    match &s.transcribe.status {
+        Some((id, status)) if id == &m.id => status.interruption,
+        _ => Some("Checking the recording…"),
+    }
+}
+
+pub(super) fn missing_notice(s: &State, m: &Meeting, message: &'static str, p: Palette) -> El {
+    let mut notice = col().gap(crate::ui::kit::tokens::Space::X8).child(
+        roles::SMALL
+            .wrap(message, p.ink)
+            .key("meeting-missing-transcript"),
+    );
+    if message == core::notes::queue::MISSING_TEXT {
+        let id = m.id.clone();
+        notice = notice.child(
+            button("Transcribe meeting", ButtonVariant::Neutral, p)
+                .key("meeting-transcribe")
+                .disabled(s.transcribe_busy().is_some())
+                .on_press(move |s: &mut State| s.pick_language(&id, "meeting-transcribe")),
+        );
+    }
+    notice
+}
+
 pub(super) fn menu_rows(s: &State, m: &Meeting, p: Palette) -> Vec<El> {
     let busy = s.transcribe_busy();
     let entry = |name: &str, key: &str| {
@@ -277,7 +319,7 @@ pub(super) fn menu_rows(s: &State, m: &Meeting, p: Palette) -> Vec<El> {
         }
     };
     let mut rows = Vec::new();
-    if retranscribe::has_audio(m) {
+    if missing_reason(s, m).is_none() && retranscribe::has_audio(m) {
         let (id, trigger) = (m.id.clone(), format!("more-meeting-{}-button", m.id));
         rows.push(
             entry("Transcribe in another language", "transcribe-again")
