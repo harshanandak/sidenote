@@ -1240,7 +1240,7 @@ fn unified_model_rows(s: &State, p: Palette, menu: &mut AskMenu) {
                             host.as_deref().unwrap_or("Connection"),
                             p,
                             None,
-                            Some(icons::provider_mark("auto")),
+                            Some(icons::provider_mark(options_provider(s))),
                             None,
                         )
                         .hover(p.chip)
@@ -1876,6 +1876,7 @@ fn pick_at_scope(s: &mut State, scope: AskScope, tx: &mut Tx) {
 
 fn mount_at_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
     if at_query(&s.question).is_none() {
+        s.ask_scroll.at_from_options.set(false);
         s.ask_scroll.at_dismissed.set(false);
         s.ask_scroll.at_index.set(0);
         return;
@@ -2069,6 +2070,24 @@ fn scope_token_all(s: &State) -> Option<bool> {
     (!s.companies.open && current != page).then_some(current)
 }
 
+fn open_scope_search(s: &mut State, tx: &mut Tx) {
+    s.ask_settings.scope_open = false;
+    if at_query(&s.question).is_none() || s.question.text.starts_with('/') {
+        let prefix = if s.question.text.is_empty() {
+            "@"
+        } else {
+            "@ "
+        };
+        s.question.set_selection(0, 0);
+        s.question.insert(prefix);
+        s.question.set_selection(1, 1);
+        s.ask_scroll.at_from_options.set(true);
+    }
+    s.ask_scroll.at_index.set(0);
+    s.ask_scroll.at_dismissed.set(false);
+    keep_question_focus(s, tx);
+}
+
 fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
     if !s.companies.open {
         let scoped = s.active_scoped_ask();
@@ -2106,6 +2125,14 @@ fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
             .h(DOCK_BUTTON)
             .on_press(|s: &mut State| s.set_ask_scope(true)),
         );
+        if !no_agent(s, s.asks.contains_key(&s.ask_key())) {
+            menu.item(
+                ask_menu_row("Something else", p, Some("@"))
+                    .key("ask-options-something-else")
+                    .h(DOCK_BUTTON)
+                    .on_press(open_scope_search),
+            );
+        }
     } else {
         menu.item(
             ask_menu_checked(ask_menu_row("This company", p, None), p, true)
@@ -2256,22 +2283,16 @@ fn agent_provider(agent: &str) -> &'static str {
 }
 
 fn options_provider(s: &State) -> &'static str {
-    if s.ask_settings.connection.settings.enabled {
-        return "auto";
+    let connection = &s.ask_settings.connection.settings;
+    if connection.enabled {
+        return match connection.endpoint() {
+            Ok(url) if core::provider::is_local(&url) => "local",
+            Ok(url) if url.host_str() == Some("openrouter.ai") => "openrouter",
+            Ok(_) => "chat-completions",
+            Err(_) => "auto",
+        };
     }
-    let pick = if s.ask_live_meeting() {
-        s.ask_settings.meeting_override.as_ref()
-    } else {
-        s.ask_settings.pick.as_ref()
-    };
-    let Some((name, _)) = pick else {
-        return "auto";
-    };
-    s.runners
-        .iter()
-        .find(|r| r.name == *name)
-        .map(|r| agent_provider(core::ask_options::agent_name(r)))
-        .unwrap_or("auto")
+    current_agent_name(s).map_or("auto", agent_provider)
 }
 
 pub(super) fn options_button(s: &State, p: Palette) -> El {
@@ -2903,6 +2924,7 @@ pub(super) struct DockScroll {
     slash_dismissed: Cell<bool>,
     at_index: Cell<usize>,
     at_dismissed: Cell<bool>,
+    at_from_options: Cell<bool>,
 }
 
 pub(super) fn forget_thread_place(s: &State) {
@@ -3429,6 +3451,9 @@ fn overlay_at(
                     if action == InputMenuAction::Pick {
                         let selected = s.ask_scroll.at_index.get().min(matches.len() - 1);
                         pick_at_scope(s, matches[selected].scope.clone(), tx);
+                    } else if e.key == Key::Escape && s.ask_scroll.at_from_options.replace(false) {
+                        remove_at_query(s);
+                        keep_question_focus(s, tx);
                     } else if matches!(e.key, Key::Up | Key::Down) {
                         let selected = s.ask_scroll.at_index.get();
                         tx.scroll_into_view_in("ask-at-scroll-area", format!("ask-at-{selected}"));
@@ -3634,6 +3659,16 @@ mod meeting_agent_tests {
         );
     }
     #[test]
+    fn company_scope_offers_only_the_current_company() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.companies.open = true;
+        let mut menu = AskMenu::default();
+        scope_choices(&state, super::super::theme::palette(false), &mut menu);
+        assert_eq!(menu.rows.len(), 1);
+    }
+
+    #[test]
     fn options_provider_mark_follows_the_explicit_pick() {
         crate::test_paths::isolate();
         let mut state = State::new();
@@ -3643,10 +3678,20 @@ mod meeting_agent_tests {
         state.runners = runners;
         state.ask_settings.connection.settings.enabled = false;
 
+        state.runner = None;
         assert_eq!(options_provider(&state), "auto");
         state.ask_settings.pick = Some(("Codex".into(), Some("gpt-6.1-terra".into())));
         assert_eq!(options_provider(&state), "codex");
         state.ask_settings.pick = None;
+        assert_eq!(options_provider(&state), "auto");
+        state.runner = Some("Codex".into());
+        assert_eq!(options_provider(&state), "codex");
+        state.ask_settings.connection.settings = core::provider::Settings::openrouter();
+        state.ask_settings.connection.settings.enabled = true;
+        assert_eq!(options_provider(&state), "openrouter");
+        state.ask_settings.connection.settings.base_url = core::provider::LOCAL_URL.into();
+        assert_eq!(options_provider(&state), "local");
+        state.ask_settings.connection.settings.base_url.clear();
         assert_eq!(options_provider(&state), "auto");
     }
 
