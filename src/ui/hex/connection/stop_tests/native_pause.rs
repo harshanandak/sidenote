@@ -36,7 +36,7 @@ macro_rules! paused_test {
     };
 }
 
-// Boxed: tests that reopen the app hold several runtimes, too large for one test thread's stack.
+/// Boxed: tests that reopen the app hold several runtimes, too large for one test thread's stack.
 fn runtime(state: State) -> Box<Runtime<State>> {
     let mut rt = Box::new(Runtime::with_text(
         state,
