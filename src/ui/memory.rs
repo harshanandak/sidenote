@@ -5367,7 +5367,6 @@ mod refresh_tests {
             render_memory_page(state, 1320.0)
         };
         let mut rt = launch();
-        let saved_all = sidenote::core::UiPrefs::load(root.path());
         rt.update(|s, _| {
             s.go_home();
             s.check_open = true;
@@ -5377,7 +5376,9 @@ mod refresh_tests {
         press_memory_button(&mut rt, "memory-view-Pending");
         assert!(sidenote::core::UiPrefs::load(root.path()).memory_pending);
         assert_eq!(launch().state.memory.tab, Tab::Review);
-        saved_all.save(root.path()).unwrap();
+        let mut other_window = sidenote::core::UiPrefs::load(root.path());
+        other_window.memory_pending = false;
+        other_window.save(root.path()).unwrap();
         press_memory_button(&mut rt, "memory-layout");
         press_memory_button(&mut rt, "memory-filter");
         select_memory_item(&mut rt, "Decisions (2)");
