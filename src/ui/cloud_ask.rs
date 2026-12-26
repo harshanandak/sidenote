@@ -91,9 +91,7 @@ impl State {
         }
     }
     pub(super) fn open_connection_settings(&mut self) {
-        let question = self.question.clone();
         self.open_hex();
-        self.question = question;
         super::hex::settings::navigate(self, super::hex::settings::Page::Helpers, 0);
         self.pending_scroll = Some(super::PendingScroll {
             key: "ask-connection".into(),

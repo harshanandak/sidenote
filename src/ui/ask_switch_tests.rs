@@ -2224,6 +2224,10 @@ fn cloud_recovery_discards_streamed_text_and_keeps_the_retry_question() {
 
     assert!(!rt.state.asks.contains_key(MEETING));
     assert!(rt.state.store.load(MEETING).unwrap().messages.is_empty());
+    assert!(rt.state.question.text.is_empty());
+    assert_no_ask_alert(&rt);
+
+    rt.update(|s, tx| s.select(MEETING, tx));
     assert_eq!(rt.state.question.text, STOP_QUESTION);
     assert_no_ask_alert(&rt);
 }
