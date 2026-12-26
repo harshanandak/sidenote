@@ -11,7 +11,7 @@ use std::{
 };
 
 pub(super) const FILE: &str = "summary-edits.json";
-pub(super) const STALE: &str = "This note line changed. Your changes are kept.";
+pub const STALE: &str = "This note line changed. Your changes are kept.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,7 +44,7 @@ impl Field {
         }
     }
 
-    pub(super) fn read(self, summary: &Value) -> Option<String> {
+    pub fn read(self, summary: &Value) -> Option<String> {
         let value = summary.pointer(&self.pointer())?;
         if self == Self::Context {
             let parts = value.as_array()?;
@@ -165,6 +165,42 @@ pub struct Save {
     pub text: String,
 }
 
+#[cfg(test)]
+thread_local! {
+    static SCAN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[derive(Default)]
+pub(super) struct ScanEdits(BTreeMap<String, Vec<Edit>>);
+
+impl ScanEdits {
+    pub(super) fn read(root: &Path) -> (Self, Option<String>) {
+        #[cfg(test)]
+        SCAN_READS.set(SCAN_READS.get() + 1);
+        let Ok((records, false)) = sync_state::load_report::<Records>(root, FILE) else {
+            return (
+                Self::default(),
+                Some("Could not read saved summary edits".into()),
+            );
+        };
+        let mut index = Self::default();
+        for edit in records.edits.into_values() {
+            if edit.base != edit.text {
+                index.0.entry(edit.meeting.clone()).or_default().push(edit);
+            }
+        }
+        (index, None)
+    }
+
+    pub(super) fn selected(&self, id: &str, raw: &str) -> Option<std::sync::Arc<str>> {
+        let edits = self.0.get(id)?;
+        let mut value = serde_json::from_str(raw).ok()?;
+        Store::overlay_edits(&mut value, edits)
+            .0
+            .then(|| value.to_string().into())
+    }
+}
+
 pub struct Store<'a> {
     root: &'a Path,
     folder: &'a Path,
@@ -213,12 +249,16 @@ impl<'a> Store<'a> {
             .collect())
     }
 
-    fn overlay_edits(summary: &mut Value, edits: Vec<Edit>) -> (bool, Vec<Edit>) {
+    fn overlay_edits<E: std::borrow::Borrow<Edit>>(
+        summary: &mut Value,
+        edits: impl IntoIterator<Item = E>,
+    ) -> (bool, Vec<E>) {
         let mut applied = false;
         let mut aside = Vec::new();
-        for edit in edits {
+        for item in edits {
+            let edit = item.borrow();
             if edit.field.read(summary).as_ref() != Some(&edit.base) {
-                aside.push(edit);
+                aside.push(item);
             } else if edit.text != edit.base
                 && let Some(value) = summary.pointer_mut(&edit.field.pointer())
             {
@@ -474,6 +514,87 @@ mod tests {
 
     fn edits_json(store: &Store) -> String {
         serde_json::to_string(&store.edits().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn scan_selects_saved_lines_once_and_leaves_detached_lines_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let local = root.join("meetings");
+        let folder = local.join("100-200");
+        let generated = json!({"title":"Original","topics":[{"title":"Budget","points":[{"text":"Zucchini"}]}],"custom":42});
+        for i in 100..112 {
+            let path = local.join(format!("{i}-200"));
+            std::fs::create_dir_all(&path).unwrap();
+            write_summary(&path, generated.clone());
+        }
+        let scan = || {
+            let _scope = crate::core::file_reads::Scope::begin();
+            let before = SCAN_READS.get();
+            let (meetings, errors) = crate::core::scan_catalog(root, &local, &root.join("peers"));
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_eq!(SCAN_READS.get(), before + 1);
+            assert_eq!(meetings.len(), 12);
+            assert!(
+                meetings
+                    .iter()
+                    .filter(|m| m.id != "100-200")
+                    .all(|m| m.summary.edited_raw.is_none())
+            );
+            meetings.into_iter().find(|m| m.id == "100-200").unwrap()
+        };
+        let original = scan();
+        let store = Store::new(root, &folder, "100-200");
+        let saves = [
+            (Field::Title, "Northwind"),
+            (Field::Heading(0), "Planning"),
+            (Field::Point(0, 0), "Orchard"),
+        ]
+        .map(|(field, text)| draft(field, store.current(field).unwrap(), text));
+        store.save_many(&saves).unwrap();
+        let loaded = scan();
+        assert_eq!(loaded.title, "Northwind");
+        assert_eq!(loaded.summary.topics[0].title, "Planning");
+        assert_eq!(loaded.summary.topics[0].points[0].text, "Orchard");
+        assert!(loaded.search_hit("orchard").is_some());
+        assert!(loaded.search_hit("zucchini").is_none());
+        assert_eq!(loaded.summary_raw, original.summary_raw);
+        let selected: Value = serde_json::from_str(loaded.selected_summary_raw()).unwrap();
+        assert_eq!(selected["custom"], 42);
+        assert_eq!(selected["title"], "Northwind");
+        assert_eq!(
+            std::fs::read(folder.join("english-summary.json")).unwrap(),
+            generated.to_string().as_bytes()
+        );
+        std::fs::write(
+            folder.join("manifest.json"),
+            br#"{"title":"Contoso","title_source":"user"}"#,
+        )
+        .unwrap();
+        let mut next = generated;
+        next["topics"][0]["points"][0]["text"] = json!("Revised");
+        write_summary(&folder, next);
+        let refreshed = scan();
+        assert_eq!(refreshed.title, "Contoso");
+        assert_eq!(refreshed.summary.topics[0].title, "Planning");
+        assert_eq!(refreshed.summary.topics[0].points[0].text, "Revised");
+    }
+
+    #[test]
+    fn unreadable_edits_warn_without_losing_meetings() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let local = root.join("meetings");
+        for id in ["100-200", "101-200"] {
+            let folder = local.join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            write_summary(&folder, json!({"title":"Original"}));
+        }
+        std::fs::write(root.join(FILE), b"broken").unwrap();
+        let (meetings, errors) = crate::core::scan_catalog(root, &local, &root.join("peers"));
+        assert_eq!(meetings.len(), 2);
+        assert!(meetings.iter().all(|m| m.title == "Original"));
+        assert!(errors.iter().any(|e| e.contains("saved summary edits")));
     }
 
     #[test]

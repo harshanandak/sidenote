@@ -377,6 +377,9 @@ enum CitationOrigin {
     Page(nav::Page),
     Meeting { id: String, all: bool },
     Live { recording_id: u64, all: bool },
+    Annotations { notebook: Option<String> },
+    Diary(Box<check::CitationView>),
+    Memory(memory::CitationView),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -562,6 +565,8 @@ pub struct State {
     /// The chat whose toast action hands a running answer to the newly picked agent.
     pub ask_switch_toast: Option<String>,
     /// The Ctrl+K palette, and what is typed in its box.
+    finder_index: Option<refresh::SearchCandidate>,
+    finder_fallback: Option<std::sync::Arc<core::SearchIndex>>,
     pub finder: Option<finder::Finder>,
     pub finder_query: TextEdit,
     pub highlight: Option<usize>,
@@ -1124,6 +1129,8 @@ impl State {
             delete_ui: meeting_delete::DeleteUi::default(),
             toast: None,
             ask_switch_toast: None,
+            finder_index: None,
+            finder_fallback: None,
             finder: None,
             finder_query: TextEdit::new(""),
             highlight: None,
@@ -1295,6 +1302,14 @@ impl State {
     }
 
     fn load_saved(&mut self) {
+        if let Some(id) = self
+            .current()
+            .filter(|m| meeting::transcribe_again::needs_check(m))
+            .map(|m| m.id.clone())
+        {
+            self.begin_meeting_switch(&id);
+            return;
+        }
         self.meeting_switch.cancel();
         if let Some(handle) = &self.scan_tx {
             handle.invalidate_transcript();
@@ -2136,11 +2151,15 @@ impl State {
             );
             return;
         };
+        self.jump_line(line, Some(origin), tx);
+    }
+
+    fn jump_line(&mut self, line: usize, origin: Option<String>, tx: &mut Tx) {
         self.transcript_original = false;
         self.meeting_tab = meeting::Tab::Transcript;
         self.transcript_filter = TextEdit::new("");
         self.highlight = Some(line);
-        self.back = Some(origin);
+        self.back = origin;
         self.pending_scroll = Some(PendingScroll {
             key: format!("line-{line}"),
             center: true,
@@ -2204,7 +2223,7 @@ impl State {
                 all: self.ask_settings.live_all,
             }
         } else {
-            CitationOrigin::Page(self.page())
+            self.capture_page_origin()
         };
         let mut returns = std::mem::take(&mut self.citation_returns);
         self.select(id, tx);
@@ -2214,6 +2233,17 @@ impl State {
         self.back = Some(origin.clone());
         returns.push((origin, page));
         self.citation_returns = returns;
+    }
+
+    fn capture_page_origin(&self) -> CitationOrigin {
+        match self.page() {
+            nav::Page::Annotations => CitationOrigin::Annotations {
+                notebook: self.annotations.selected_notebook().map(str::to_owned),
+            },
+            nav::Page::Check => CitationOrigin::Diary(Box::new(self.check_citation_view())),
+            nav::Page::Memory => CitationOrigin::Memory(self.memory_citation_view()),
+            page => CitationOrigin::Page(page),
+        }
     }
 
     /// Returns to the page an Ask answer was asked on after opening its citation, with the
@@ -2262,7 +2292,18 @@ impl State {
         });
     }
 
+    fn returns_to_summary(&self) -> bool {
+        self.meeting_tab == meeting::Tab::Transcript
+            && self
+                .back
+                .as_deref()
+                .is_some_and(|key| key.starts_with("pt-") || key.starts_with("todo-"))
+    }
+
     fn returns_to_answer(&self) -> bool {
+        if self.returns_to_summary() {
+            return false;
+        }
         !self.citation_returns.is_empty()
             || self
                 .back
@@ -2285,12 +2326,28 @@ impl State {
             });
             return;
         }
-        if let Some((key, origin)) = self.citation_returns.pop() {
+        if self.returns_to_answer()
+            && let Some((key, origin)) = self.citation_returns.pop()
+        {
             let returns = std::mem::take(&mut self.citation_returns);
             self.reset_navigation();
             let live_id = self.live.as_ref().map(|live| live.recording_id);
             match origin {
                 CitationOrigin::Page(page) => self.restore_citation_origin(page),
+                CitationOrigin::Annotations { notebook } => {
+                    self.open_annotations();
+                    if self.annotations.restore_notebook(notebook) {
+                        self.load_book_images();
+                    }
+                }
+                CitationOrigin::Diary(view) => {
+                    self.open_check_with(Some(*view));
+                    self.nav_done();
+                }
+                CitationOrigin::Memory(view) => {
+                    self.open_memory_with(Some(view));
+                    self.nav_done();
+                }
                 CitationOrigin::Meeting { id, all } if self.meetings.iter().any(|m| m.id == id) => {
                     self.select(&id, tx);
                     self.set_ask_scope(all);
@@ -2314,13 +2371,13 @@ impl State {
             self.return_to_answer(key);
             return;
         }
+        let summary = self.returns_to_summary();
         let Some(origin) = self.back.take() else {
             return;
         };
-        if self.meeting_tab == meeting::Tab::Transcript
-            && (origin.starts_with("pt-") || origin.starts_with("todo-"))
-        {
+        if summary {
             self.meeting_tab = meeting::Tab::Summary;
+            self.back = self.citation_returns.last().map(|(key, _)| key.clone());
         }
         if !self.meeting_ui.tabs {
             tx.scroll_key_to(meeting::reading::return_key(&origin), self.jump_offset());
@@ -3087,6 +3144,7 @@ impl State {
                 };
                 let refresh::Data {
                     mut meetings,
+                    search_index,
                     mut text_stamps,
                     note_catalog_read,
                     short_recordings,
@@ -3308,6 +3366,8 @@ impl State {
                     let _speakers = perf::part(perf::Source::Speakers);
                     self.refresh_speaker_suggestions();
                 }
+                self.finder_index = search_index;
+                self.finder_refresh();
                 self.meeting_switch.remember(saved, result.generation);
                 observe_refreshed(RefreshedStage::Snapshot);
             }
@@ -3815,6 +3875,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         *now = clock;
     }
     let (mut changed, _) = apply_pending(s, headless, tx);
+    changed |= s.finder_poll(tx);
     changed |= s.sync_partial_summary();
     changed |= s.refresh_list_on_new_day();
     if let Some(handle) = &s.scan_tx {

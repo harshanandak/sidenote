@@ -70,7 +70,10 @@ fn path(root: &Path, id: &str) -> io::Result<PathBuf> {
 }
 pub fn read(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
     let path = path(root, id)?;
-    read_record(id, file_reads::read(&path, file_reads::SUMMARY_MAX))
+    read_record(
+        id,
+        file_reads::read_published(&path, file_reads::SUMMARY_MAX),
+    )
 }
 fn read_locked(record: &Path, id: &str) -> io::Result<Option<Meeting>> {
     use super::meeting_router::inputs::Snapshot;

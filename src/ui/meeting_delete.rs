@@ -359,7 +359,9 @@ impl State {
             return cached.map(Cow::Borrowed);
         }
         let folder = core::meeting_parts::inputs(&self.store.root).join(id);
-        Meeting::load_pending(&folder).ok().map(Cow::Owned)
+        Meeting::load_pending_generated(&folder)
+            .ok()
+            .map(Cow::Owned)
     }
 
     pub(super) fn deleting_meeting(&self) -> Option<&str> {
@@ -753,9 +755,7 @@ impl State {
         self.rebuild_nav();
         self.refresh_list();
         self.rebuild_tasks();
-        if self.finder.is_some() {
-            self.finder_changed();
-        }
+        self.finder_refresh();
         self.request_refresh();
     }
 

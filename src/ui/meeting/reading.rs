@@ -83,7 +83,7 @@ pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
             crate::ui::annotations::move_note_meeting_row(s, &m.id, &trigger, p)
         })
         .flatten();
-    menu.children(move_row)
+    menu.children(personal::summary::actions(s, m, p)).children(move_row)
     .children(m.timed().then(|| {
         widgets::menu_row("Go to time", p, None, None, None)
             .key("transcript-time-toggle")
@@ -249,7 +249,7 @@ fn view_switch(s: &State, k: &Kit, m: &Meeting, p: Palette) -> El {
                 .enumerate()
                 .map(|(pos, (index, tab, name, key))| {
                     let on = tab == current;
-                    let enabled = tab != Tab::Transcript || !m.lines.is_empty();
+                    let enabled = tab != Tab::Transcript || super::transcript_available(s, m);
                     let mut control = row()
                         .key(key.to_owned())
                         .role("radio")
@@ -302,18 +302,8 @@ pub(super) fn status_chip(
     layer: &mut Vec<El>,
 ) -> Option<El> {
     let tab = main_tab(s, m);
-    if matches!(tab, Tab::Transcript | Tab::Summary)
-        && let Some(message) = s.hex.notes_error.get(&m.id)
-        && matches!(
-            *message,
-            core::notes::queue::MISSING_TEXT | core::notes::queue::MISSING_AUDIO
-        )
-    {
-        return Some(
-            roles::SMALL
-                .wrap(*message, p.ink)
-                .key("meeting-missing-transcript"),
-        );
+    if let Some(message) = super::transcribe_again::missing_reason(s, m) {
+        return Some(super::transcribe_again::missing_notice(s, m, message, p));
     }
     let status = s
         .transcribe
@@ -350,10 +340,14 @@ pub(super) fn status_chip(
     if tab != Tab::Summary {
         return (tab == Tab::Transcript && limited).then(warning);
     }
+    let stale = || {
+        core::export::stale_notes_notice(m)
+            .map(|text| roles::SMALL.wrap(text, p.soft).key("meeting-stale-notes"))
+    };
     let english = english_only(s, m);
     let engine = notes_status::meeting_engine_message(s, m);
     if !english && engine.is_none() {
-        return limited.then(warning);
+        return limited.then(warning).or_else(stale);
     }
     fn toggle_status(s: &mut State, tx: &mut Tx) {
         s.meeting_ui.status_open = !s.meeting_ui.status_open;
@@ -389,7 +383,7 @@ pub(super) fn status_chip(
             .px(8.0)
             .py(4.0)
             .gap(2.0)
-            .children(limited.then(warning))
+            .children(limited.then(warning).or_else(stale))
             .children(english.then(|| {
                 roles::SMALL
                     .wrap(ENGLISH_ONLY, p.ink)
@@ -689,7 +683,10 @@ pub(in crate::ui) fn saved_generate_offered(s: &State, m: &Meeting) -> bool {
     if s.selected.as_deref() != Some(m.id.as_str())
         || s.notes_blocked_by_parts(&m.id)
         || m.device.is_some()
-        || (m.lines.is_empty() && !notes_status::ready_to_generate(s, m))
+        || super::transcribe_again::notes_blocked(s, m)
+        || (m.lines.is_empty()
+            && !super::transcribe_again::words_saved(s, m)
+            && !notes_status::ready_to_generate(s, m))
         || s.ai_notes.pending.is_some()
         || s.notes_request_problem().is_some()
         || notes_status::job_in_progress(s, m)
@@ -715,6 +712,15 @@ fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
         return crate::ui::kit::empty_state::empty_state(
             "No summary yet",
             format!("This meeting was recorded on {device}. Make its notes there."),
+            None,
+            p,
+        )
+        .key("meeting-empty-summary");
+    }
+    if m.lines.is_empty() && !super::transcribe_again::words_saved(s, m) {
+        return crate::ui::kit::empty_state::empty_state(
+            "No summary yet",
+            "There is no transcript to summarise yet.",
             None,
             p,
         )
@@ -746,6 +752,9 @@ fn narrative(
     sections: &mut Vec<sections::Section>,
 ) -> El {
     let mut body = col().key("summary-top").w_full().gap(0.0);
+    if main_tab(s, m) == Tab::Transcript {
+        return body;
+    }
     if main_tab(s, m) == Tab::Notes {
         return body
             .children(personal::action(s, m, p))
@@ -831,7 +840,16 @@ fn narrative(
         );
     }
     if (!m.has_summary() && draft.is_none()) || !summary_has_content(summary, !steps.is_empty()) {
-        if s.notes_blocked_by_parts(&m.id) || notes_status::job_in_progress(s, m) || error_first {
+        if super::transcribe_again::missing_reason(s, m).is_some()
+            || (m.lines.is_empty()
+                && matches!(
+                    s.hex.notes_error.get(&m.id).copied(),
+                    Some(core::notes::queue::MISSING_TEXT | core::notes::queue::MISSING_AUDIO)
+                ))
+            || s.notes_blocked_by_parts(&m.id)
+            || notes_status::job_in_progress(s, m)
+            || error_first
+        {
             return body;
         }
         return body.child(bottom_banner.unwrap_or_else(|| empty_summary(s, m, p)));
@@ -1654,7 +1672,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let strip = frame.strip;
     let side = frame.side;
     let phone = frame.phone;
-    let transcript = s.meeting_tab == Tab::Transcript;
+    let transcript = s.meeting_tab == Tab::Transcript && !super::transcribe_again::needs_check(m);
     let steps_open = main_tab(s, m) == Tab::Steps;
     let yield_thread = transcript
         && transcript_yields_thread(
@@ -3837,6 +3855,212 @@ mod tests {
     }
 
     #[test]
+    fn stale_notes_only_warn_on_summary_and_yield_to_interruption() {
+        let _scoped = crate::test_paths::scoped();
+        let id = header_fixture(100101, false, true, None);
+        for size in HEADER_VIEWPORTS {
+            let mut rt = reading_page_at(Some(&id), size, None);
+            press_visible(&mut rt, "segment0");
+            assert_eq!(element(&rt, "meeting-status-slot").rect[3], 0.0);
+            rt.update(|s, _| {
+                let m = s.meetings.iter_mut().find(|m| m.id == id).unwrap();
+                m.notes_freshness.summary = core::notes::freshness::Freshness::Stale {
+                    made_from: "previous".into(),
+                };
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            let line = element(&rt, "meeting-stale-notes");
+            assert_eq!(
+                line.text.as_deref(),
+                Some("These notes were made before the transcript changed.")
+            );
+            let [x, _, width, height] = line.rect;
+            assert!(x >= 0.0 && x + width <= size.0 + 1.0 && height > 0.0);
+            press_visible(&mut rt, "meeting-transcript");
+            section_absent(&rt, "meeting-stale-notes");
+            press_visible(&mut rt, "segment0");
+            rt.update(|s, _| {
+                s.meetings
+                    .iter_mut()
+                    .find(|m| m.id == id)
+                    .unwrap()
+                    .interrupted = true;
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            element(&rt, "meeting-interrupted");
+            section_absent(&rt, "meeting-stale-notes");
+        }
+    }
+
+    #[test]
+    fn interrupted_recording_offers_only_the_action_its_input_supports() {
+        if reading_test_in_parent("interrupted_recording_offers_only_the_action_its_input_supports")
+        {
+            return;
+        }
+        use sidenote::core::notes::queue::{MISSING_AUDIO, MISSING_TEXT};
+        for (index, audio, words, export, expected) in [
+            (18731, true, false, false, Some(MISSING_TEXT)),
+            (18732, false, false, false, Some(MISSING_AUDIO)),
+            (18733, true, true, true, None),
+            (18735, true, true, false, None),
+        ] {
+            let id = title_only_generate_fixture(index);
+            let folder = core::meetings_dir().join(&id);
+            std::fs::write(
+                folder.join("manifest.json"),
+                r#"{"status":"interrupted","duration_ms":60000,"title":"Library open house"}"#,
+            )
+            .unwrap();
+            if audio {
+                std::fs::write(folder.join("system.wav"), [0u8; 64]).unwrap();
+            }
+            if words {
+                std::fs::write(
+                    folder.join("transcript.ndjson"),
+                    r#"{"text":"Bring the maps."}"#,
+                )
+                .unwrap();
+            }
+            if !export {
+                std::fs::remove_file(folder.join("english-transcript.md")).unwrap();
+            }
+            let mut rt = reading_page_at(Some(&id), (1280.0, 900.0), None);
+            configure_claude(&mut rt);
+            if !export {
+                rt.update(|s, _| s.finish_meeting_switch());
+                settle_reading(&mut rt);
+            }
+            let check = |rt: &Runtime<State>| {
+                let text = rt
+                    .elements()
+                    .into_iter()
+                    .filter(|e| !e.exiting)
+                    .filter_map(|e| e.text)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                assert_eq!(text.contains("Your transcript is saved."), words, "{text}");
+                assert_eq!(rt.find("meeting-generate").is_some(), words);
+                assert_eq!(
+                    rt.elements()
+                        .iter()
+                        .filter(|e| !e.exiting && e.key.as_deref() == Some("meeting-transcribe"))
+                        .count(),
+                    usize::from(audio && !words)
+                );
+                assert!(!text.contains("Checking the recording…"), "{text}");
+                if let Some(reason) = expected {
+                    assert_eq!(text.matches(reason).count(), 1, "{text}");
+                    assert!(!text.contains("Generate notes"), "{text}");
+                } else {
+                    assert_eq!(
+                        element(rt, "meeting-generate").label.as_deref(),
+                        Some("Generate notes")
+                    );
+                    assert!(text.contains(core::export::INTERRUPTED));
+                }
+            };
+            check(&rt);
+            if let Some(reason) = expected {
+                press_visible(&mut rt, "meeting-transcript");
+                assert_eq!(rt.state.meeting_tab, Tab::Transcript);
+                check(&rt);
+                rt.update(|s, _| {
+                    s.hex.notes_error.insert(id.clone(), reason);
+                    s.meetings.iter_mut().find(|m| m.id == id).unwrap().notes =
+                        "Bring maps.".into();
+                });
+                settle_reading(&mut rt);
+                check(&rt);
+                rt.update(|s, _| s.set_meeting_tab(Tab::Notes));
+                settle_reading(&mut rt);
+                assert_eq!(rt.state.meeting_tab, Tab::Notes);
+                check(&rt);
+                if audio {
+                    press_visible(&mut rt, "meeting-transcribe");
+                    assert!(rt.state.transcribe.picker.is_some());
+                }
+            }
+        }
+        let id = title_only_generate_fixture(18736);
+        let folder = core::meetings_dir().join(&id);
+        std::fs::write(folder.join("manifest.json"), r#"{"status":"interrupted"}"#).unwrap();
+        std::fs::create_dir(folder.join("transcript.ndjson")).unwrap();
+        let status = core::retranscribe::recording_status(&id);
+        assert_eq!(
+            status.interruption,
+            Some(core::notes::queue::INPUT_UNREADABLE)
+        );
+        assert!(!status.saved_words);
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn multipart_interruption_keeps_the_recording_error() {
+        if reading_test_in_parent("multipart_interruption_keeps_the_recording_error") {
+            return;
+        }
+        let id = title_only_generate_fixture(18734);
+        let folder = core::meetings_dir().join(&id);
+        std::fs::remove_file(folder.join("english-transcript.md")).unwrap();
+        std::fs::write(
+            folder.join("manifest.json"),
+            r#"{"status":"interrupted","duration_ms":60000,"title":"Library open house"}"#,
+        )
+        .unwrap();
+        let mut rt = reading_page_at(Some(&id), (1280.0, 900.0), None);
+        rt.state.finish_meeting_switch();
+        meeting_parts::Meeting {
+            id: id.clone(),
+            phase: meeting_parts::Phase::Ended,
+            parts: (1..=2)
+                .map(|i| meeting_parts::Part {
+                    id: format!("{id}-{i}"),
+                    started_ms: i,
+                    duration_ms: 30000,
+                })
+                .collect(),
+            ..Default::default()
+        }
+        .save(&core::state_dir())
+        .unwrap();
+        rt.update(|s, _| {
+            s.begin_meeting_switch(&id);
+            s.finish_meeting_switch();
+            assert!(s.current().unwrap().interrupted);
+            assert!(
+                super::super::transcribe_again::missing_reason(s, s.current().unwrap()).is_none()
+            );
+        });
+        configure_claude(&mut rt);
+        section_absent(&rt, "meeting-generate");
+        assert!(!rt.elements().iter().any(|e| {
+            e.text
+                .as_deref()
+                .is_some_and(|t| t.contains("Your transcript is saved"))
+        }));
+        for reason in [
+            core::notes::queue::MISSING_TEXT,
+            core::notes::queue::MISSING_AUDIO,
+        ] {
+            rt.update(|s, _| {
+                s.hex.notes_error.insert(id.clone(), reason);
+            });
+            settle_reading(&mut rt);
+            assert_eq!(
+                rt.elements()
+                    .iter()
+                    .filter(|e| !e.exiting && e.text.as_deref() == Some(reason))
+                    .count(),
+                1
+            );
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
     fn interrupted_notice_on_both_reading_tabs() {
         let _scoped = crate::test_paths::scoped();
         let id = header_fixture(8901, false, true, None);
@@ -4135,6 +4359,138 @@ mod tests {
         assert_eq!(rt.state.transcript_filter.text, "maps");
         assert!(rt.find("line-0").is_some());
         section_absent(&rt, "line-1");
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn summary_editor_preserves_generated_notes_and_unsaved_text() {
+        if reading_test_in_parent("summary_editor_preserves_generated_notes_and_unsaved_text") {
+            return;
+        }
+        fn submit(rt: &mut Runtime<State>) {
+            press_visible(rt, "personal-save");
+            rt.update(|s, _| {
+                while s.personal.busy {
+                    let event = s
+                        .events_rx
+                        .recv_timeout(std::time::Duration::from_secs(5))
+                        .unwrap();
+                    s.apply_event(event);
+                }
+            });
+            settle_reading(rt);
+        }
+        fn change(rt: &mut Runtime<State>, text: &str) {
+            rt.update(|s, _| *s.personal.summary.as_mut().unwrap().first() = TextEdit::new(text));
+            settle_reading(rt);
+        }
+        let empty = header_fixture(848, false, false, None);
+        let mut empty_page = reading_page_at(Some(&empty), (1280., 844.), None);
+        press_visible(&mut empty_page, &format!("more-meeting-{empty}-button"));
+        assert!(
+            !empty_page
+                .elements()
+                .into_iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("summary-edit"))
+        );
+        drop(empty_page);
+        let id = header_fixture(847, false, true, None);
+        let folder = core::meetings_dir().join(&id);
+        let path = folder.join("english-summary.json");
+        let original = std::fs::read(&path).unwrap();
+        let menu = format!("more-meeting-{id}-button");
+        for width in [390., 1280.] {
+            let mut rt = reading_page_at(Some(&id), (width, 844.), None);
+            press_visible(&mut rt, &menu);
+            assert!(
+                !rt.elements()
+                    .into_iter()
+                    .any(|e| !e.exiting && e.key.as_deref() == Some("summary-revert"))
+            );
+            rt.update(|s, _| {
+                s.ai_notes
+                    .jobs
+                    .insert(id.clone(), notes_status::Job::queued());
+            });
+            settle_reading(&mut rt);
+            assert!(
+                !rt.elements()
+                    .into_iter()
+                    .any(|e| !e.exiting && e.key.as_deref() == Some("summary-edit"))
+            );
+            rt.update(|s, _| {
+                s.ai_notes.jobs.remove(&id);
+            });
+            settle_reading(&mut rt);
+            press_visible(&mut rt, "summary-edit");
+            for key in [
+                "summary-input-context-0",
+                "personal-cancel",
+                "personal-save",
+            ] {
+                let [x, _, w, _] = element(&rt, key).rect;
+                assert!(x >= 0. && w > 0. && x + w <= width + 0.5);
+            }
+            press_visible(&mut rt, "personal-cancel");
+            assert!(rt.state.personal.summary.is_none());
+            press_visible(&mut rt, &menu);
+            press_visible(&mut rt, "summary-edit");
+            change(&mut rt, "Discard this");
+            rt.update(|s, _| assert!(!s.personal.allow_quit()));
+            settle_reading(&mut rt);
+            press_visible(&mut rt, "personal-keep");
+            press_visible(&mut rt, "personal-cancel");
+            press_visible(&mut rt, "personal-discard");
+            assert_eq!(
+                rt.state.current().unwrap().summary.context[0],
+                "Set up the library open house."
+            );
+            press_visible(&mut rt, &menu);
+            press_visible(&mut rt, "summary-edit");
+            change(&mut rt, "  ");
+            submit(&mut rt);
+            assert!(rt.state.personal.dirty());
+            change(&mut rt, "Northwind");
+            submit(&mut rt);
+            assert_eq!(rt.state.current().unwrap().summary.context[0], "Northwind");
+            assert_eq!(
+                Meeting::load(&folder).unwrap().summary.context[0],
+                "Northwind"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            press_visible(&mut rt, &menu);
+            press_visible(&mut rt, "summary-revert");
+            assert_eq!(
+                Meeting::load(&folder).unwrap().summary.context[0],
+                "Northwind"
+            );
+            submit(&mut rt);
+            assert!(Meeting::load(&folder).unwrap().summary.edited_raw.is_none());
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            press_visible(&mut rt, &menu);
+            press_visible(&mut rt, "summary-edit");
+            change(&mut rt, "Contoso");
+            std::fs::remove_file(&path).unwrap();
+            submit(&mut rt);
+            rt.update(|s, _| {
+                assert_eq!(s.personal.summary.as_mut().unwrap().first().text, "Contoso")
+            });
+            std::fs::write(&path, r#"{"context":["Fabrikam"]}"#).unwrap();
+            submit(&mut rt);
+            assert!(
+                text_under(&rt, "personal-dialog")
+                    .iter()
+                    .any(|t| t.contains("notes changed"))
+            );
+            rt.update(|s, _| {
+                assert_eq!(s.personal.summary.as_mut().unwrap().first().text, "Contoso")
+            });
+            assert_eq!(
+                Meeting::load(&folder).unwrap().summary.context[0],
+                "Fabrikam"
+            );
+            std::fs::write(&path, &original).unwrap();
+        }
         isolated_process::acknowledge_pass();
     }
 
