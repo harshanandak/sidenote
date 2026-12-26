@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::kit::dialog::field_frame;
 use crate::ui::widgets::menu_row;
 use serde_json::Value;
 use sidenote::core::summary_edits::{Field, Line, STALE, Save, Store, SummaryVersion};
@@ -147,6 +148,7 @@ impl Draft {
             .w_full()
             .h(roles::READ.lh * 12.)
             .gap(Space::X8)
+            .pr(Space::X16)
             .scroll(rune::ScrollSpec {
                 stick_bottom: false,
             });
@@ -157,21 +159,27 @@ impl Draft {
                 } else {
                     entry.label.clone()
                 };
-                form = form.child(roles::READ.wrap(label.clone(), p.soft)).child(
-                    rune::text_input(input, roles::READ.style())
-                        .key(format!("summary-input-{}-{j}", entry.field.id()))
-                        .label(label)
-                        .w_full()
-                        .min_h(roles::READ.lh)
-                        .color(p.body)
-                        .on_edit(move |s: &mut State| {
-                            &mut s.personal.summary.as_mut().unwrap().entries[i].inputs[j]
-                        })
-                        .read_only(locked),
-                );
+                form = form
+                    .child(roles::READ.wrap(label.clone(), p.soft))
+                    .child(field_frame(
+                        col().w_full().padding(Space::X8).child(
+                            rune::text_input(input, roles::READ.style())
+                                .key(format!("summary-input-{}-{j}", entry.field.id()))
+                                .label(label)
+                                .w_full()
+                                .min_h(roles::READ.lh)
+                                .color(p.body)
+                                .on_edit(move |s: &mut State| {
+                                    &mut s.personal.summary.as_mut().unwrap().entries[i].inputs[j]
+                                })
+                                .read_only(locked),
+                        ),
+                        input,
+                        p,
+                    ));
             }
         }
-        form
+        crate::ui::kit::dialog::scroll_fields(form, p)
     }
 
     #[cfg(test)]
