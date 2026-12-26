@@ -126,25 +126,36 @@ fn finder_measure() {
             "budegt",
             "xylophone",
         ] {
-            let mut ms = Vec::with_capacity(3);
-            let mut mb = Vec::with_capacity(3);
-            for _ in 0..3 {
-                let start = LOCAL.with(|v| v.get());
-                let t = std::time::Instant::now();
-                let rows = super::search(&catalog[..n], q)
-                    .into_iter()
-                    .take(6)
-                    .collect::<Vec<_>>();
-                std::hint::black_box(&rows);
-                ms.push(t.elapsed().as_secs_f64() * 1000.);
-                mb.push((LOCAL.with(|v| v.get()) - start) as f64 / 1e6);
+            let expected = super::search(&catalog[..n], q)
+                .into_iter()
+                .take(6)
+                .collect::<Vec<_>>();
+            for phase in ["before", "after"] {
+                let mut ms = Vec::with_capacity(3);
+                let mut mb = Vec::with_capacity(3);
+                for _ in 0..3 {
+                    let start = LOCAL.with(|v| v.get());
+                    let t = std::time::Instant::now();
+                    let rows = if phase == "after" {
+                        super::search_first(&catalog[..n], q, 6)
+                    } else {
+                        super::search(&catalog[..n], q)
+                            .into_iter()
+                            .take(6)
+                            .collect::<Vec<_>>()
+                    };
+                    std::hint::black_box(&rows);
+                    ms.push(t.elapsed().as_secs_f64() * 1000.);
+                    mb.push((LOCAL.with(|v| v.get()) - start) as f64 / 1e6);
+                    assert_eq!(rows, expected);
+                }
+                ms.sort_by(f64::total_cmp);
+                mb.sort_by(f64::total_cmp);
+                println!(
+                    "FINDER {phase} {n} {q:?} ms {:.4}/{:.4} MB {:.6}/{:.6}",
+                    ms[1], ms[2], mb[1], mb[2]
+                );
             }
-            ms.sort_by(f64::total_cmp);
-            mb.sort_by(f64::total_cmp);
-            println!(
-                "FINDER {n} {q:?} ms {:.4}/{:.4} MB {:.6}/{:.6}",
-                ms[1], ms[2], mb[1], mb[2]
-            );
         }
     }
 }

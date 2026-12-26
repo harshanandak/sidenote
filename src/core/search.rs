@@ -1,3 +1,5 @@
+mod first;
+pub use first::search_first;
 mod forgiving;
 use super::Meeting;
 use std::ops::Range;
@@ -15,7 +17,7 @@ pub enum SearchSource {
     Notes,
     Transcript,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchHit {
     pub meeting_id: String,
     pub source: SearchSource,
@@ -225,14 +227,19 @@ impl Meeting {
         if include_transcript && !self.search.contains(q) {
             return None;
         }
-        let found = self
+        Some(self.exact_field(q, include_transcript)?.finish(q))
+    }
+
+    fn exact_field(&self, q: &str, include_transcript: bool) -> Option<first::Candidate<'_>> {
+        let (text, source) = self
             .search_fields()
             .take_while(|(_, source)| include_transcript || *source != SearchSource::Transcript)
             .find(|(text, _)| text.to_lowercase().contains(q))?;
-        Some(SearchHit {
-            meeting_id: self.id.clone(),
-            source: found.1,
-            snippet: make_snippet(found.0, q),
+        Some(first::Candidate {
+            meeting: self,
+            source,
+            text,
+            ranges: None,
         })
     }
 }
@@ -244,7 +251,7 @@ pub fn search(meetings: &[Meeting], query: &str) -> Vec<SearchHit> {
     for meeting in meetings {
         if let Some(hit) = meeting.exact_hit(&q, true) {
             if let Some(tier) = meeting.search.partial_tier(&q) {
-                partials.push(((tier, 0, 0), hit));
+                partials.push((first::partial_key(tier), hit));
             } else {
                 hits.push(hit);
             }

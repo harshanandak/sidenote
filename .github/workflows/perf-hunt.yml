@@ -39,3 +39,5 @@ jobs:
         run: '"${{ steps.msys2.outputs.msys2-location }}/mingw64/bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append'
       - name: Measure Finder
         run: cargo test --release --locked --features dev --config 'profile.release.package.sidenote.debug-assertions=true' --lib finder_measure -- --ignored --nocapture --test-threads=1
+      - name: Verify Finder equality and counts
+        run: cargo test --release --locked --features dev --config 'profile.release.package.sidenote.debug-assertions=true' -p sidenote --lib --bin sidenote finder_first -- --nocapture --test-threads=1

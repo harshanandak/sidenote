@@ -206,10 +206,7 @@ fn entries(s: &State, query: &str) -> Vec<Entry> {
         }
     }
     if typed {
-        for hit in core::search(&s.meetings, query.trim())
-            .into_iter()
-            .take(MEETING_ROWS)
-        {
+        for hit in core::search_first(&s.meetings, query.trim(), MEETING_ROWS) {
             if let Some(m) = s.meetings.iter().find(|m| m.id == hit.meeting_id) {
                 meetings.push(Entry {
                     section: "Meetings",
@@ -575,6 +572,37 @@ pub fn overlay(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finder_first_rows_match_full_search() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.meetings = ["budgeting", "budegt", "rebudget", "budget"]
+            .into_iter()
+            .cycle()
+            .take(16)
+            .enumerate()
+            .map(|(i, title)| {
+                super::super::perf_meeting(
+                    i.to_string(),
+                    title.into(),
+                    chrono::Local::now(),
+                    Default::default(),
+                )
+            })
+            .collect();
+        for query in ["budget", "budg", "budegt", "udge", "missing"] {
+            let rows: Vec<_> = entries(&state, query)
+                .into_iter()
+                .filter_map(|entry| entry.hit)
+                .collect();
+            let expected: Vec<_> = core::search(&state.meetings, query)
+                .into_iter()
+                .take(MEETING_ROWS)
+                .collect();
+            assert_eq!(rows, expected);
+        }
+    }
 
     #[test]
     fn new_note_action_matches_note_meeting_and_record() {
