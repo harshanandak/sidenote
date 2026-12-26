@@ -521,6 +521,3 @@ fn streaming_ranges_and_snippets_match_byte_map() {
         }
     }
 }
-
-#[cfg(test)]
-mod measure;
