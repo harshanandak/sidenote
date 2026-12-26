@@ -47,6 +47,7 @@ pub struct Settings {
     restore_scroll: Option<(f32, u8)>,
     /// The selected tab changed and may lie outside a narrow window's tab track.
     reveal_tab: bool,
+    tab_into_result: bool,
     pub advanced: HashSet<&'static str>,
     pub highlighted: Option<(String, Instant)>,
     pub highlight_clock: Option<(Instant, f64)>,
@@ -331,6 +332,7 @@ pub(crate) fn navigate(s: &mut State, page: Page, tab: usize) {
     if !page.visible(CHANNEL) {
         return;
     }
+    s.hex.shell.tab_into_result = false;
     let tab = tab.min(page.tabs().len().saturating_sub(1));
     let tab = if tab_visible(s, page, tab) { tab } else { 0 };
     if page == Page::ConnectedApps && !super::super::isolated() {
@@ -1737,6 +1739,7 @@ fn jump(s: &mut State, dest: Destination) {
 
 fn open_search_result(s: &mut State, tx: &mut Tx, dest: Destination) {
     jump(s, dest);
+    s.hex.shell.tab_into_result = true;
     tx.blur();
 }
 
@@ -4075,6 +4078,15 @@ pub fn pane(
         .children(recording_dock)
 }
 pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if e.key == Key::Tab
+        && std::mem::take(&mut s.hex.shell.tab_into_result)
+        && e.mods == rune::Mods::default()
+        && tx.focused().is_none()
+        && !drawer_open(s)
+    {
+        tx.focus("hex-top", true);
+        return true;
+    }
     if e.key == Key::Escape && drawer_open(s) {
         close_drawer(s);
         tx.blur();
@@ -5923,6 +5935,92 @@ pub(in crate::ui) mod tests {
     }
 
     #[test]
+    fn theme_marks_fit_cells_without_moving_labels() {
+        if run_appearance_test("theme_marks_fit_cells_without_moving_labels") {
+            return;
+        }
+        let mut text = rune::text::TextSystem::new(
+            crate::ui::theme::fonts(),
+            (crate::ui::theme::SANS, "Inter Variable"),
+        );
+        for width in [360.0, 390.0, 1320.0] {
+            for dark in [false, true] {
+                let _paths = crate::test_paths::scoped();
+                let root = tempfile::tempdir().unwrap();
+                let mut rt = appearance_runtime(root.path(), (width, 2400.0));
+                rt.set_system_dark(dark);
+                settle_appearance(&mut rt);
+                for (key, other) in [
+                    (
+                        "theme-mode-system",
+                        if dark {
+                            "theme-mode-dark"
+                        } else {
+                            "theme-mode-light"
+                        },
+                    ),
+                    ("theme-light-olive", "theme-light-sage"),
+                    ("theme-dark-olive-charcoal", "theme-dark-lime"),
+                ] {
+                    tap_appearance(&mut rt, key);
+                    let elements: Vec<_> =
+                        rt.elements().into_iter().filter(|e| !e.exiting).collect();
+                    let [x, y, w, h] = element_rect(&elements, &format!("{key}-cell"));
+                    let mut label = |items: &[rune::ElementInfo]| {
+                        let radio = items
+                            .iter()
+                            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                            .unwrap();
+                        let item = items
+                            .iter()
+                            .find(|e| {
+                                !e.exiting
+                                    && e.key.as_deref() == Some("label")
+                                    && e.path.starts_with(&radio.path)
+                            })
+                            .unwrap();
+                        assert_eq!(item.text, radio.label);
+                        let expected = text
+                            .measure(
+                                item.text.as_deref().unwrap(),
+                                roles::SMALL.medium().style(),
+                                1.0,
+                            )
+                            .0;
+                        assert!(
+                            item.rect[2] + 0.5 >= expected,
+                            "{key} at {width} dark={dark}"
+                        );
+                        assert_eq!(item.rect, item.visible);
+                        item.rect
+                    };
+                    let before = label(&elements);
+                    for [left, top, width, height] in [
+                        before,
+                        element_rect(&elements, &format!("{key}-selection")),
+                        element_rect(&elements, &format!("{key}-check")),
+                    ] {
+                        assert!(
+                            left >= x - 0.5
+                                && top >= y - 0.5
+                                && left + width <= x + w + 0.5
+                                && top + height <= y + h + 0.5,
+                            "{key} at {w} dark={dark}"
+                        );
+                    }
+                    tap_appearance(&mut rt, other);
+                    assert_eq!(
+                        before,
+                        label(&rt.elements()),
+                        "{key} at {width} dark={dark}"
+                    );
+                }
+            }
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
     fn appearance_shows_each_full_theme_label_at_desktop_and_minimum_width() {
         if run_appearance_test(
             "appearance_shows_each_full_theme_label_at_desktop_and_minimum_width",
@@ -6418,6 +6516,21 @@ pub(in crate::ui) mod tests {
         enter_rt.key(appearance_undo_shortcut(false));
         settle_appearance(&mut enter_rt);
         assert_eq!(enter_rt.state.light_theme_accent, None);
+
+        for rt in [&mut click_rt, &mut enter_rt] {
+            rt.key(rune::KeyEvent::from(rune::Key::Tab));
+            settle_appearance(rt);
+            let elements = rt.elements();
+            let section = elements
+                .iter()
+                .find(|item| !item.exiting && item.key.as_deref() == Some("sidenote-colours-tab"))
+                .unwrap();
+            assert!(
+                elements.iter().any(|item| !item.exiting
+                    && item.focused
+                    && item.path.starts_with(&section.path))
+            );
+        }
 
         isolated_process::acknowledge_pass();
     }

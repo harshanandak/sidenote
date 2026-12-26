@@ -424,9 +424,8 @@ pub(super) fn mode_picker(s: &State, k: &Kit, p: Palette, system_dark: bool) -> 
         .focus_group()
         .w_full()
         .equal_columns(MODES.len())
-        .gap(Space::X12)
-        .px(Space::X4)
-        .py(Space::X14)
+        .gap(Space::X4)
+        .py(Space::X10)
         .border_sides([1.0, 0.0, 0.0, 0.0], p.line)
         .children(
             MODES
@@ -875,7 +874,7 @@ fn theme_group<T: Copy + Eq + 'static>(group: ThemeGroup<T>) -> El {
             row()
                 .w_full()
                 .equal_columns(columns)
-                .gap(Space::X12)
+                .gap(Space::X4)
                 .children(row_items),
         );
     }
@@ -885,9 +884,8 @@ fn theme_group<T: Copy + Eq + 'static>(group: ThemeGroup<T>) -> El {
         .label(group.group_label)
         .focus_group()
         .w_full()
-        .gap(Space::X12)
-        .px(Space::X4)
-        .py(Space::X14)
+        .gap(Space::X4)
+        .py(Space::X10)
         .border_sides([1.0, 0.0, 0.0, 0.0], group.page.line)
         .children(rows);
     col()
@@ -907,7 +905,8 @@ fn theme_group<T: Copy + Eq + 'static>(group: ThemeGroup<T>) -> El {
 
 fn radio_tile(tile: Tile, on_pick: impl Fn(&mut State) + Clone + 'static) -> El {
     let on_enter = on_pick.clone();
-    col()
+    let mark = Space::X12 + Space::X1;
+    let radio = col()
         .key(tile.key)
         .role("radio")
         .label(tile.label)
@@ -916,24 +915,29 @@ fn radio_tile(tile: Tile, on_pick: impl Fn(&mut State) + Clone + 'static) -> El 
         .focus_selected(tile.selected)
         .focus_ring(2.0, 1.0, tile.page.accent)
         .cursor(rune::Cursor::Pointer)
+        .w_full()
         .items_center()
-        .gap(Space::X6)
-        .child(mode_preview(
-            tile.key,
-            &tile.previews,
-            tile.height,
-            tile.selected,
-            tile.page,
-        ))
+        .gap(Space::X7)
+        .child(mode_preview(tile.key, &tile.previews, tile.height))
         .child(
             row()
                 .a11y_hidden()
-                .children(tile.selected.then(|| {
-                    icons::draw(&icons::CHECK, Space::X12, tile.page.ink)
+                .items_center()
+                .justify_center()
+                .px(Space::X2)
+                .gap(Space::X5)
+                .child(
+                    roles::SMALL
+                        .medium()
+                        .line(tile.label, tile.page.ink)
+                        .key("label"),
+                )
+                .child(if tile.selected {
+                    icons::draw(&icons::CHECK, mark, tile.page.ink)
                         .key(format!("{}-check", tile.key))
-                        .pin(Some(-Space::X14), Some(Space::X2), None, None)
-                }))
-                .child(roles::CONTROL.line(tile.label, tile.page.ink).key("label")),
+                } else {
+                    el().w(mark).h(mark)
+                }),
         )
         .on_press(move |s: &mut State| on_pick(s))
         .on_key(move |s, event, tx| {
@@ -944,7 +948,19 @@ fn radio_tile(tile: Tile, on_pick: impl Fn(&mut State) + Clone + 'static) -> El 
                 on_enter(s);
             }
             true
-        })
+        });
+    col()
+        .key(format!("{}-cell", tile.key))
+        .padding(Space::X4)
+        .children(tile.selected.then(|| {
+            el().key(format!("{}-selection", tile.key))
+                .a11y_hidden()
+                .pin(Some(Space::X0), Some(Space::X0), Some(Space::X0), None)
+                .h(tile.height + Space::X8)
+                .radius(corner(Space::X10) + Space::X4)
+                .border(2.0, tile.page.ink)
+        }))
+        .child(radio)
 }
 
 fn select_mode(s: &mut State, mode: ThemeMode) {
@@ -1245,18 +1261,13 @@ fn apply_accent_input(s: &mut State, system_dark: bool) {
     }
 }
 
-fn mode_preview(
-    key: &str,
-    previews: &[(Palette, Palette)],
-    height: f32,
-    selected: bool,
-    page: Palette,
-) -> El {
+fn mode_preview(key: &str, previews: &[(Palette, Palette)], height: f32) -> El {
     let radius = corner(Space::X10);
     let (first, _) = previews[0];
     let share = 1.0 / previews.len() as f32;
     let bar = |width, fill| el().w_frac(width).h(Space::X8).radius(Space::X4).fill(fill);
-    let thumbnail = row()
+    row()
+        .a11y_hidden()
         .key(format!("{key}-preview"))
         .w_full()
         .h(height)
@@ -1283,17 +1294,6 @@ fn mode_preview(
                         .child(el().grow(1.0))
                         .child(bar(0.38, shown.button_fill)),
                 )
-        }));
-    let outset = Some(-2.0 * Space::X2);
-    col()
-        .w_full()
-        .a11y_hidden()
-        .child(thumbnail)
-        .children(selected.then(|| {
-            el().key(format!("{key}-selection"))
-                .pin(outset, outset, outset, outset)
-                .radius(radius + 2.0 * Space::X2)
-                .border(2.0, page.ink)
         }))
 }
 
