@@ -1977,6 +1977,7 @@ mod tests {
                     overlay(s, &super::super::theme::kit(&p), p, false).unwrap_or_else(el)
                 },
                 (1280.0, 900.0),
+                rune::Env::default(),
             );
             rt.frame(0.0);
             rt.settle_all();
