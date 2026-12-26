@@ -428,6 +428,12 @@ pub(in crate::ui) fn job_in_progress(s: &State, m: &Meeting) -> bool {
     job(s, m).is_some_and(|job| matches!(job.state, JobState::Queued | JobState::Running))
 }
 
+/// Whether the banner says this meeting is ready for notes, even without a saved transcript export.
+pub(in crate::ui) fn ready_to_generate(s: &State, m: &Meeting) -> bool {
+    matches!(meeting_phase(s, m), Phase::Job | Phase::Idle)
+        && job(s, m).is_some_and(|job| job.state == JobState::NeedsClick)
+}
+
 pub(in crate::ui) fn job_running(s: &State, m: &Meeting) -> bool {
     !s.pending_notes_submissions.contains_key(&m.id)
         && job(s, m).is_some_and(|job| job.state == JobState::Running)

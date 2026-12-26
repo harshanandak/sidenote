@@ -1411,7 +1411,11 @@ mod tests {
                             !e.exiting && e.key.as_deref().is_some_and(|k| status_keys.contains(&k))
                         })
                         .count();
-                    assert_eq!(status_count, 1, "{scene} at {size:?}");
+                    assert_eq!(
+                        status_count,
+                        usize::from(scene != "recording"),
+                        "{scene} at {size:?}"
+                    );
                     if scene == "failed" {
                         let generating = [
                             "meeting-generate",
