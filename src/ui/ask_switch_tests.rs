@@ -2357,6 +2357,7 @@ fn meeting_ticks_keep_the_all_meetings_chat() {
     assert_eq!(rt.state.saved.checked, rt.state.tasks.checked[MEETING]);
     let checked = element(&rt, "tick-0").fill;
     rt.update(|s, _| s.set_ask_scope(true));
+    rt.update(|s, _| s.finish_meeting_switch());
     rt.frame(0.0);
     assert_eq!(element(&rt, "tick-0").fill, checked);
     tick(&mut rt, 1);
@@ -6122,6 +6123,7 @@ fn save_citation_answer(rt: &mut Runtime<State>, citations: &str) {
 }
 
 fn tap_ask_citation(rt: &mut Runtime<State>, target: &str) {
+    rt.update(|s, _| s.finish_meeting_switch());
     rt.settle_all();
     rt.frame(0.0);
     rt.update(|_, tx| tx.scroll_to_bottom_instant("thread-scroll"));
@@ -6131,6 +6133,7 @@ fn tap_ask_citation(rt: &mut Runtime<State>, target: &str) {
 }
 
 fn assert_citation_answer_visible(rt: &mut Runtime<State>) {
+    rt.update(|s, _| s.finish_meeting_switch());
     rt.settle_all();
     rt.frame(0.0);
     assert_eq!(rt.state.ask_key(), core::ALL_KEY);

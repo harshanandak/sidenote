@@ -2261,6 +2261,7 @@ impl State {
     }
 
     fn return_to_answer(&mut self, key: String) {
+        self.meeting_switch.remember_return(&key);
         self.thread_hidden = false;
         self.pending_thread = Some(PendingScroll {
             key,

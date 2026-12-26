@@ -18,6 +18,7 @@ struct Pending {
     initial: Saved,
     refreshed: bool,
     opening: bool,
+    return_key: Option<String>,
 }
 
 struct Loaded {
@@ -29,6 +30,12 @@ struct Loaded {
 }
 
 impl Switch {
+    pub(super) fn remember_return(&mut self, key: &str) {
+        if let Some(pending) = &mut self.pending {
+            pending.return_key = Some(key.to_owned());
+        }
+    }
+
     pub(super) fn cancel(&mut self) {
         self.pending = None;
     }
@@ -99,6 +106,7 @@ impl State {
             initial: self.saved.clone(),
             refreshed: false,
             opening,
+            return_key: None,
         });
         if std::thread::Builder::new()
             .name("meeting-switch".into())
@@ -222,6 +230,9 @@ impl State {
         if !pending.refreshed && self.saved == pending.initial {
             if pending.generation != core::mutation_generation() {
                 self.begin_saved_read(pending.id, pending.opening);
+                if let Some(key) = pending.return_key {
+                    self.meeting_switch.remember_return(&key);
+                }
                 return true;
             }
             match loaded.saved {
@@ -241,6 +252,9 @@ impl State {
                         self.saved = saved;
                         self.show_latest_question();
                         self.recenter_cited_line();
+                    }
+                    if let Some(key) = pending.return_key {
+                        self.return_to_answer(key);
                     }
                 }
                 Err(_) => {
