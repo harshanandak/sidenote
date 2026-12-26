@@ -1,9 +1,5 @@
-mod appearance;
-mod ask;
-mod foundation;
 pub(in crate::ui) mod kit;
 mod meeting;
-mod memory;
 mod notes;
 mod tasks_people;
 
@@ -17,13 +13,9 @@ pub(super) fn all(core: &'static [Scene]) -> &'static [Scene] {
     SCENES.get_or_init(|| {
         [
             core,
-            foundation::SCENES,
             meeting::SCENES,
-            ask::SCENES,
             notes::SCENES,
             tasks_people::SCENES,
-            memory::SCENES,
-            appearance::SCENES,
             kit::SCENES,
         ]
         .into_iter()
