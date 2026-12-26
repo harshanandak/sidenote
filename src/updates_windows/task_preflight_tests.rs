@@ -46,6 +46,7 @@ fn snapshot_policy() {
             enabled: true,
             count: 1,
             action: Some(("App.EXE".into(), "--listen".into())),
+            working_directory: String::new(),
             owner: Some("me".into()),
         }
     }
@@ -138,6 +139,45 @@ fn snapshot_policy() {
         }),
         Err(PermissionDenied)
     ));
+    let root = tempfile::tempdir().unwrap();
+    let existing_dir = root.path().to_string_lossy().into_owned();
+    let missing_dir = root
+        .path()
+        .join("missing-working-dir")
+        .to_string_lossy()
+        .into_owned();
+    for (path, args) in [
+        ("app\u{00AD}.exe", "--listen"),
+        ("app.exe", "--lis\u{00AD}ten"),
+    ] {
+        assert!(matches!(
+            validate(Snapshot {
+                action: Some((path.into(), args.into())),
+                ..valid()
+            }),
+            Err(UnmanagedAction)
+        ));
+    }
+    validate(Snapshot {
+        working_directory: existing_dir,
+        ..valid()
+    })
+    .unwrap();
+    assert!(matches!(
+        validate(Snapshot {
+            working_directory: missing_dir.clone(),
+            ..valid()
+        }),
+        Err(MissingWorkingDirectory)
+    ));
+    assert!(matches!(
+        validate(Snapshot {
+            owner: Some("them".into()),
+            working_directory: missing_dir,
+            ..valid()
+        }),
+        Err(OtherUser)
+    ));
 }
 
 #[test]
@@ -165,4 +205,8 @@ fn failure_tags_are_static() {
         "listener"
     );
     assert_eq!(hook_failure_reason(r"C:\Users\private"), "failed");
+    assert_eq!(
+        hook_failure_reason(MissingWorkingDirectory.description()),
+        "missing_working_directory"
+    );
 }

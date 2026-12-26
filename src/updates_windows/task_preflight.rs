@@ -1,6 +1,7 @@
 use super::ListenerTaskError::{self as Error, *};
 use std::{
-    ffi::c_void,
+    ffi::{OsString, c_void},
+    os::windows::ffi::OsStringExt,
     path::Path,
     ptr::{null, null_mut},
     sync::mpsc,
@@ -10,7 +11,10 @@ use windows_sys::{
     Win32::{
         Foundation::*,
         Security::{Authorization::*, *},
-        System::Threading::{GetCurrentProcess, OpenProcessToken},
+        System::{
+            Environment::ExpandEnvironmentStringsW,
+            Threading::{GetCurrentProcess, OpenProcessToken},
+        },
     },
     core::{BSTR, GUID},
 };
@@ -56,6 +60,7 @@ struct Snapshot {
     enabled: bool,
     count: i32,
     action: Option<(String, String)>,
+    working_directory: String,
     owner: Option<String>,
 }
 fn validate_task_snapshot(s: &Snapshot, exe: &str, args: &str) -> Result<()> {
@@ -80,7 +85,33 @@ fn validate_task_snapshot(s: &Snapshot, exe: &str, args: &str) -> Result<()> {
     if owner != s.current && !(owner == ADMINS && s.admin) {
         return Err(OtherUser);
     }
+    if !s.working_directory.is_empty() && !working_directory_exists(&s.working_directory) {
+        return Err(MissingWorkingDirectory);
+    }
     Ok(())
+}
+
+fn working_directory_exists(dir: &str) -> bool {
+    if dir.contains('\0') {
+        return false;
+    }
+    let path = if dir.contains('%') {
+        let wide: Vec<_> = dir.encode_utf16().chain([0]).collect();
+        let size = unsafe { ExpandEnvironmentStringsW(wide.as_ptr(), null_mut(), 0) };
+        if size == 0 {
+            return false;
+        }
+        let mut buf = vec![0u16; size as usize];
+        let written = unsafe { ExpandEnvironmentStringsW(wide.as_ptr(), buf.as_mut_ptr(), size) };
+        if written == 0 || written > size {
+            return false;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        OsString::from_wide(&buf[..len])
+    } else {
+        OsString::from(dir)
+    };
+    Path::new(&path).is_dir()
 }
 
 #[link(name = "ole32")]
@@ -207,20 +238,20 @@ fn inspect(name: &str) -> Result<Option<Snapshot>> {
         let settings = definition.child(11)?;
         let actions = definition.child(17)?;
         let count: i32 = actions.get(7)?;
-        let action = if count == 1 {
+        let (action, working_directory) = if count == 1 {
             check(call!(actions,8,i32=>1,*mut Ptr=>&mut p))?;
             let item = Interface::from_raw(p)?;
             let iid = GUID::from_u128(0x4c3d624d_fd6b_49a3_b9b7_09cb3cd3f047);
             let hr = call!(item,0,*const GUID=>&iid,*mut Ptr=>&mut p);
             if hr == 0x80004002u32 as i32 {
-                None
+                (None, String::new())
             } else {
                 check(hr)?;
                 let exec = Interface::from_raw(p)?;
-                Some((exec.text(10)?, exec.text(12)?))
+                (Some((exec.text(10)?, exec.text(12)?)), exec.text(14)?)
             }
         } else {
-            None
+            (None, String::new())
         };
         let (current, admin) = identity()?;
         let mut sd = null();
@@ -235,6 +266,7 @@ fn inspect(name: &str) -> Result<Option<Snapshot>> {
             enabled: settings.get::<i16>(29)? != 0,
             count,
             action,
+            working_directory,
             owner: check(hr).and_then(|_| owner(&sd)).ok(),
         }))
     }

@@ -805,6 +805,7 @@ enum ListenerTaskError {
     Elevated,
     Disabled,
     UnmanagedAction,
+    MissingWorkingDirectory,
     PermissionDenied,
 }
 impl ListenerTaskError {
@@ -823,6 +824,9 @@ impl ListenerTaskError {
             Self::Disabled => "The meeting listener task is disabled.",
             Self::UnmanagedAction => {
                 "The meeting listener task does not target this Sidenote installation with the expected arguments."
+            }
+            Self::MissingWorkingDirectory => {
+                "The meeting listener task's working directory does not exist."
             }
             Self::PermissionDenied => {
                 "Sidenote could not verify the meeting listener task's Windows identity."
@@ -910,7 +914,7 @@ function Read-ListenerTask([switch]$AllowMissing) {
     if ($principal -ne $sid -or $t.Principal.LogonType -ne 'Interactive') { throw 'other_user' }
     if ($t.Principal.RunLevel -ne 'Limited') { throw 'elevated' }
     if (!$t.Settings.Enabled) { throw 'disabled' }
-    if ($a.Count -ne 1 -or $a[0].Execute -ne $env:SIDENOTE_TASK_EXE -or $a[0].Arguments -cne $env:SIDENOTE_TASK_ARGS) { throw 'unmanaged_action' }
+    if ($a.Count -ne 1 -or -not [string]::Equals($a[0].Execute, $env:SIDENOTE_TASK_EXE, [StringComparison]::OrdinalIgnoreCase) -or -not [string]::Equals($a[0].Arguments, $env:SIDENOTE_TASK_ARGS, [StringComparison]::Ordinal)) { throw 'unmanaged_action' }
     $owner = [Security.AccessControl.RawSecurityDescriptor]::new($registered.GetSecurityDescriptor(1)).Owner
     if (!$owner) { throw 'permission_denied' }
     # UAC can mark group membership deny-only for a filtered administrator.
@@ -919,6 +923,8 @@ function Read-ListenerTask([switch]$AllowMissing) {
             $_.Properties.ContainsKey([Security.Claims.ClaimTypes]::WindowsSubAuthority)
     })
     if ($owner.Value -ne $sid -and !$legacyOwner) { throw 'other_user' }
+    $wd = $a[0].WorkingDirectory
+    if (-not [string]::IsNullOrEmpty($wd) -and -not [IO.Directory]::Exists([Environment]::ExpandEnvironmentVariables($wd))) { throw 'missing_working_directory' }
     return $t
 }
 if ($env:SIDENOTE_TASK_REGISTER -eq 'inspect') {
@@ -931,6 +937,7 @@ if ($env:SIDENOTE_TASK_REGISTER -eq 'inspect') {
             'elevated' { exit 32 }
             'disabled' { exit 33 }
             'unmanaged_action' { exit 34 }
+            'missing_working_directory' { exit 36 }
             default { exit 35 }
         }
     }
@@ -989,7 +996,7 @@ if ($env:SIDENOTE_TASK_RUN -eq 'yes') {
     $previous = $null
     while ($true) {
         $running = @(Get-CimInstance Win32_Process -Filter "Name = 'sidenote.exe'" | Where-Object {
-            $_.ExecutablePath -ieq $env:SIDENOTE_TASK_EXE -and $_.CreationDate -and
+            [string]::Equals($_.ExecutablePath, $env:SIDENOTE_TASK_EXE, [StringComparison]::OrdinalIgnoreCase) -and $_.CreationDate -and
             $_.CommandLine -match '(?i)(?:^|\s)"?--listen"?(?=\s|$)'
         })
         $current = if ($running.Count -eq 1) { "$($running[0].ProcessId):$($running[0].CreationDate.Ticks)" } else { $null }
@@ -1121,6 +1128,7 @@ fn run_listener_task(
             Some(32) => ListenerTaskError::Elevated,
             Some(33) => ListenerTaskError::Disabled,
             Some(34) => ListenerTaskError::UnmanagedAction,
+            Some(36) => ListenerTaskError::MissingWorkingDirectory,
             _ => ListenerTaskError::PermissionDenied,
         }
     } else {
@@ -1887,6 +1895,7 @@ fn hook_failure_reason(error: &str) -> &'static str {
         (Elevated, "elevated"),
         (Disabled, "disabled"),
         (UnmanagedAction, "unmanaged_action"),
+        (MissingWorkingDirectory, "missing_working_directory"),
         (PermissionDenied, "permission_denied"),
     ] {
         if error == kind.description() {
@@ -3447,7 +3456,7 @@ function New-Object {
 }
 function Get-ScheduledTask {
     if ($env:SIDENOTE_TEST_MISMATCH -in @('absent', 'default-owner') -and !$script:registered) { return }
-    $action = [PSCustomObject]@{ Execute = $env:SIDENOTE_TASK_EXE; Arguments = $env:SIDENOTE_TASK_ARGS }
+    $action = [PSCustomObject]@{ Execute = $env:SIDENOTE_TASK_EXE; Arguments = $env:SIDENOTE_TASK_ARGS; WorkingDirectory = $null }
     $actions = @($action)
     $principal = [PSCustomObject]@{ UserId = (Get-MockListenerIdentity).User.Value; LogonType = 'Interactive'; RunLevel = 'Limited' }
     $settings = [PSCustomObject]@{ Enabled = $true; MultipleInstances = 'IgnoreNew'; ExecutionTimeLimit = 'PT0S' }
@@ -3455,7 +3464,11 @@ function Get-ScheduledTask {
     if ($script:migrated -or $env:SIDENOTE_TEST_MISMATCH -notin @('legacy', 'unsaved', 'validate-only', 'foreign-owner')) { $triggers += New-ScheduledTaskTrigger }
     switch ($env:SIDENOTE_TEST_MISMATCH) {
         'exe' { $action.Execute = 'other.exe' }
+        'exe-soft-hyphen' { $action.Execute = $action.Execute -replace '\.exe$', "$([char]0x00AD).exe" }
         'args' { $action.Arguments = '--other' }
+        'args-soft-hyphen' { $action.Arguments = $action.Arguments -replace '^--listen', "--lis$([char]0x00AD)ten" }
+        'missing-working-dir' { $action.WorkingDirectory = $env:SIDENOTE_TEST_MISSING_DIR }
+        'empty-working-dir' { $action.WorkingDirectory = '' }
         'extra-args' { $action.Arguments = '--listen --synthetic' }
         'multiple-actions' { $actions += $action }
         'foreign-principal' { $principal.UserId = 'S-1-5-18' }
@@ -3513,7 +3526,12 @@ function Get-CimInstance {
     if ($env:SIDENOTE_TEST_MISMATCH -eq 'no-process' -or
         ($env:SIDENOTE_TEST_MISMATCH -eq 'exits' -and $script:samples -gt 1) -or
         ($env:SIDENOTE_TEST_MISMATCH -eq 'restarting' -and $script:samples -lt 3)) { return }
-    [PSCustomObject]@{ ExecutablePath = $env:SIDENOTE_TASK_EXE; CommandLine = '--listen'; ProcessId = 123; CreationDate = [datetime]'2026-01-01' }
+    $processExe = if ($env:SIDENOTE_TEST_MISMATCH -eq 'process-soft-hyphen') {
+        $env:SIDENOTE_TASK_EXE -replace '\.exe$', "$([char]0x00AD).exe"
+    } else {
+        $env:SIDENOTE_TASK_EXE
+    }
+    [PSCustomObject]@{ ExecutablePath = $processExe; CommandLine = '--listen'; ProcessId = 123; CreationDate = [datetime]'2026-01-01' }
 }
 $script:samples = 0
 $script:started = $false
@@ -3540,6 +3558,10 @@ $script:migrated = $false
         run_listener_task(
             crate::platform::windows_powershell()
                 .env("SIDENOTE_TEST_MISMATCH", scenario)
+                .env(
+                    "SIDENOTE_TEST_MISSING_DIR",
+                    root.join("missing-working-dir"),
+                )
                 .env("SIDENOTE_TEST_OPERATIONS", root.join("task-operations")),
             &format!("{MOCK_LISTENER_TASK}\n{}", mock_task_script()),
             mode,
@@ -3737,6 +3759,12 @@ $script:migrated = $false
             ("unreadable-owner", ListenerTaskError::PermissionDenied),
             ("inaccessible", ListenerTaskError::PermissionDenied),
             ("exe", ListenerTaskError::UnmanagedAction),
+            ("exe-soft-hyphen", ListenerTaskError::UnmanagedAction),
+            ("args-soft-hyphen", ListenerTaskError::UnmanagedAction),
+            (
+                "missing-working-dir",
+                ListenerTaskError::MissingWorkingDirectory,
+            ),
             ("cross-root", ListenerTaskError::UnmanagedAction),
             ("changed-under-lock", ListenerTaskError::OtherUser),
         ] {
@@ -3798,6 +3826,7 @@ $script:migrated = $false
             ("absent", "register\nstart\n"),
             ("default-owner", "register\nset-owner\nstart\n"),
             ("none", "start\n"),
+            ("empty-working-dir", "start\n"),
             ("legacy-admin-owner", "start\n"),
             ("legacy", "repair\nstart\n"),
         ] {
@@ -3936,6 +3965,7 @@ if ($script:started) { exit 0 }; exit 3
             "unsaved",
             "validate-only",
             "no-process",
+            "process-soft-hyphen",
             "exits",
             "restarting",
         ] {
@@ -3966,7 +3996,7 @@ if ($script:started) { exit 0 }; exit 3
                 status.code(),
                 Some(if matches!(mismatch, "none" | "legacy" | "restarting") {
                     0
-                } else if matches!(mismatch, "no-process" | "exits") {
+                } else if matches!(mismatch, "no-process" | "process-soft-hyphen" | "exits") {
                     2
                 } else {
                     1
