@@ -5323,6 +5323,30 @@ mod tests {
     }
 
     #[test]
+    fn saved_recording_bar_shares_the_note_column() {
+        if reading_test_in_parent("saved_recording_bar_shares_the_note_column") {
+            return;
+        }
+        let id = header_fixture(99, false, true, Some("routed"));
+        for scene in ["recording", "paused"] {
+            let mut rt = reading_page(&id, 1320.0, None);
+            rt.update(|s, _| {
+                live::parts_scene(s, scene);
+                s.live_open = false;
+                s.meeting_ui.side_panel_open = false;
+            });
+            settle_reading(&mut rt);
+            let main = element(&rt, "meeting-main").rect;
+            let ask = element(&rt, "ask-pill").rect;
+            let capsule = element(&rt, "recording-logo-pill").rect;
+            assert_eq!((ask[0], ask[2]), (main[0], main[2]));
+            assert_eq!((ask[2], ask[3]), (640.0, 48.0));
+            assert!(capsule[0] >= ask[0] && capsule[0] + capsule[2] <= ask[0] + ask[2]);
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
     fn paused_meeting_transcript_controls_fit_a_narrow_sheet() {
         if reading_test_in_parent("paused_meeting_transcript_controls_fit_a_narrow_sheet") {
             return;

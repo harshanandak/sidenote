@@ -2340,6 +2340,11 @@ mod tests {
                     let capsule = transcript_element(&rt, "recording-logo-pill");
                     let ask = transcript_element(&rt, "ask-pill");
                     let (c, a) = (capsule.rect, ask.rect);
+                    let pane = transcript_element(&rt, "live-pane").rect;
+                    let notes = transcript_element(&rt, "live-notes").rect;
+                    assert_eq!((a[2], a[3]), (640.0, 48.0), "{context}");
+                    assert_eq!(a[0], notes[0], "{context}");
+                    assert!((a[0] + a[2] / 2.0 - pane[0] - pane[2] / 2.0).abs() <= 0.5);
                     assert_eq!((c[3], capsule.radius), (32.0, 16.0), "{context}");
                     assert!(
                         c[0] >= a[0] && c[0] + c[2] <= a[0] + a[2],
