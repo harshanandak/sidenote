@@ -1212,9 +1212,10 @@ pub(in crate::ui) fn scene(s: &mut State, name: &str) {
     super::scene(s, "annotations-list");
     let (mut book, inputs, captures) = scene_notebook(&s.store.root).expect("synthetic notebooks");
     let mut doc = notebook::synthetic_document(&book, &inputs).unwrap();
-    if let Ok(mut value) = serde_json::from_str::<Value>(include_str!(
-        "../../../tools/ui-fixtures/notebook-note.json"
-    )) {
+    if let Ok(bytes) = std::fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/ui-fixtures/notebook-note.json"),
+    ) && let Ok(mut value) = serde_json::from_slice::<Value>(&bytes)
+    {
         if let Some(sections) = value["sections"].as_array_mut() {
             for (section, reference) in sections.iter_mut().zip(&book.captures) {
                 section["capture_key"] = json!(reference.key);
@@ -1291,15 +1292,7 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(target, &link).unwrap();
         #[cfg(windows)]
-        assert!(
-            std::process::Command::new("cmd")
-                .args(["/C", "mklink", "/J"])
-                .arg(&link)
-                .arg(target)
-                .status()
-                .unwrap()
-                .success()
-        );
+        std::os::windows::fs::symlink_dir(target, &link).unwrap();
         let error = annotations::read_capture(&link).expect_err("linked bundle accepted");
         assert_eq!(error.to_string(), "Bundle is not a regular folder");
     }
