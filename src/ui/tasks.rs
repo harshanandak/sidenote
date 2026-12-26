@@ -202,6 +202,8 @@ pub struct TasksState {
     pub(super) checkbox_running: bool,
     pub(super) title_saving: bool,
     pending_open: Option<PendingOpen>,
+    /// The app closes once the running save ends.
+    closing: bool,
     /// Every task, cleared or not. Meeting views and Ask read this one.
     pub all: Vec<TaskItem>,
     /// The tasks the page lists: `all` without the cleared ones, unless `show_cleared`.
@@ -347,6 +349,7 @@ impl TasksState {
             checkbox_running: false,
             title_saving: false,
             pending_open: None,
+            closing: false,
             all: Vec::new(),
             items: Vec::new(),
             names: Vec::new(),
@@ -1444,6 +1447,9 @@ impl State {
         self.tasks.pending_open = None;
         self.areas.open_task_after_refresh = None;
         self.task_detail_response_time = None;
+        if std::mem::take(&mut self.tasks.closing) {
+            self.show_unsaved_task();
+        }
     }
 
     pub(super) fn finish_pending_task_open(&mut self, unchanged: bool) {
@@ -1708,22 +1714,63 @@ impl State {
         })
     }
 
+    /// The title as a save would store it.
+    fn typed_title(&self) -> String {
+        let raw = self.tasks.inputs.title.text.as_str();
+        if self.tasks.edit_title == raw {
+            raw.to_string()
+        } else if raw.contains(line_input::line_break) {
+            flat(raw)
+        } else {
+            raw.trim().to_string()
+        }
+    }
+
+    /// Saves the open task's title and description before the app closes. False while that
+    /// save runs, or when the draft needs the user.
+    pub(super) fn task_close(&mut self) -> bool {
+        let edited = matches!(self.tasks.panel, Some(Panel::Task(_)))
+            && (self.typed_title() != self.tasks.edit_title
+                || self.tasks.inputs.description.text != self.tasks.edit_description);
+        if !edited || self.commit_title() {
+            return true;
+        }
+        self.tasks.closing = self.edit_busy;
+        if !self.edit_busy {
+            self.show_unsaved_task();
+        }
+        false
+    }
+
+    pub(super) fn task_close_tick(&mut self, tx: &mut Tx) -> bool {
+        if self.edit_busy || !std::mem::take(&mut self.tasks.closing) {
+            return false;
+        }
+        super::window::request_close(self, tx);
+        true
+    }
+
+    /// Home shows the problem when the Tasks page is turned off.
+    fn show_unsaved_task(&mut self) {
+        if self.page() != super::nav::Page::Tasks {
+            self.set_view(View::Tasks);
+        }
+        if self.view != View::Tasks {
+            self.go_home();
+            let t = &self.tasks;
+            self.notice = t.ui.error.clone().or_else(|| t.notice.clone());
+        }
+    }
+
     /// Save display fields without changing the original identity text.
     fn flush_title(&mut self, close: bool) -> bool {
         let Some(t) = self.panel_task() else {
             return !self.tasks.edit_failed;
         };
         let (id, index) = (t.meeting_id.clone(), t.index);
+        let text = self.typed_title();
         let raw = self.tasks.inputs.title.text.as_str();
-        let edited_breaks = self.tasks.edit_title != raw && raw.contains(line_input::line_break);
-        let text = if self.tasks.edit_title == raw {
-            self.tasks.edit_title.clone()
-        } else if edited_breaks {
-            flat(raw)
-        } else {
-            raw.trim().to_string()
-        };
-        if edited_breaks && !text.is_empty() {
+        if text != raw && raw.contains(line_input::line_break) && !text.is_empty() {
             self.tasks.inputs.title = TextEdit::new(&text);
         }
         let description = self.tasks.inputs.description.text.clone();
@@ -2037,6 +2084,7 @@ impl State {
             return;
         }
         self.tasks.keyboard = true;
+        tx.blur();
         self.tasks.set_cursor(&id, index);
         // A card past the first page is not drawn yet. Draw it, then scroll to it.
         self.reveal_card(&id, index);
@@ -2778,11 +2826,12 @@ fn duplicate_title_details(s: &State, view: &TaskView) -> HashMap<RowId, String>
             .collect();
         let varies: [bool; 4] =
             std::array::from_fn(|column| facts.iter().any(|fact| fact[column] != facts[0][column]));
+        let meeting = flat(meeting);
         let mut seen: HashMap<String, usize> = HashMap::new();
         for (task, own) in tasks.iter().zip(&facts) {
             let mut parts: Vec<&str> = Vec::new();
             if !meeting.is_empty() {
-                parts.push(meeting);
+                parts.push(&meeting);
             }
             for (fact, varies) in own.iter().zip(varies) {
                 if varies {
@@ -3836,11 +3885,12 @@ fn advanced_meta(s: &State, t: &TaskItem, p: Palette) -> El {
         ));
     } else if let Some(m) = s.meetings.iter().find(|m| m.id == t.meeting_id) {
         let id = m.id.clone();
+        let title = flat(&m.title);
         facts = facts.child(meta_fact(
             "Source",
             pressable(
                 roles::SMALL
-                    .wrap(&m.title, p.ink)
+                    .wrap(title.as_str(), p.ink)
                     .grow(1.0)
                     .min_w(0.0)
                     .shrink(),
@@ -3849,7 +3899,7 @@ fn advanced_meta(s: &State, t: &TaskItem, p: Palette) -> El {
             .min_w(0.0)
             .shrink()
             .key(format!("tsrc-meet-{}-{}", t.meeting_id, t.index))
-            .label(format!("Open the meeting {}", m.title))
+            .label(format!("Open the meeting {title}"))
             .radius(corner(5.0))
             .hover(p.chip)
             .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_meeting(&id, tx)),
@@ -3859,7 +3909,7 @@ fn advanced_meta(s: &State, t: &TaskItem, p: Palette) -> El {
         facts = facts.child(meta_fact(
             "Source",
             roles::SMALL
-                .wrap(&t.meeting_title, p.soft)
+                .wrap(flat(&t.meeting_title), p.soft)
                 .grow(1.0)
                 .min_w(0.0)
                 .shrink(),
@@ -4266,7 +4316,6 @@ fn source_link(s: &State, t: &TaskItem, p: Palette) -> El {
                     ),
             )
             .key("task-source-link")
-            .press_on_return()
             .label(format!("Open the annotation note: {title}"))
             .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
                 s.open_annotation_step(reference.clone())
@@ -4277,6 +4326,7 @@ fn source_link(s: &State, t: &TaskItem, p: Palette) -> El {
         return roles::META.wrap("The meeting is no longer on this computer.", p.soft);
     };
     let id = m.id.clone();
+    let title = flat(&m.title);
     // The shared panel supplies the card-coloured footer and its outline.
     cards::panel(p).child(
         pressable(
@@ -4288,12 +4338,12 @@ fn source_link(s: &State, t: &TaskItem, p: Palette) -> El {
                         .min_w(0.0)
                         .grow(1.0)
                         .gap(2.0)
-                        .child(roles::NAME.line(&m.title, p.ink))
+                        .child(roles::NAME.line(title.as_str(), p.ink))
                         .child(roles::META.wrap("Open meeting", p.soft)),
                 ),
         )
         .key("task-source-link")
-        .label(format!("Open source meeting: {}", m.title))
+        .label(format!("Open source meeting: {title}"))
         .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_meeting(&id, tx)),
     )
 }
@@ -4925,13 +4975,15 @@ fn redo_older_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                 .started
                 .map(|d| d.format("%-d %b %Y").to_string())
                 .unwrap_or_default();
-            menu = menu.item(MenuItem::new(format!("{} ({date})", m.title)).on_select(
-                move |s: &mut State| {
-                    s.tasks.redo_menu = false;
-                    s.tasks.redo_confirm = Some(id.clone());
-                    s.tasks.redo_problem = None;
-                },
-            ));
+            menu = menu.item(
+                MenuItem::new(format!("{} ({date})", flat(&m.title))).on_select(
+                    move |s: &mut State| {
+                        s.tasks.redo_menu = false;
+                        s.tasks.redo_confirm = Some(id.clone());
+                        s.tasks.redo_problem = None;
+                    },
+                ),
+            );
         }
     }
     menu.build(k, layer)
@@ -4966,8 +5018,7 @@ fn redo_older_control(s: &State, _k: &Kit, p: Palette, _layer: &mut Vec<El>) -> 
             .meetings
             .iter()
             .find(|m| m.id == *id)
-            .map(|m| m.title.as_str())
-            .unwrap_or("this meeting");
+            .map_or_else(|| "this meeting".into(), |m| flat(&m.title));
         let id = id.clone();
         out = out.child(super::widgets::banner("Rebuild tasks?", format!("Rebuild tasks for {title}? The transcript, summary and your typed notes go to your agent again. Your changes are kept only when tasks can be matched."), super::widgets::BannerKind::Info, p)
             .child(row().flex_wrap().gaps(8.0, 8.0)
@@ -6465,6 +6516,39 @@ mod tests {
         drain_task_updates(&mut rt, hang_guard);
         assert!(!rt.state.tasks.store.load_overrides().unwrap().manual[0].done);
         assert!(rt.find("ttick-retry-manual/handmade-0").is_none());
+    }
+
+    #[test]
+    fn enter_opens_the_focused_task_until_the_cursor_moves() {
+        let mut rt = tasks_page();
+        rt.on_key = Some(super::super::on_key);
+        rt.update(|s, _| seed_manual_tasks(&mut s.tasks, &[("handmade", false), ("other", false)]));
+        rt.frame(0.0);
+        let rows = rt.state.tasks.visible_rows();
+        let title = format!("ttask-{}-0", rows[1].0);
+        rt.update(|_, tx| tx.focus(title.as_str(), true));
+        rt.frame(0.0);
+        assert!(task_element(&rt, &title).focused);
+        rt.key(rune::Key::Enter.into());
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.tasks.panel, Some(Panel::Task(rows[1].clone())));
+
+        rt.update(|s, tx| {
+            s.close_panel();
+            s.tasks.keyboard = false;
+            s.tasks.cursor = None;
+            tx.focus(title.as_str(), true);
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(task_element(&rt, &title).focused);
+        for key in [rune::Key::Down, rune::Key::Enter] {
+            rt.key(key.into());
+            rt.settle_all();
+            rt.frame(0.0);
+        }
+        assert_eq!(rt.state.tasks.panel, Some(Panel::Task(rows[0].clone())));
     }
 
     #[test]
@@ -8842,6 +8926,144 @@ mod tests {
         assert!(!rt.state.tasks.has_pending_open());
     }
 
+    fn page_with_open_task(root: &Path, edit: fn(&mut State)) -> (rune::Runtime<State>, Instant) {
+        crate::ui::window::reset_close_accepted();
+        let (mut rt, hang_guard) = stored_tasks_page(root);
+        rt.poll = Some(crate::ui::poll);
+        tap_task_control(&mut rt, &format!("ttask-{MEETING}-id-first"));
+        rt.update(|s, _| edit(s));
+        rt.frame(0.2);
+        (rt, hang_guard)
+    }
+
+    fn close_app(rt: &mut rune::Runtime<State>, hang_guard: Instant) -> bool {
+        rt.update(|s, tx| {
+            crate::ui::window::request_close(s, tx);
+        });
+        drain_task_updates(rt, hang_guard);
+        rt.frame(0.2);
+        let closed = crate::ui::window::close_accepted();
+        crate::ui::window::reset_close_accepted();
+        closed
+    }
+
+    fn saved_task_text(root: &Path) -> (Option<String>, Option<String>) {
+        TaskStore::new(root.to_path_buf())
+            .load_overrides()
+            .unwrap()
+            .match_task(MEETING, "first", "Collect samples", 0)
+            .map(|saved| (saved.title.clone(), saved.description.clone()))
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn closing_the_app_from_tasks_saves_an_edited_title() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = page_with_open_task(root.path(), |s| {
+            s.tasks.inputs.title = TextEdit::new("Collect Northwind samples");
+        });
+
+        assert!(close_app(&mut rt, hang_guard));
+        assert_eq!(
+            saved_task_text(root.path()).0.as_deref(),
+            Some("Collect Northwind samples")
+        );
+    }
+
+    #[test]
+    fn closing_the_app_from_tasks_saves_a_typed_description() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = page_with_open_task(root.path(), |s| {
+            s.tasks.inputs.description = TextEdit::new("Contoso needs them by Friday");
+        });
+
+        assert!(close_app(&mut rt, hang_guard));
+        assert_eq!(
+            saved_task_text(root.path()),
+            (None, Some("Contoso needs them by Friday".into()))
+        );
+    }
+
+    #[test]
+    fn closing_the_app_from_home_saves_the_task_left_open() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = page_with_open_task(root.path(), |s| {
+            s.tasks.inputs.title = TextEdit::new("Collect Fabrikam samples");
+            s.go_home();
+        });
+
+        assert!(close_app(&mut rt, hang_guard));
+        assert_eq!(rt.state.view, View::Home);
+        assert_eq!(
+            saved_task_text(root.path()).0.as_deref(),
+            Some("Collect Fabrikam samples")
+        );
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_app_open_on_the_task_until_a_later_close_saves_it() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = page_with_open_task(root.path(), |s| {
+            s.tasks.inputs.title = TextEdit::new("Collect Northwind samples");
+            s.go_home();
+        });
+        let lock = block_task_store(root.path(), "task-overrides.json");
+
+        assert!(!close_app(&mut rt, hang_guard));
+        assert_eq!(rt.state.view, View::Tasks);
+        assert_eq!(rt.state.tasks.panel, Some(Panel::Task((MEETING.into(), 0))));
+        assert_eq!(
+            rt.state.tasks.inputs.title.text,
+            "Collect Northwind samples"
+        );
+        assert_kept_notice(&rt);
+
+        fs::remove_dir(lock).unwrap();
+        assert!(close_app(&mut rt, hang_guard));
+        assert_eq!(
+            saved_task_text(root.path()).0.as_deref(),
+            Some("Collect Northwind samples")
+        );
+    }
+
+    #[test]
+    fn closing_the_app_with_an_empty_title_opens_the_task_and_says_why() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = page_with_open_task(root.path(), |s| {
+            s.tasks.inputs.title = TextEdit::new("  ");
+            s.go_home();
+        });
+
+        assert!(!close_app(&mut rt, hang_guard));
+        assert_eq!(rt.state.view, View::Tasks);
+        assert_eq!(
+            rt.state.tasks.ui.error.as_deref(),
+            Some("A task needs some text.")
+        );
+        assert_eq!(saved_task_text(root.path()), (None, None));
+    }
+
+    #[test]
+    fn closing_the_app_never_adds_a_task_the_user_did_not_confirm() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = page_with_open_task(root.path(), |s| {
+            s.open_add();
+            s.tasks.inputs.title = TextEdit::new("Call Contoso");
+        });
+
+        assert!(close_app(&mut rt, hang_guard));
+        let saved = TaskStore::new(root.path().to_path_buf())
+            .load_overrides()
+            .unwrap();
+        assert_eq!(saved.manual.len(), 1);
+    }
+
     #[test]
     fn failed_save_on_click_away_keeps_draft_and_never_opens_later_by_surprise() {
         let _scoped = crate::test_paths::scoped();
@@ -9859,5 +10081,45 @@ mod tests {
             s.apply_event(event);
         }
         assert_eq!(s.tasks.names, ["Boreal"]);
+    }
+
+    #[test]
+    fn task_meeting_links_and_menus_put_the_title_on_one_line() {
+        use crate::ui::list::{TITLED_MEETING, assert_titles_on_one_line};
+        assert_titles_on_one_line(
+            &[
+                "Supplier catch up",
+                "Open the meeting Supplier catch up",
+                "Open source meeting: Supplier catch up",
+                "Supplier catch up (12 Nov 2026)",
+                "Supplier catch up, copy 2",
+            ],
+            |s| {
+                s.tasks.who = Who::Everyone;
+                s.tasks.redo_menu = true;
+                s.tasks.redo_confirm = Some(TITLED_MEETING.into());
+            },
+            |s, _| {
+                let p = crate::ui::theme::palette(true);
+                let k = crate::ui::theme::kit(&p);
+                let task = &s.tasks.all[0];
+                let gone = TaskItem {
+                    meeting_id: "gone".into(),
+                    ..task.clone()
+                };
+                let mut layer = Vec::new();
+                let menu = redo_older_menu(s, &k, p, &mut layer);
+                let confirm = redo_older_control(s, &k, p, &mut layer);
+                let same = duplicate_title_details(s, &s.tasks.arranged());
+                col()
+                    .child(advanced_meta(s, task, p))
+                    .child(advanced_meta(s, &gone, p))
+                    .child(source_link(s, task, p))
+                    .children(same.into_values().map(|text| roles::META.wrap(text, p.ink)))
+                    .children(confirm)
+                    .child(menu)
+                    .children(layer)
+            },
+        );
     }
 }

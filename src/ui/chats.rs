@@ -12,6 +12,7 @@ use super::{
         segmented::{SegmentedVariant, segment, segment_label, segmented_track},
         tokens::{Radius, Size, Space, corner, row_height},
     },
+    list::flat,
     projects_page::project_entries,
     refresh::{ChatSummary, ChatsIndex},
     roles,
@@ -204,7 +205,7 @@ fn scope_display(s: &State, scope: &ChatScope) -> String {
                 .meetings
                 .iter()
                 .find(|m| m.id == *id)
-                .map(|m| m.title.clone())
+                .map(|m| flat(&m.title))
                 .unwrap_or_else(|| id.clone());
             format!("Meeting: {title}")
         }
@@ -1548,9 +1549,10 @@ fn history_list(s: &State, p: Palette) -> El {
 
 /// The date comes first so a long title cannot cut it off.
 fn meeting_choice(m: &core::Meeting) -> String {
+    let title = flat(&m.title);
     match m.started {
-        Some(at) => format!("Meeting {}: {}", at.format("%-d %b %Y, %H:%M"), m.title),
-        None => format!("Meeting: {}", m.title),
+        Some(at) => format!("Meeting {}: {title}", at.format("%-d %b %Y, %H:%M")),
+        None => format!("Meeting: {title}"),
     }
 }
 
@@ -4733,5 +4735,24 @@ mod tests {
         assert!(!state.chats.renaming);
         assert_eq!(state.chats.error, None);
         assert!(state.chats.active.is_none());
+    }
+
+    #[test]
+    fn chat_scope_names_put_the_meeting_title_on_one_line() {
+        use crate::ui::list::{TITLED_MEETING, assert_titles_on_one_line};
+        assert_titles_on_one_line(
+            &[
+                "Meeting: Supplier catch up",
+                "Meeting 12 Nov 2026, 09:00: Supplier catch up",
+            ],
+            |_| {},
+            |s, _| {
+                let p = theme::palette(true);
+                let scope = scope_display(s, &ChatScope::Meeting(TITLED_MEETING.into()));
+                col()
+                    .child(scope_chip(scope, p))
+                    .child(scope_picker_panel(s, &theme::kit(&p), p))
+            },
+        );
     }
 }
