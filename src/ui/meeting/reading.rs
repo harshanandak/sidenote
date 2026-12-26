@@ -668,7 +668,7 @@ fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
             p,
         )
         .key("meeting-empty-summary-choose-tool")
-        .on_press(|s: &mut State| s.open_ai_notes())
+        .on_press(State::open_ai_notes_from_page)
     };
     crate::ui::kit::empty_state::empty_state(
         "No summary yet",
