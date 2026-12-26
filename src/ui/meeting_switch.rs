@@ -46,6 +46,9 @@ impl State {
         let key = self.ask_key();
         let scope = self.active_scoped_ask().map(chats::to_chat_scope);
         let thread = self.active_scoped_thread_id().map(str::to_owned);
+        if let Some(handle) = &self.scan_tx {
+            handle.invalidate_transcript();
+        }
         self.transcribe.status = None;
         let generation = core::mutation_generation();
         if self.meeting_switch.cache_generation != generation {
@@ -189,11 +192,11 @@ impl State {
         {
             self.meeting_tab = meeting::Tab::Notes;
         }
-        if !pending.refreshed {
+        if self.transcribe.status.is_none() && self.current().is_some_and(|m| m.device.is_none()) {
             self.transcribe.status = loaded.transcript.map(|status| (pending.id.clone(), status));
-            if loaded.suggestions {
-                self.refresh_speaker_suggestions();
-            }
+        }
+        if !pending.refreshed && loaded.suggestions {
+            self.refresh_speaker_suggestions();
         }
         if !pending.refreshed && self.saved == pending.initial {
             if pending.generation != core::mutation_generation() {
