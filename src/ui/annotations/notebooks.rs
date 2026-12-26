@@ -32,6 +32,7 @@ impl State {
                 self.annotations.notebooks.books = books;
                 self.annotations.notebooks.error = None;
                 self.annotations.notebooks.loaded = true;
+                self.load_book_images();
                 self.prune_dragging();
             }
             Err(e) => {
@@ -47,7 +48,7 @@ impl State {
         }
     }
     /// None after a failed read: the kept copies may be older than the files.
-    fn book(&self) -> Option<&Notebook> {
+    pub(super) fn book(&self) -> Option<&Notebook> {
         if self.annotations.notebooks.error.is_some() {
             return None;
         }
@@ -335,34 +336,6 @@ impl State {
                 }
             }
             Err(e) => self.annotations.status = e,
-        }
-    }
-    fn load_book_images(&mut self) {
-        self.annotations.notebooks.images.clear();
-        let Some(doc) = self.book().and_then(|b| b.note.as_ref()).cloned() else {
-            return;
-        };
-        if let Err(e) = notebook::validate(&doc) {
-            self.annotations.status = e;
-            return;
-        }
-        let cache = ImageCache::new(self.waker.clone().unwrap_or_else(|| Arc::new(|| {})));
-        for asset in &doc.assets {
-            for frame in &asset.approved.approval.frames {
-                if let Ok(bytes) = file_reads::read(
-                    &asset.approved.folder.join(&frame.marked),
-                    annotations::IMAGE_MAX_BYTES,
-                ) {
-                    let image = cache.load(bytes);
-                    if rune::tooling::headless_run().is_some() {
-                        let _ = image.wait();
-                    }
-                    self.annotations
-                        .notebooks
-                        .images
-                        .insert(format!("{}:{}", asset.key, frame.index), image);
-                }
-            }
         }
     }
     fn edit_book_note(&mut self) {
@@ -928,7 +901,10 @@ fn note_page(s: &State, book: &Notebook, width: f32, p: Palette, mut page: El) -
             p,
         ));
     };
-    if let Err(e) = notebook::validate(doc) {
+    let Some(validation) = &s.annotations.pictures.book_validation else {
+        return page.child(roles::SMALL.wrap("Loading approved frames...", p.soft));
+    };
+    if let Err(e) = validation {
         return page.child(error_state(
             "This notebook note needs review",
             &e.to_string(),
@@ -1181,7 +1157,6 @@ pub(in crate::ui) fn scene(s: &mut State, name: &str) {
     if name != "notebooks" {
         s.open_notebook(&book.id);
         s.annotations.notebooks.note_open = name == "notebook-note" || name == "share-confirmation";
-        s.load_book_images();
     }
     if name == "share-confirmation" {
         let path = s

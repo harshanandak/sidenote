@@ -3,6 +3,7 @@ mod filmstrip;
 pub(super) mod move_note;
 mod note_links;
 pub(super) mod notebooks;
+mod pictures;
 pub(super) use move_note::{
     meeting_menu_row as move_note_meeting_row, on_key as move_note_key,
     overlay as move_note_overlay,
@@ -354,6 +355,8 @@ pub struct Annotations {
     pub(super) response_time: u64,
     pub open: bool,
     notebooks: notebooks::Ui,
+    pictures: pictures::Pictures,
+    selection: Arc<()>,
     pub(super) captures: Vec<Capture>,
     capture_roots: Vec<PathBuf>,
     thumbnails: BTreeMap<PathBuf, Option<Image>>,
@@ -447,6 +450,7 @@ impl Annotations {
     }
 }
 pub enum Msg {
+    PicturesReady,
     Thumbnails(BTreeMap<PathBuf, Option<Image>>),
     CaptureRoots(Vec<PathBuf>),
     NotebookDelta {
@@ -491,6 +495,7 @@ pub enum Msg {
         result: Result<Image, String>,
     },
     Loaded {
+        selection: Arc<()>,
         folder: PathBuf,
         approved: ApprovedCapture,
         note: serde_json::Value,
@@ -605,6 +610,7 @@ fn thumbnail(s: &State, folder: &std::path::Path, key: String, p: Palette) -> El
 impl State {
     fn begin_annotation_note(&mut self) -> Ticket {
         self.cancel_annotation_note();
+        self.annotations.selection = Arc::new(());
         let ticket = self.annotations.epoch.begin();
         self.annotations.ticket = Some(ticket.clone());
         self.annotations.busy = true;
@@ -1320,6 +1326,12 @@ impl State {
         self.annotations.note = None;
         self.annotations.drafts.clear();
         self.annotations.note_open = false;
+        self.annotations.pictures.note = None;
+        self.annotations.pictures.preview = None;
+        self.annotations.preview = None;
+        self.annotations.preview_images.clear();
+        self.annotations.selection = Arc::new(());
+        let selection = self.annotations.selection.clone();
         self.annotations.note_images.clear();
         self.annotations.last_review = None;
         self.annotations.source_fingerprint = None;
@@ -1346,6 +1358,7 @@ impl State {
             }));
             if let Ok(Some((approved, note))) = load_note(&root, &capture) {
                 let _ = sender.send(Event::Annotations(Msg::Loaded {
+                    selection,
                     folder: capture.folder,
                     approved,
                     note,
@@ -1356,6 +1369,7 @@ impl State {
     }
     pub fn apply_annotations(&mut self, msg: Msg) {
         match msg {
+            Msg::PicturesReady => self.apply_pictures(),
             Msg::NotebookDelta { id, text } if self.annotation_job_current(id) => {
                 self.annotations.stream = text
             }
@@ -1518,7 +1532,6 @@ impl State {
                     }
                     self.annotations.note_open = true;
                     self.refresh_annotation_thumbnails();
-                    self.load_annotation_note_images();
                     if self.annotations.notebooks.pending.is_some() {
                         self.continue_notebook();
                     }
@@ -1547,10 +1560,17 @@ impl State {
             }
             Msg::StepPicture { .. } => {}
             Msg::Loaded {
+                selection,
                 folder,
                 approved,
                 note,
-            } if self.annotations.selected.as_ref() == Some(&folder) && !self.annotations.busy => {
+            } if self.annotations.selected.as_ref() == Some(&folder)
+                && !self.annotations.busy
+                && Arc::ptr_eq(&selection, &self.annotations.selection)
+                && self.annotations.approved.is_none()
+                && self.annotations.note.is_none()
+                && self.annotations.editing.is_empty() =>
+            {
                 self.annotations.approved = Some(approved);
                 self.annotations.note = Some(note);
                 self.load_annotation_note_images();
@@ -3779,6 +3799,118 @@ mod tests {
         s.annotations.filmstrip = filmstrip;
         s.annotations.open = true;
         s
+    }
+
+    fn picture_reply(s: &State) -> Msg {
+        loop {
+            if let Event::Annotations(Msg::PicturesReady) = s
+                .events_rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap()
+            {
+                return Msg::PicturesReady;
+            }
+        }
+    }
+
+    #[test]
+    fn review_reads_off_thread_and_keeps_new_masks_and_text() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = step_action_state(root.path(), false);
+        let (_, _, captures) = annotations::notebook::synthetic(root.path(), 1).unwrap();
+        s.annotations.captures = captures;
+        s.annotations.selected = Some(s.annotations.captures[0].folder.clone());
+        s.annotations.source_fingerprint =
+            media::source_fingerprint(&s.annotations.captures[0]).ok();
+        let reads = file_reads::Scope::begin();
+        s.review_annotation();
+        assert!(s.annotations.preview.is_none());
+        assert!(s.annotations.pictures.preview.is_some());
+        let reply = picture_reply(&s);
+        s.annotations.review.as_mut().unwrap()[0]
+            .masks
+            .push(media::SYNTHETIC_MASK);
+        s.annotations
+            .editing
+            .insert("/title".into(), TextEdit::new("Draft title"));
+        s.apply_annotations(reply);
+        assert!(s.annotations.preview.is_none());
+        s.prepare_annotation_preview();
+        let reply = picture_reply(&s);
+        s.apply_annotations(reply);
+        assert_eq!(reads.stats().reads, 0);
+        assert_eq!(
+            s.annotations.preview.as_ref().unwrap().approval.review[0].masks,
+            vec![media::SYNTHETIC_MASK]
+        );
+        assert_eq!(s.annotations.editing["/title"].text, "Draft title");
+        assert!(!s.annotations.preview_images.is_empty());
+    }
+
+    #[test]
+    fn late_approved_frames_and_notes_cannot_replace_another_selection() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = step_action_state(root.path(), false);
+        let (_, inputs, captures) = annotations::notebook::synthetic(root.path(), 2).unwrap();
+        s.annotations.captures = captures;
+        s.annotations.selected = Some(s.annotations.captures[0].folder.clone());
+        let old = Msg::Loaded {
+            selection: s.annotations.selection.clone(),
+            folder: s.annotations.captures[0].folder.clone(),
+            approved: inputs[0].approved.clone(),
+            note: inputs[0].note.clone(),
+        };
+        s.annotations.approved = Some(inputs[0].approved.clone());
+        let reads = file_reads::Scope::begin();
+        s.load_annotation_note_images();
+        assert!(s.annotations.note_images.is_empty());
+        let reply = picture_reply(&s);
+        s.select_annotation(1);
+        s.annotations
+            .editing
+            .insert("/summary".into(), TextEdit::new("Keep this"));
+        s.apply_annotations(reply);
+        assert!(s.annotations.note_images.is_empty());
+        s.annotations.selected = Some(s.annotations.captures[0].folder.clone());
+        s.apply_annotations(old);
+        assert!(s.annotations.note.is_none());
+        assert_eq!(s.annotations.editing["/summary"].text, "Keep this");
+        assert_eq!(reads.stats().reads, 0);
+    }
+
+    #[test]
+    fn notebook_images_validate_off_thread_and_report_changed_files() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = step_action_state(root.path(), false);
+        let (mut book, inputs, _) = annotations::notebook::synthetic(root.path(), 2).unwrap();
+        book.note = Some(annotations::notebook::synthetic_document(&book, &inputs).unwrap());
+        let id = book.id.clone();
+        s.annotations.notebooks.books.push(book);
+        let reads = file_reads::Scope::begin();
+        s.open_notebook(&id);
+        assert!(s.annotations.pictures.book_validation.is_none());
+        let reply = picture_reply(&s);
+        s.apply_annotations(reply);
+        assert_eq!(s.annotations.pictures.book_validation, Some(Ok(())));
+        assert!(!s.annotations.notebooks.images.is_empty());
+        let a = &inputs[0].approved;
+        std::fs::write(a.folder.join(&a.approval.frames[0].marked), b"changed").unwrap();
+        s.load_book_images();
+        s.annotations
+            .notebooks
+            .editing
+            .insert("/title".into(), TextEdit::new("Keep me"));
+        let reply = picture_reply(&s);
+        s.apply_annotations(reply);
+        assert_eq!(reads.stats().reads, 0);
+        assert_eq!(
+            s.annotations.pictures.book_validation,
+            Some(Err(
+                "Approved images changed. Review and approve again.".into()
+            ))
+        );
+        assert!(s.annotations.notebooks.images.is_empty());
+        assert_eq!(s.annotations.notebooks.editing["/title"].text, "Keep me");
     }
 
     pub(super) fn click_press(rt: &mut rune::Runtime<State>, key: &str) {
