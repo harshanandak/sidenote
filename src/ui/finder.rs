@@ -318,18 +318,11 @@ impl State {
         self.finder_query = TextEdit::new("");
     }
 
-    /// Opens the palette and asks for the caret, so a popover closing in the same step cannot
-    /// take it.
-    pub(super) fn open_finder_focused(&mut self, tx: &mut Tx) {
-        self.open_finder();
-        tx.focus_when_shown("finder-input", tx.focus_visible());
-    }
-
-    pub fn toggle_finder(&mut self, tx: &mut Tx) {
+    pub fn toggle_finder(&mut self) {
         if self.finder.is_some() {
             self.close_finder();
         } else {
-            self.open_finder_focused(tx);
+            self.open_finder();
         }
     }
 

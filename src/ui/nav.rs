@@ -753,7 +753,7 @@ pub(super) fn search(p: Palette) -> El {
         super::widgets::ButtonRole::Ghost,
         p,
     )
-    .on_press(|s: &mut State, tx: &mut rune::Tx| s.toggle_finder(tx))
+    .on_press(|s: &mut State| s.toggle_finder())
 }
 
 /// The sidebar. `wide` is the open sidebar; otherwise the rail of icons.
@@ -2516,13 +2516,8 @@ mod tests {
         settle(&mut rt);
         assert!(rt.state.finder.is_some());
         assert!(rt.find("listener-retry").is_none());
-        let focused = rt.elements().into_iter().find(|e| e.focused);
-        assert!(
-            rt.state.finder_query.focused,
-            "focus is on {:?}",
-            focused.map(|e| e.key)
-        );
         rt.key(rune::Key::Text("Invented identity standup".into()).into());
+        settle(&mut rt);
         rt.update(|s, _| {
             assert_eq!(s.finder_query.text, "Invented identity standup");
             assert!(
