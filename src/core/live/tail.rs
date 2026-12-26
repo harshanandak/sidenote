@@ -10,8 +10,39 @@ use serde_json::Value;
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
+
+const PARSED_CACHE_SLOTS: usize = 8;
+type ParsedEntry = (PathBuf, Arc<Transcript>);
+static PARSED_CACHE: Mutex<Vec<ParsedEntry>> = Mutex::new(Vec::new());
+
+pub(super) fn parse_cached(folder: &Path, bytes: &[u8]) -> (Vec<LiveLine>, usize) {
+    let previous = PARSED_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(path, _)| path == folder)
+        .map(|(_, transcript)| Arc::clone(transcript));
+    let (next, records_parsed, _) = Transcript::parse(bytes, previous.as_ref(), true);
+    {
+        let mut cache = PARSED_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = cache.iter().position(|(path, _)| path == folder) {
+            cache.remove(pos);
+        } else if cache.len() >= PARSED_CACHE_SLOTS {
+            cache.remove(0);
+        }
+        cache.push((folder.to_path_buf(), Arc::clone(&next)));
+    }
+    let mut rows = next.raw_rows.clone();
+    if !next.incomplete.is_empty()
+        && let Some(tail_line) = parse_raw_line(&String::from_utf8_lossy(&next.incomplete))
+    {
+        let at = rows.partition_point(|row| row.seconds <= tail_line.seconds);
+        rows.insert(at, tail_line);
+    }
+    (rows, records_parsed)
+}
 
 #[derive(Default)]
 pub struct RollingReader {
@@ -352,5 +383,74 @@ mod tests {
         let extended = [extended.as_slice(), b"{\"text\":\"new suffix\"}\n"].concat();
         replace(&path, extended);
         assert_eq!(reader.read(folder).unwrap().records_parsed, 1);
+    }
+
+    #[test]
+    fn parse_cached_matches_full_parse_and_avoids_reparsing_long_rolling_transcripts() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+
+        let no_nl = br#"{"source":"system","start_ms":2000,"text":"second"}
+{"source":"microphone","start_ms":1000,"text":"first"}"#;
+        let (rows_no_nl, _) = parse_cached(folder, no_nl);
+        let expected_no_nl: Vec<_> = rows_no_nl
+            .iter()
+            .map(|r| (r.seconds, r.you, r.text.as_str()))
+            .collect();
+        assert_eq!(expected_no_nl, [(1, true, "first"), (2, false, "second")]);
+
+        let mut buf = String::with_capacity(3_060 * 96);
+        buf.push_str("{\"covered_ms\":{\"system\":1000,\"microphone\":1000}}\n");
+        for i in 0..3_000usize {
+            let ms = i as u64 * 1_000;
+            let src = if i % 3 == 0 { "microphone" } else { "system" };
+            buf.push_str(&format!(
+                "{{\"source\":\"{src}\",\"speaker\":\"s2\",\"start_ms\":{ms},\"text\":\"Synthetic rolling line {i} discussing budget roadmap.\"}}\n"
+            ));
+        }
+
+        let (seed_rows, seed_parsed) = parse_cached(folder, buf.as_bytes());
+        assert_eq!(seed_rows.len(), 3_000);
+        assert_eq!(seed_parsed, 3_000);
+
+        let mut snapshots = Vec::with_capacity(60);
+        let mut grow = buf.clone();
+        for step in 0..60usize {
+            let i = 3_000 + step;
+            let ms = i as u64 * 1_000;
+            grow.push_str(&format!(
+                "{{\"source\":\"system\",\"speaker\":\"s2\",\"start_ms\":{ms},\"text\":\"Appended live line {i} confirming next steps.\"}}\n"
+            ));
+            snapshots.push(grow.clone());
+        }
+
+        let names = SpeakerNames::default();
+        let before_start = std::time::Instant::now();
+        let mut expected_last = Vec::new();
+        for snap in &snapshots {
+            expected_last = super::super::parse_named_rolling(snap, &names);
+        }
+        let before_ms = before_start.elapsed().as_secs_f64() * 1000.0;
+
+        let after_start = std::time::Instant::now();
+        let mut total_parsed = 0usize;
+        let mut actual_last = Vec::new();
+        for snap in &snapshots {
+            let (rows, parsed) = parse_cached(folder, snap.as_bytes());
+            total_parsed += parsed;
+            actual_last = rows.into_iter().map(|l| l.label(&names)).collect();
+        }
+        let after_ms = after_start.elapsed().as_secs_f64() * 1000.0;
+
+        assert_eq!(total_parsed, 60);
+        assert_eq!(actual_last, expected_last);
+        eprintln!(
+            "10WH live_rolling_tail 60x appends on 3000-line transcript: before={before_ms:.2}ms (181830 JSON parses) after={after_ms:.2}ms ({total_parsed} JSON parses)"
+        );
+
+        let header_bumped = snapshots.last().unwrap().replacen("1000", "999999", 1);
+        let (bumped_rows, bumped_parsed) = parse_cached(folder, header_bumped.as_bytes());
+        assert_eq!(bumped_parsed, 0);
+        assert_eq!(bumped_rows.len(), 3_060);
     }
 }
