@@ -4418,7 +4418,7 @@ mod tests {
                 }
                 let end = thumb(&rt);
                 assert!(end[1] > start[1] && end[1] + end[3] >= top + height - 8.);
-                let [_, y, _, h] = element(&rt, "summary-input-point-7-0").rect;
+                let [_, y, _, h] = element(&rt, "summary-input-point-7-0-0").rect;
                 assert!(y >= top && y + h <= top + height + 0.5);
             }
         }
