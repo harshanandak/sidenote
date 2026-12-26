@@ -460,7 +460,7 @@ fn freshness_queue_receipts_require_successful_publication() {
             let mut legacy = recorded.clone();
             legacy[1] = serde_json::Value::Null;
             crate::core::store_io::write(&receipt, &legacy).unwrap();
-            let old = loaded();
+            let old = loaded().notes_freshness;
             assert_eq!(old.english_transcript, stale);
             assert_eq!(old.summary, NotKnownStale);
             crate::core::store_io::write(&receipt, &recorded).unwrap();
@@ -468,11 +468,11 @@ fn freshness_queue_receipts_require_successful_publication() {
             let (english, stamp) =
                 crate::core::meeting_router::inputs::Snapshot::read_stamped(&path, 4096).unwrap();
             freshness::record(&root.0, &folder, ID, &english, "invalid", stamp);
-            let updated = loaded();
+            let updated = loaded().notes_freshness;
             assert_eq!(updated.english_transcript, NotKnownStale);
             assert_eq!(updated.summary, stale);
             crate::core::store_io::atomic_write(&summary_path, &bytes).unwrap();
-            assert_eq!(loaded().summary, NotKnownStale);
+            assert_eq!(loaded().notes_freshness.summary, NotKnownStale);
             let mut edited: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             edited["title"] = "Northwind".into();
             store_io::write(&summary_path, &edited).unwrap();
@@ -481,7 +481,7 @@ fn freshness_queue_receipts_require_successful_publication() {
                     .unwrap();
             recorded[1]["stamp"] = stamp.into();
             store_io::write(&receipt, &recorded).unwrap();
-            assert_eq!(loaded().summary, NotKnownStale);
+            assert_eq!(loaded().notes_freshness.summary, NotKnownStale);
         }
         for malformed in [b"{".to_vec(), vec![b' '; 4097]] {
             fs::write(&receipt, malformed).unwrap();
