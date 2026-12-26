@@ -76,6 +76,10 @@ impl DirtySet {
             .last = now;
     }
 
+    pub(super) fn has_pending(&self) -> bool {
+        self.burst.is_some()
+    }
+
     pub(super) fn due(&self) -> Option<Instant> {
         if self.active.is_some() {
             return None;

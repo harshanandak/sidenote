@@ -617,6 +617,14 @@ impl Meeting {
             .ok_or("Missing meeting id")?
             .to_string_lossy()
             .into_owned();
+        let folder_entries = super::file_reads::refreshing()
+            .then(|| super::file_reads::entries(folder).ok())
+            .flatten();
+        let has_optional = |name: &str| {
+            folder_entries
+                .as_ref()
+                .is_none_or(|entries| entries.iter().any(|e| e.file_name() == name))
+        };
         let summary_bytes = match super::file_reads::read(
             &folder.join("english-summary.json"),
             super::file_reads::SUMMARY_MAX,
@@ -626,13 +634,17 @@ impl Meeting {
                 if e.kind() == io::ErrorKind::NotFound
                     && (pending || folder.join(super::live::NOTES_FILE).is_file()) =>
             {
-                match super::file_reads::read(
-                    &folder.join("previous-summary.json"),
-                    super::file_reads::SUMMARY_MAX,
-                ) {
-                    Ok(raw) => Some(raw),
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                    Err(e) => return Err(e.into()),
+                if has_optional("previous-summary.json") {
+                    match super::file_reads::read(
+                        &folder.join("previous-summary.json"),
+                        super::file_reads::SUMMARY_MAX,
+                    ) {
+                        Ok(raw) => Some(raw),
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                        Err(e) => return Err(e.into()),
+                    }
+                } else {
+                    None
                 }
             }
             Err(e) => return Err(e.into()),
@@ -685,7 +697,10 @@ impl Meeting {
         } else {
             None
         };
-        let quick_title = if chosen.is_none() && summary_title.trim().is_empty() {
+        let quick_title = if chosen.is_none()
+            && summary_title.trim().is_empty()
+            && has_optional("quick-title.json")
+        {
             quick_title_in(folder)?
         } else {
             None
@@ -739,29 +754,41 @@ impl Meeting {
         } else {
             (names.render_saved(transcript_raw), None)
         };
-        let labels = super::speaker_labels::Labels::load(folder);
+        let labels = if has_optional(super::speaker_labels::FILE) {
+            super::speaker_labels::Labels::load(folder)
+        } else {
+            super::speaker_labels::Labels::default()
+        };
         let transcript_raw = if joined.is_some() && joined_rows.is_none() {
             transcript_raw
         } else {
             labels.render(transcript_raw)
         };
         let lines = parse_transcript(&transcript_raw);
-        let routed: Option<super::meeting_router::Transcript> = if folder
-            .parent()
-            .is_some_and(|p| p == meetings_dir())
-        {
-            let path = state_dir()
-                .join("local/transcripts")
-                .join(&id)
-                .join("transcript.segments.v1.json");
-            fs::metadata(&path)
-                .ok()
-                .filter(|m| m.len() <= 24 * 1024 * 1024)
-                .and_then(|_| super::file_reads::read(&path, super::live::ROLLING_MAX_BYTES).ok())
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        } else {
-            None
-        };
+        let routed: Option<super::meeting_router::Transcript> =
+            if folder.parent().is_some_and(|p| p == meetings_dir()) {
+                let transcripts_root = state_dir().join("local/transcripts");
+                let maybe_present = !super::file_reads::refreshing()
+                    || super::file_reads::entries(&transcripts_root)
+                        .ok()
+                        .is_none_or(|entries| entries.iter().any(|e| e.file_name() == id.as_str()));
+                if maybe_present {
+                    let path = transcripts_root
+                        .join(&id)
+                        .join("transcript.segments.v1.json");
+                    fs::metadata(&path)
+                        .ok()
+                        .filter(|m| m.len() <= 24 * 1024 * 1024)
+                        .and_then(|_| {
+                            super::file_reads::read(&path, super::live::ROLLING_MAX_BYTES).ok()
+                        })
+                        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
         let routed = routed.map(|mut transcript| {
             transcript.resolve_original_speakers(&names);
             labels.apply_routed(&mut transcript);
@@ -783,7 +810,11 @@ impl Meeting {
             .filter(|n| *n != 0)
             .and_then(DateTime::from_timestamp_millis)
             .map(|t| t.with_timezone(&Local));
-        let notes = super::live::read_notes(folder);
+        let notes = if has_optional(super::live::NOTES_FILE) {
+            super::live::read_notes(folder)
+        } else {
+            String::new()
+        };
         let mut meeting = Self {
             folder: folder.to_owned(),
             device: None,

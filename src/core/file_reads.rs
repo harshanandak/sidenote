@@ -23,7 +23,7 @@ pub(crate) struct Cache {
     files: HashMap<PathBuf, Result<Arc<[u8]>, io::ErrorKind>>,
     dirs: HashMap<PathBuf, Vec<Arc<fs::DirEntry>>>,
     reparse_ok: HashSet<PathBuf>,
-    eligibility: HashMap<PathBuf, super::recording_guard::Eligibility>,
+    eligibility: HashMap<PathBuf, (super::recording_guard::Eligibility, bool)>,
     stats: Stats,
     failed: Vec<PathBuf>,
 }
@@ -111,13 +111,31 @@ pub(crate) fn cached_eligibility(folder: &Path) -> Option<super::recording_guard
     CACHE.with(|c| {
         c.borrow()
             .as_ref()
-            .and_then(|c| c.eligibility.get(folder).copied())
+            .and_then(|c| c.eligibility.get(folder).map(|(value, _)| *value))
+    })
+}
+pub(crate) fn cached_receipt_eligible(folder: &Path) -> bool {
+    CACHE.with(|c| {
+        c.borrow().as_ref().is_some_and(|c| {
+            c.eligibility.get(folder)
+                == Some(&(super::recording_guard::Eligibility::Eligible, true))
+        })
     })
 }
 pub(crate) fn cache_eligibility(folder: &Path, value: super::recording_guard::Eligibility) {
     CACHE.with(|c| {
         if let Some(c) = c.borrow_mut().as_mut() {
-            c.eligibility.insert(folder.into(), value);
+            c.eligibility.insert(folder.into(), (value, false));
+        }
+    });
+}
+pub(crate) fn cache_receipt_eligible(folder: &Path) {
+    CACHE.with(|c| {
+        if let Some(c) = c.borrow_mut().as_mut() {
+            c.eligibility.insert(
+                folder.into(),
+                (super::recording_guard::Eligibility::Eligible, true),
+            );
         }
     });
 }

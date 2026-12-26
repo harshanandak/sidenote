@@ -35,6 +35,16 @@ pub(crate) fn read(root: &Path, folder: &Path, id: &str) -> io::Result<String> {
     if !super::queue::valid_id(id) {
         return Err(store_io::invalid("Invalid meeting id"));
     }
+    if file_reads::refreshing() {
+        let expected = format!("{id}.json");
+        if let Ok(entries) = file_reads::entries(&root.join("local/draft-summaries"))
+            && !entries
+                .iter()
+                .any(|entry| entry.file_name() == expected.as_str())
+        {
+            return Ok(String::new());
+        }
+    }
     let path = path(root, id);
     if folder.join("english-summary.json").is_file() {
         // A locked preview must not hide the final; the next scan retries cleanup.

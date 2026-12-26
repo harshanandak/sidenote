@@ -519,7 +519,7 @@ pub fn hidden(root: &Path, folder: &Path, id: &str) -> bool {
     }
     let rev = revision::input(folder).ok();
     if rev.is_some() && state.input_revision == rev {
-        super::file_reads::cache_eligibility(folder, Eligibility::Eligible);
+        super::file_reads::cache_receipt_eligible(folder);
         return false;
     }
     let unknown_key = rev.zip(revision::file(&path).ok());
@@ -648,7 +648,7 @@ pub fn short_recordings(root: &Path, meetings: &Path) -> io::Result<Vec<ShortRec
             Err(_) if receipt_damaged(root, &id) => continue,
             state => state?,
         };
-        if state.kept {
+        if state.kept || super::file_reads::cached_receipt_eligible(&folder) {
             continue;
         }
         if read_only && let Some(cached) = super::file_reads::cached_eligibility(&folder) {
@@ -663,7 +663,6 @@ pub fn short_recordings(root: &Path, meetings: &Path) -> io::Result<Vec<ShortRec
             continue;
         }
         let rev = revision::input(&folder).ok();
-        let unknown_key = rev.clone().zip(revision::file(&path).ok());
         let raw = if rev.is_some() && state.input_revision == rev {
             if !state.short {
                 continue;
@@ -677,6 +676,7 @@ pub fn short_recordings(root: &Path, meetings: &Path) -> io::Result<Vec<ShortRec
             };
             bytes.to_vec()
         } else {
+            let unknown_key = rev.clone().zip(revision::file(&path).ok());
             if !state.short && is_cached_unknown(&path, &unknown_key) {
                 continue;
             }

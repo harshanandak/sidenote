@@ -598,12 +598,16 @@ impl Data {
             .chain(orgs.iter().flat_map(|o| o.orgs.keys()))
             .map(|id| core::company_ask_key(id))
             .collect();
-        let saved = meetings
-            .iter()
-            .map(|m| m.id.as_str())
-            .chain(std::iter::once(core::ALL_KEY))
-            .chain(company_threads.iter().map(String::as_str))
-            .filter_map(|id| loaded(saved_store.load(id)).map(|s| (id.to_string(), s)))
+        let saved = saved_store
+            .load_many(
+                meetings
+                    .iter()
+                    .map(|m| m.id.as_str())
+                    .chain(std::iter::once(core::ALL_KEY))
+                    .chain(company_threads.iter().map(String::as_str)),
+            )
+            .into_iter()
+            .filter_map(|(id, result)| loaded(result).map(|s| (id.to_string(), s)))
             .collect();
         let profile = loaded(core::relay_preview::profile(&store.root));
         let projects = loaded(store.load_projects());
@@ -655,15 +659,30 @@ impl Data {
             profile,
             check,
         };
+        let draft_entries =
+            core::file_reads::entries(&core::state_dir().join("local/draft-summaries")).ok();
         drop(scope);
-        for meeting in &data.meetings {
-            if meeting.has_summary()
-                && meeting
-                    .folder
-                    .parent()
-                    .is_some_and(|p| p == core::meetings_dir())
-            {
-                core::notes::draft::discard_final(&core::state_dir(), &meeting.folder, &meeting.id);
+        if draft_entries
+            .as_ref()
+            .is_none_or(|entries| !entries.is_empty())
+        {
+            for meeting in &data.meetings {
+                if meeting.has_summary()
+                    && meeting
+                        .folder
+                        .parent()
+                        .is_some_and(|p| p == core::meetings_dir())
+                    && draft_entries.as_ref().is_none_or(|entries| {
+                        let expected = format!("{}.json", meeting.id);
+                        entries.iter().any(|e| e.file_name() == expected.as_str())
+                    })
+                {
+                    core::notes::draft::discard_final(
+                        &core::state_dir(),
+                        &meeting.folder,
+                        &meeting.id,
+                    );
+                }
             }
         }
         data
@@ -1635,28 +1654,33 @@ fn start_worker(
             }
             let generation = core::mutation_generation();
             let force = worker_dirty.swap(false, Ordering::AcqRel);
+            let defer_initial_metadata =
+                force && previous_meetings.is_none() && previous_background.is_none();
             let watched = worker_watched.lock().unwrap().clone();
             let mut changed = false;
             let mut temporary = false;
-            if scan_meetings {
-                let meetings = meeting_metadata_in(&roots.state, &roots.meetings, &watched);
-                changed |= previous_meetings.as_ref() != Some(&meetings);
-                temporary |= meetings.temporary;
-                previous_meetings = Some(meetings);
+            if !defer_initial_metadata {
+                let _meta_scope = core::file_reads::Scope::begin();
+                if scan_meetings {
+                    let meetings = meeting_metadata_in(&roots.state, &roots.meetings, &watched);
+                    changed |= previous_meetings.as_ref() != Some(&meetings);
+                    temporary |= meetings.temporary;
+                    previous_meetings = Some(meetings);
+                }
+                if scan_background {
+                    let background = background_metadata_in(
+                        &roots.state,
+                        &roots.meetings,
+                        &roots.peers,
+                        &roots.captures,
+                    );
+                    changed |= previous_background.as_ref() != Some(&background);
+                    temporary |= background.temporary;
+                    previous_background = Some(background);
+                }
+                #[cfg(test)]
+                worker_metadata_scans.fetch_add(1, Ordering::AcqRel);
             }
-            if scan_background {
-                let background = background_metadata_in(
-                    &roots.state,
-                    &roots.meetings,
-                    &roots.peers,
-                    &roots.captures,
-                );
-                changed |= previous_background.as_ref() != Some(&background);
-                temporary |= background.temporary;
-                previous_background = Some(background);
-            }
-            #[cfg(test)]
-            worker_metadata_scans.fetch_add(1, Ordering::AcqRel);
             let mut scan_failure = None;
             let data = if refresh_needed(force, changed, &retry) {
                 startup::observe(startup::REFRESH_READ_BEGIN, Instant::now());
@@ -1699,6 +1723,39 @@ fn start_worker(
                 #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
                 worker_completed_scans.fetch_add(1, Ordering::AcqRel);
                 waker();
+            }
+            if defer_initial_metadata {
+                let _meta_scope = core::file_reads::Scope::begin();
+                let meetings_meta = scan_meetings
+                    .then(|| meeting_metadata_in(&roots.state, &roots.meetings, &watched));
+                let background_meta = scan_background.then(|| {
+                    background_metadata_in(
+                        &roots.state,
+                        &roots.meetings,
+                        &roots.peers,
+                        &roots.captures,
+                    )
+                });
+                let dirty_during_read = worker_dirty.load(Ordering::Acquire)
+                    || worker_scheduled.lock().unwrap().has_pending();
+                if !dirty_during_read {
+                    if let Some(meetings) = meetings_meta {
+                        if let Some(failed) = scan_failure.as_mut() {
+                            *failed |= meetings.temporary;
+                        }
+                        previous_meetings = Some(meetings);
+                    }
+                    if let Some(background) = background_meta {
+                        if let Some(failed) = scan_failure.as_mut() {
+                            *failed |= background.temporary;
+                        }
+                        previous_background = Some(background);
+                    }
+                } else {
+                    worker_dirty.store(true, Ordering::Release);
+                }
+                #[cfg(test)]
+                worker_metadata_scans.fetch_add(1, Ordering::AcqRel);
             }
             if deferred_after {
                 let root = core::state_dir();
