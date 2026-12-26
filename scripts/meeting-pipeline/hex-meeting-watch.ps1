@@ -38,7 +38,7 @@ $watcherClock = [Diagnostics.Stopwatch]::StartNew()
 $failed = $null
 try {
 $mutex = New-Object Threading.Mutex($false, 'Local\HexMeetingWatch')
-if (-not $mutex.WaitOne(0)) { exit 2 }
+if (-not $mutex.WaitOne(0)) { exit 0 }
 try {
     foreach ($dir in $directories | Sort-Object Name) {
         $failed = $null
