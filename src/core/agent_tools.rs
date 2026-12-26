@@ -4197,48 +4197,4 @@ mod tests {
             _ => panic!("expected row responses"),
         }
     }
-
-    #[test]
-    #[ignore = "benchmark"]
-    fn measure_agent_tools_indexed() {
-        use std::hint::black_box;
-
-        let _scoped = ScopedState::new();
-        seed_indexed_meetings_fixture();
-
-        let access = Access::local_all();
-        let now = chrono::Utc::now();
-        let _ =
-            call_with_access("list_tasks", json!({"status":"open","limit":50}), &access).unwrap();
-
-        let bench_args = meetings_tools::Tasks {
-            status: Some("open".into()),
-            mine: None,
-            project: None,
-            meeting_id: None,
-            limit: Some(500),
-            cursor: None,
-            since: None,
-            if_revision: None,
-        };
-        let before_start = std::time::Instant::now();
-        for _ in 0..5 {
-            black_box(task_rows_catalog(&bench_args, &access, None, now).unwrap());
-            black_box(project_rows_catalog(&access, None, now).unwrap());
-        }
-        let before_ms = before_start.elapsed().as_secs_f64() * 1000.0;
-
-        let loads_before_bench = catalog_loads();
-        let after_start = std::time::Instant::now();
-        for _ in 0..5 {
-            black_box(indexed(|view| task_rows_indexed(&bench_args, view, None, now)).unwrap());
-            black_box(indexed(|view| project_rows_indexed(view, None, now)).unwrap());
-        }
-        let after_ms = after_start.elapsed().as_secs_f64() * 1000.0;
-        let warm_loads = catalog_loads() - loads_before_bench;
-        assert_eq!(warm_loads, 0);
-        eprintln!(
-            "10WH agent_tools list_tasks+list_projects 5x (40 meetings, 320 tasks, 200-line transcripts): before={before_ms:.2}ms (10 Catalog::loads) after={after_ms:.2}ms ({warm_loads} Catalog::loads)"
-        );
-    }
 }
