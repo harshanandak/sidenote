@@ -2487,7 +2487,7 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("chat-scope-meeting-item-29").is_some());
         for i in 0..30 {
-            rt.update(|s, _| s.chats.scope_filter = TextEdit::new(&format!("harbour {i:02}")));
+            rt.update(|s, _| s.chats.scope_filter = TextEdit::new(format!("harbour {i:02}")));
             rt.frame(0.0);
             let found = scope_items(&rt.state);
             assert_eq!(found.len(), 2);
