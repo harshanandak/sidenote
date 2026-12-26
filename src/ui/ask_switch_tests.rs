@@ -6031,6 +6031,13 @@ const CITED_MEETING: &str = "1800000000002-2";
 
 fn citation_return_fixture() -> Runtime<State> {
     page_with(DEFAULT_SIZE, || {
+        std::fs::write(
+            core::meetings_dir()
+                .join(MEETING)
+                .join("english-transcript.md"),
+            "[00:00:27.000] Maya (English): Ready?",
+        )
+        .unwrap();
         let folder = core::meetings_dir().join(CITED_MEETING);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(
@@ -6092,6 +6099,71 @@ fn citation_back_unwinds_two_citations_one_page_at_a_time() {
         s.go_back(tx);
         assert!(s.page() == nav::Page::Home);
         assert!(s.selected.is_none());
+    });
+}
+
+#[test]
+fn citation_back_keeps_unsent_questions_with_their_owner() {
+    if in_parent("citation_back_keeps_unsent_questions_with_their_owner") {
+        return;
+    }
+    let mut rt = citation_return_fixture();
+    rt.update(|s, tx| {
+        s.go_home();
+        s.question.text = "Which workshop?".into();
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        assert!(s.question.text.is_empty());
+        s.question.text = "When?".into();
+        s.go_back(tx);
+        assert_eq!(s.question.text, "Which workshop?");
+        s.clear_question_draft();
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        assert_eq!(s.question.text, "When?");
+        s.go_back(tx);
+        assert!(s.question.text.is_empty());
+    });
+}
+
+fn check_summary_return(s: &mut State, tx: &mut rune::Tx) {
+    let answer = s.msg_key(1);
+    s.open_citation(MEETING, answer.clone(), tx);
+    s.jump("00:27", "pt-0-0".into(), tx);
+    assert!(s.meeting_tab == meeting::Tab::Transcript);
+    assert!(!s.returns_to_answer());
+    s.go_back(tx);
+    assert_eq!(s.selected.as_deref(), Some(MEETING));
+    assert!(s.meeting_tab == meeting::Tab::Summary);
+    assert_eq!(s.back.as_deref(), Some(answer.as_str()));
+    assert!(s.returns_to_answer());
+    s.go_back(tx);
+}
+
+#[test]
+fn citation_back_returns_to_summary_before_home() {
+    if in_parent("citation_back_returns_to_summary_before_home") {
+        return;
+    }
+    let mut rt = page_with_cited_point();
+    rt.update(|s, tx| {
+        s.go_home();
+        check_summary_return(s, tx);
+        assert!(s.page() == nav::Page::Home);
+    });
+}
+
+#[test]
+fn citation_back_unwinds_a_jump_then_two_citations() {
+    if in_parent("citation_back_unwinds_a_jump_then_two_citations") {
+        return;
+    }
+    let mut rt = citation_return_fixture();
+    rt.update(|s, tx| {
+        s.go_home();
+        s.open_citation(CITED_MEETING, s.msg_key(1), tx);
+        check_summary_return(s, tx);
+        assert_eq!(s.selected.as_deref(), Some(CITED_MEETING));
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Home);
     });
 }
 
@@ -6227,12 +6299,16 @@ fn citation_back_keeps_the_area_inactive_toggle() {
     if in_parent("citation_back_keeps_the_area_inactive_toggle") {
         return;
     }
-    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    let mut rt = citation_return_fixture();
     let area = nav::Filter::Area("studio".into());
-    rt.update(|s, _| {
+    rt.update(|s, tx| {
+        s.reset_navigation();
         s.filter = area.clone();
         s.areas.show_all = true;
-        s.restore_citation_origin(nav::Page::Meetings);
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        assert_eq!(s.selected.as_deref(), Some(MEETING));
+        s.go_back(tx);
+        assert!(s.selected.is_none());
     });
     assert!(rt.state.filter == area);
     assert!(rt.state.areas.show_all);
@@ -7682,6 +7758,7 @@ fn assert_destination(rt: &Runtime<State>, destination: &str) {
 fn navigation_snapshot(s: &State) -> Event {
     let options = s.refresh_options();
     Event::Refreshed(refresh::Result {
+        transcript: None,
         generation: core::mutation_generation(),
         options,
         data: Some(Box::new(refresh::Data::read(options))),
@@ -8157,6 +8234,7 @@ fn suppression_failure_during_ui_apply_retries_unchanged_catalog() {
     let options = state.refresh_options();
     let snapshot = || {
         Event::Refreshed(refresh::Result {
+            transcript: None,
             generation: core::mutation_generation(),
             options,
             data: Some(Box::new(refresh::Data::read(options))),
@@ -8231,7 +8309,7 @@ fn live_resting_ask_bar_orders_controls_and_sizes_the_options_chip() {
     assert!(rt.find("ask-scope").is_none());
     assert!(rt.find("ask-options-chevron").is_none());
     let provider = rect_of(&rt, "ask-options-provider");
-    assert_eq!(provider[2..], [14.0, 14.0]);
+    assert_eq!(provider[2..], [16.0, 16.0]);
     let close = |actual: f32, want: f32| (actual - want).abs() <= 0.5;
     assert!(
         close(
@@ -9998,7 +10076,13 @@ fn meeting_switch_reads_off_thread_and_keeps_each_draft() {
         s.question = TextEdit::new("Second draft");
     });
     wake.recv_timeout(Duration::from_secs(5)).unwrap();
+    let refreshed = core::retranscribe::TranscriptStatus {
+        live_only: Some(true),
+        ..Default::default()
+    };
+    rt.state.transcribe.status = Some((OTHER.into(), refreshed));
     assert!(rt.state.poll_meeting_switch());
+    assert_eq!(rt.state.transcribe.status, Some((OTHER.into(), refreshed)));
     assert_eq!(rt.state.saved.messages[0].text, "Second meeting answer");
     assert_eq!(rt.state.question.text, "Second draft");
     rt.update(|s, tx| s.select(MEETING, tx));
@@ -10031,6 +10115,7 @@ fn meeting_switch_drops_late_answer_for_closed_meeting() {
     rt.state.question = TextEdit::new("Home draft");
     wake.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(!rt.state.poll_meeting_switch());
+    assert!(rt.state.transcribe.status.is_none());
     assert!(rt.state.saved.checked.is_empty());
     assert_eq!(rt.state.question.text, "Home draft");
 }

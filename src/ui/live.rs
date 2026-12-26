@@ -3582,6 +3582,7 @@ mod writer_tests {
             let options = state.refresh_options();
             state.apply_event(super::super::Event::Refreshed(
                 super::super::refresh::Result {
+                    transcript: None,
                     generation: core::mutation_generation(),
                     options,
                     data: Some(Box::new(super::super::refresh::Data::read(options))),
