@@ -82,7 +82,7 @@ fn open(s: &mut State, revert: bool) {
             field,
             label,
             expected: Line { base, text },
-            inputs: originals.iter().map(|v| TextEdit::new(v)).collect(),
+            inputs: originals.iter().map(TextEdit::new).collect(),
             originals,
         });
     };
