@@ -385,6 +385,29 @@ mod tests {
         assert_eq!(reader.read(folder).unwrap().records_parsed, 1);
     }
 
+    fn rolling_fixture(base_lines: usize, appends: usize) -> (String, Vec<String>) {
+        let mut buf = String::with_capacity((base_lines + appends) * 96);
+        buf.push_str("{\"covered_ms\":{\"system\":1000,\"microphone\":1000}}\n");
+        for i in 0..base_lines {
+            let ms = i as u64 * 1_000;
+            let src = if i % 3 == 0 { "microphone" } else { "system" };
+            buf.push_str(&format!(
+                "{{\"source\":\"{src}\",\"speaker\":\"s2\",\"start_ms\":{ms},\"text\":\"Synthetic rolling line {i} discussing budget roadmap.\"}}\n"
+            ));
+        }
+        let mut snapshots = Vec::with_capacity(appends);
+        let mut grow = buf.clone();
+        for step in 0..appends {
+            let i = base_lines + step;
+            let ms = i as u64 * 1_000;
+            grow.push_str(&format!(
+                "{{\"source\":\"system\",\"speaker\":\"s2\",\"start_ms\":{ms},\"text\":\"Appended live line {i} confirming next steps.\"}}\n"
+            ));
+            snapshots.push(grow.clone());
+        }
+        (buf, snapshots)
+    }
+
     #[test]
     fn parse_cached_matches_full_parse_and_avoids_reparsing_long_rolling_transcripts() {
         let temp = tempfile::tempdir().unwrap();
@@ -399,36 +422,44 @@ mod tests {
             .collect();
         assert_eq!(expected_no_nl, [(1, true, "first"), (2, false, "second")]);
 
-        let mut buf = String::with_capacity(3_060 * 96);
-        buf.push_str("{\"covered_ms\":{\"system\":1000,\"microphone\":1000}}\n");
-        for i in 0..3_000usize {
-            let ms = i as u64 * 1_000;
-            let src = if i % 3 == 0 { "microphone" } else { "system" };
-            buf.push_str(&format!(
-                "{{\"source\":\"{src}\",\"speaker\":\"s2\",\"start_ms\":{ms},\"text\":\"Synthetic rolling line {i} discussing budget roadmap.\"}}\n"
-            ));
-        }
-
+        let (buf, snapshots) = rolling_fixture(3_000, 60);
         let (seed_rows, seed_parsed) = parse_cached(folder, buf.as_bytes());
         assert_eq!(seed_rows.len(), 3_000);
         assert_eq!(seed_parsed, 3_000);
 
-        let mut snapshots = Vec::with_capacity(60);
-        let mut grow = buf.clone();
-        for step in 0..60usize {
-            let i = 3_000 + step;
-            let ms = i as u64 * 1_000;
-            grow.push_str(&format!(
-                "{{\"source\":\"system\",\"speaker\":\"s2\",\"start_ms\":{ms},\"text\":\"Appended live line {i} confirming next steps.\"}}\n"
-            ));
-            snapshots.push(grow.clone());
-        }
-
         let names = SpeakerNames::default();
+        let expected_last = super::super::parse_named_rolling(snapshots.last().unwrap(), &names);
+        let mut total_parsed = 0usize;
+        let mut actual_last = Vec::new();
+        for snap in &snapshots {
+            let (rows, parsed) = parse_cached(folder, snap.as_bytes());
+            total_parsed += parsed;
+            actual_last = rows.into_iter().map(|l| l.label(&names)).collect();
+        }
+        assert_eq!(total_parsed, 60);
+        assert_eq!(actual_last, expected_last);
+
+        let header_bumped = snapshots.last().unwrap().replacen("1000", "999999", 1);
+        let (bumped_rows, bumped_parsed) = parse_cached(folder, header_bumped.as_bytes());
+        assert_eq!(bumped_parsed, 0);
+        assert_eq!(bumped_rows.len(), 3_060);
+    }
+
+    #[test]
+    #[ignore = "benchmark"]
+    fn measure_live_rolling_tail() {
+        use std::hint::black_box;
+
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        let (buf, snapshots) = rolling_fixture(3_000, 60);
+        let names = SpeakerNames::default();
+        let _ = parse_cached(folder, buf.as_bytes());
+
         let before_start = std::time::Instant::now();
         let mut expected_last = Vec::new();
         for snap in &snapshots {
-            expected_last = super::super::parse_named_rolling(snap, &names);
+            expected_last = black_box(super::super::parse_named_rolling(black_box(snap), &names));
         }
         let before_ms = before_start.elapsed().as_secs_f64() * 1000.0;
 
@@ -436,9 +467,9 @@ mod tests {
         let mut total_parsed = 0usize;
         let mut actual_last = Vec::new();
         for snap in &snapshots {
-            let (rows, parsed) = parse_cached(folder, snap.as_bytes());
+            let (rows, parsed) = black_box(parse_cached(folder, black_box(snap.as_bytes())));
             total_parsed += parsed;
-            actual_last = rows.into_iter().map(|l| l.label(&names)).collect();
+            actual_last = black_box(rows.into_iter().map(|l| l.label(&names)).collect());
         }
         let after_ms = after_start.elapsed().as_secs_f64() * 1000.0;
 
@@ -447,10 +478,5 @@ mod tests {
         eprintln!(
             "10WH live_rolling_tail 60x appends on 3000-line transcript: before={before_ms:.2}ms (181830 JSON parses) after={after_ms:.2}ms ({total_parsed} JSON parses)"
         );
-
-        let header_bumped = snapshots.last().unwrap().replacen("1000", "999999", 1);
-        let (bumped_rows, bumped_parsed) = parse_cached(folder, header_bumped.as_bytes());
-        assert_eq!(bumped_parsed, 0);
-        assert_eq!(bumped_rows.len(), 3_060);
     }
 }
