@@ -209,8 +209,9 @@ struct PartFiles {
     id: String,
     #[serde(default)]
     live_only: bool,
-    #[serde(default)]
-    warnings: Option<Value>,
+    /// Older snapshots omit warnings. An empty list explicitly clears them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    warnings: Option<Vec<String>>,
     live: Option<String>,
     original: Option<String>,
     readable: Option<String>,
@@ -307,13 +308,16 @@ fn put_metadata(folder: &Path, part: &PartFiles) -> io::Result<()> {
             None => return Err(store_io::invalid("The speaker table is not Sidenote's")),
         }
     }
-    if manifest.get(WARNINGS) != part.warnings.as_ref() {
-        if let Some(warnings) = &part.warnings {
-            manifest[WARNINGS] = warnings.clone();
-        } else if let Some(fields) = manifest.as_object_mut() {
-            fields.remove(WARNINGS);
+    if let Some(warnings) = &part.warnings {
+        let desired = (!warnings.is_empty()).then(|| serde_json::json!(warnings));
+        if manifest.get(WARNINGS) != desired.as_ref() {
+            if let Some(value) = desired {
+                manifest[WARNINGS] = value;
+            } else if let Some(fields) = manifest.as_object_mut() {
+                fields.remove(WARNINGS);
+            }
+            changed = true;
         }
-        changed = true;
     }
     if (manifest[LIVE_ONLY] == true) != part.live_only {
         manifest[LIVE_ONLY] = part.live_only.into();
@@ -463,7 +467,14 @@ impl<'a> Target<'a> {
                     source: read_text(&notes::source::path(self.state, id))?,
                     waiting,
                     speakers: generated(&manifest),
-                    warnings: manifest.get(WARNINGS).cloned(),
+                    warnings: Some(
+                        manifest
+                            .get(WARNINGS)
+                            .cloned()
+                            .map(serde_json::from_value)
+                            .transpose()?
+                            .unwrap_or_default(),
+                    ),
                     live_only: manifest[LIVE_ONLY] == true,
                 })
             })
@@ -685,6 +696,7 @@ fn remade(
             .then(|| notes::render_joined_transcript(&raw)),
         live: Some(raw),
         speakers: ours.then_some(table),
+        warnings: Some(Vec::new()),
         ..PartFiles::default()
     })
 }
@@ -848,7 +860,7 @@ fn run_in(
             }
             let mut next = remade(&target, part, unnumbered(entries))?;
             if !pass.warnings.is_empty() {
-                next.warnings = Some(serde_json::to_value(&pass.warnings)?);
+                next.warnings = Some(pass.warnings.clone());
             }
             Ok(next)
         })

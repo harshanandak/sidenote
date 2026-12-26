@@ -1824,6 +1824,7 @@ impl State {
         if self.live_delete_running() {
             return false;
         }
+        let list_rev = self.list_rev;
         if self.live.as_ref().is_some_and(|l| {
             !l.scene
                 && !(l.close_failed || l.source_lost)
@@ -1832,17 +1833,17 @@ impl State {
         }) {
             self.parts_sync();
         }
-        let saved = self.live_saved() | self.poll_transcript(false);
+        let saved = (self.list_rev != list_rev) | self.live_saved() | self.poll_transcript(false);
         let stopping = self.hex_stop_pending();
         let visible = self.on_live() && hex::window_shown();
         let hint = hex::recording_id(self);
         let start_ms = hex::recording_start(self).map(|(at, _)| at.timestamp_millis());
         let explicit_only = self.hex_explicit_id_only();
         let Some(live) = self.live.as_mut() else {
-            return false;
+            return saved;
         };
         if live.scene {
-            return false;
+            return saved;
         }
         let mut changed = saved;
         live.watching.store(
