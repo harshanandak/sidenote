@@ -137,6 +137,7 @@ struct View {
     warnings: Vec<String>,
     own_bad: bool,
     own_files: Vec<OwnJournalFile>,
+    own_non_journals: usize,
     /// Bytes of this store in peer journals and legacy files.
     other_bytes: u64,
 }
@@ -514,6 +515,7 @@ fn entries(path: &Path) -> io::Result<Vec<std::sync::Arc<fs::DirEntry>>> {
 #[derive(Default)]
 struct JournalScanSummary {
     own_files: Vec<OwnJournalFile>,
+    own_non_journals: usize,
     accepted_logical_bytes: u64,
     accepted_other_bytes: u64,
 }
@@ -793,6 +795,9 @@ fn visit_journals(
     for (name, folder_hash, folder_path) in owner_folders {
         for entry in entries(&folder_path)? {
             if entry.path().extension().is_none_or(|e| e != "json") {
+                if own == Some(name.as_str()) {
+                    summary.own_non_journals += 1;
+                }
                 continue;
             }
             let path = entry.path();
@@ -932,6 +937,7 @@ fn read_view_once(
         .filter(|n| *n <= super::file_reads::STORE_MAX)
         .ok_or_else(|| invalid("Store byte limit exceeded"))?;
     view.own_files = summary.own_files;
+    view.own_non_journals = summary.own_non_journals;
     view.other_bytes = legacy_bytes + summary.accepted_other_bytes;
     Ok((!again).then_some(view))
 }
@@ -987,59 +993,19 @@ fn own_files(inputs: &[InputJournal]) -> Vec<OwnJournalFile> {
         })
         .collect()
 }
-/// An interruption can leave the old and new files together, so both must fit the read limits.
-fn compact_store(
-    root: &Path,
+fn plan_compaction<'a>(
     store: &str,
     own: &str,
-    other_bytes: u64,
-    force: bool,
-    mut stopped: impl FnMut(CompactStage) -> io::Result<()>,
-) -> io::Result<Vec<OwnJournalFile>> {
-    let _trust_lock = super::workspace_trust::trust_read_lock(root)?;
-    let trust = super::workspace_trust::load_if_enrolled(root)?;
-    let folder = root.join("state").join(own).join(hash(store.as_bytes()));
-    let mut inputs = Vec::new();
-    for entry in entries(&folder)? {
-        if entry.path().extension().is_none_or(|e| e != "json") {
-            continue;
-        }
-        let bytes = store_io::read_bounded(&entry.path(), super::file_reads::JOURNAL_MAX)?;
-        let rel = relative_state_path(root, &entry.path())?;
-        let journal = parse_journal_with_trust(&bytes, own, Some(store), &rel, trust.as_ref())?;
-        inputs.push(InputJournal {
-            path: entry.path(),
-            journal,
-            bytes: bytes.len() as u64,
-        });
-    }
-    inputs.sort_by(|a, b| a.journal.id.cmp(&b.journal.id));
-    let current_bytes = inputs.iter().map(|input| input.bytes).sum::<u64>();
-    let total_inputs = inputs.len();
-    let max = inputs
-        .iter()
-        .map(|input| input.journal.id.as_str())
-        .max()
-        .map(str::to_owned);
-    if trust.is_some() && inputs.iter().any(|input| input.journal.version == 2) {
-        return Ok(own_files(&inputs));
-    }
-    let count_trigger = inputs.len() >= COMPACT_FILES;
-    let byte_trigger = current_bytes >= COMPACT_BYTES;
-    if inputs.is_empty() || !force && !count_trigger && !byte_trigger {
-        return Ok(own_files(&inputs));
-    }
+    trust: Option<&super::workspace_trust::LoadedTrust>,
+    inputs: impl Iterator<Item = (&'a String, &'a Vec<Change>, &'a BTreeSet<String>)>,
+) -> io::Result<Vec<ChunkPlan>> {
     let mut by_key: BTreeMap<Key, Vec<(CompactOrder, Change)>> = BTreeMap::new();
     let mut sources = BTreeSet::new();
-    for input in &inputs {
-        sources.extend(input.journal.sources.iter().cloned());
-        for (index, change) in input.journal.changes.iter().enumerate() {
+    for (id, changes, markers) in inputs {
+        sources.extend(markers.iter().cloned());
+        for (index, change) in changes.iter().enumerate() {
             by_key.entry(change.key.clone()).or_default().push((
-                (
-                    change.at,
-                    input.journal.id.clone(),
-                    std::cmp::Reverse(index),
-                ),
+                (change.at, id.clone(), std::cmp::Reverse(index)),
                 change.clone(),
             ));
         }
@@ -1074,14 +1040,14 @@ fn compact_store(
     selected.sort_by(|a, b| a.0.cmp(&b.0));
     let shell = serde_json::to_vec(&Journal {
         version: if trust.is_some() { 3 } else { 2 },
-        workspace_id: trust.as_ref().map(|t| t.workspace_id()),
+        workspace_id: trust.map(|t| t.workspace_id()),
         device: own.into(),
         id: "0".repeat(32),
         store: store.into(),
         changes: Vec::new(),
         sources: BTreeSet::new(),
         checksum: "0".repeat(64),
-        signature: trust.as_ref().map(|_| "0".repeat(128)),
+        signature: trust.map(|_| "0".repeat(128)),
     })?
     .len();
     let cap = super::file_reads::JOURNAL_MAX as usize;
@@ -1133,6 +1099,60 @@ fn compact_store(
         };
         chunks[index].add_source(source, bytes);
     }
+    Ok(chunks)
+}
+/// An interruption can leave the old and new files together, so both must fit the read limits.
+fn compact_store(
+    root: &Path,
+    store: &str,
+    own: &str,
+    other_bytes: u64,
+    force: bool,
+    mut stopped: impl FnMut(CompactStage) -> io::Result<()>,
+) -> io::Result<Vec<OwnJournalFile>> {
+    let _trust_lock = super::workspace_trust::trust_read_lock(root)?;
+    let trust = super::workspace_trust::load_if_enrolled(root)?;
+    let folder = root.join("state").join(own).join(hash(store.as_bytes()));
+    let mut inputs = Vec::new();
+    let listing = entries(&folder)?;
+    let total_inputs = listing.len();
+    for entry in listing {
+        if entry.path().extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let bytes = store_io::read_bounded(&entry.path(), super::file_reads::JOURNAL_MAX)?;
+        let rel = relative_state_path(root, &entry.path())?;
+        let journal = parse_journal_with_trust(&bytes, own, Some(store), &rel, trust.as_ref())?;
+        inputs.push(InputJournal {
+            path: entry.path(),
+            journal,
+            bytes: bytes.len() as u64,
+        });
+    }
+    inputs.sort_by(|a, b| a.journal.id.cmp(&b.journal.id));
+    let current_bytes = inputs.iter().map(|input| input.bytes).sum::<u64>();
+    let max = inputs
+        .iter()
+        .map(|input| input.journal.id.as_str())
+        .max()
+        .map(str::to_owned);
+    if trust.is_some() && inputs.iter().any(|input| input.journal.version == 2) {
+        return Ok(own_files(&inputs));
+    }
+    let count_trigger = inputs.len() >= COMPACT_FILES;
+    let byte_trigger = current_bytes >= COMPACT_BYTES;
+    if inputs.is_empty() || !force && !count_trigger && !byte_trigger {
+        return Ok(own_files(&inputs));
+    }
+    let chunks = plan_compaction(
+        store,
+        own,
+        trust.as_ref(),
+        inputs.iter().map(|input| {
+            let j = &input.journal;
+            (&j.id, &j.changes, &j.sources)
+        }),
+    )?;
     let max = max.ok_or_else(|| invalid("Missing device journal"))?;
     let mut next = u128::from_str_radix(&max, 16).map_err(|_| invalid("Invalid device journal"))?;
     let mut publications = Vec::new();
@@ -1388,6 +1408,74 @@ impl Session {
             .to_owned();
         self.publish_as(base_id, changes, sources)
     }
+    /// Compaction installs every replacement before unlinking inputs. The final hard link
+    /// can coexist with its temporary name. Only plan the exact output near capacity.
+    fn check_entry_budget(
+        &self,
+        chunks: &[JournalChunk],
+        trust: Option<&super::workspace_trust::LoadedTrust>,
+    ) -> io::Result<()> {
+        use super::file_reads::{ENTRIES_MAX, JOURNAL_MAX, STORE_MAX};
+        let used = self.view.own_files.len() + self.view.own_non_journals;
+        let remaining = ENTRIES_MAX.saturating_sub(used + chunks.len());
+        /// Each pair of output chunks either fills a 4 MiB journal between them or
+        /// contains 10,000 changes of at least 24 bytes each.
+        const PAIR_BYTES: u64 = 24 * V3_MAX_CHANGES as u64;
+        let bytes = self
+            .view
+            .own_files
+            .iter()
+            .map(|file| file.bytes)
+            .sum::<u64>()
+            + chunks.len() as u64 * JOURNAL_MAX;
+        let max_outputs = 2 * (bytes.min(STORE_MAX) / PAIR_BYTES) as usize + 1;
+        if remaining > max_outputs {
+            return Ok(());
+        }
+        let folder = self
+            .root
+            .join("state")
+            .join(&self.own)
+            .join(hash(self.store.as_bytes()));
+        let _uncached = super::file_reads::Uncached::begin();
+        let listing = entries(&folder)?;
+        let pending: Vec<_> = chunks
+            .iter()
+            .filter(|(id, _, _)| {
+                let name = format!("{id}.json");
+                !listing
+                    .iter()
+                    .any(|entry| entry.file_name() == name.as_str())
+            })
+            .collect();
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let available = ENTRIES_MAX.saturating_sub(listing.len() + pending.len());
+        if available < 2 {
+            return Err(invalid("Store entry limit exceeded"));
+        }
+        let journals = listing
+            .iter()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .map(|path| {
+                read_journal_checked(&self.root, &path, &self.own, Some(&self.store), trust)
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let inputs = journals
+            .iter()
+            .map(|j| (&j.id, &j.changes, &j.sources))
+            .chain(
+                pending
+                    .into_iter()
+                    .map(|(id, changes, sources)| (id, changes, sources)),
+            );
+        if plan_compaction(&self.store, &self.own, trust, inputs)?.len() >= available {
+            return Err(invalid("Store entry limit exceeded"));
+        }
+        Ok(())
+    }
     /// Splits oversized edits at `V3_MAX_CHANGES` and 4 MiB using deterministic chunk ids so
     /// retries are byte-identical and already-committed chunks are recognized rather than
     /// conflicting. `sources` are attached only to the final chunk so a source marker commits
@@ -1415,6 +1503,7 @@ impl Session {
             sources,
             trust.is_some(),
         )?;
+        self.check_entry_budget(&chunks, trust.as_ref())?;
         let mut published_any = false;
         let publish_result = (|| -> io::Result<()> {
             for (chunk_id, chunk_changes, chunk_sources) in chunks {
@@ -1878,6 +1967,7 @@ impl Session {
             .collect();
         self.view.other_bytes = latest.other_bytes;
         self.view.own_files = latest.own_files.clone();
+        self.view.own_non_journals = latest.own_non_journals;
         self.publish(changes, BTreeSet::new())
     }
 }
@@ -6117,6 +6207,72 @@ mod tests {
             false,
         );
         assert!(too_big.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn journal_entry_budget_reserves_compaction_and_allows_retries() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let folder = root.path().join("state").join(&own).join(hash(b"all.json"));
+        fs::create_dir_all(&folder)?;
+        for index in 0..super::super::file_reads::ENTRIES_MAX - 4 {
+            fs::write(folder.join(format!("{index}.tmp")), [])?;
+        }
+        let change = |name: &str| Change {
+            key: vec!["checked".into(), name.into()],
+            at: 1,
+            value: Some(json!(name)),
+        };
+        write_journal(
+            root.path(),
+            &own,
+            &"1".repeat(32),
+            "all.json",
+            vec![change("first")],
+        );
+        let mut session = Session::open(root.path(), "all.json")?;
+        let split = (0..=V3_MAX_CHANGES).map(|_| change("split")).collect();
+        let err = session.publish(split, BTreeSet::new()).unwrap_err();
+        assert!(err.to_string().contains("Store entry limit exceeded"));
+        assert_eq!(own_journal_paths(root.path(), &own, "all.json").len(), 1);
+        session.publish(vec![change("second")], BTreeSet::new())?;
+        drop(session);
+        let before = read_view(root.path(), "all.json", &own)?;
+        assert_eq!(before.items.len(), 2);
+        compact_for_test(root.path(), "all.json", &own, true)?;
+        let after = read_view(root.path(), "all.json", &own)?;
+        assert_same_view(&after, &before);
+        assert_eq!(after.own_files.len(), 1);
+        super::super::workspace_trust::enroll(root.path())?;
+        let mut session = Session::open(root.path(), "all.json")?;
+        session.publish(vec![change("third")], BTreeSet::new())?;
+        drop(session);
+        let mut session = Session::open(root.path(), "all.json")?;
+        assert_eq!(session.view.items.len(), 3);
+        session.publish(vec![change("third")], BTreeSet::new())?;
+        let err = session
+            .publish(vec![change("fourth")], BTreeSet::new())
+            .unwrap_err();
+        assert!(err.to_string().contains("Store entry limit exceeded"));
+        let expected = projection(&session.view);
+        drop(session);
+        fs::write(folder.join("extra.tmp"), [])?;
+        fs::write(folder.join("last.tmp"), [])?;
+        let mut reopened = Session::open(root.path(), "all.json")?;
+        reopened.publish(vec![change("third")], BTreeSet::new())?;
+        assert_eq!(projection(&reopened.view), expected);
+        assert_eq!(reopened.view.items.len(), 3);
+        assert_eq!(reopened.view.own_files.len(), 2);
+        for index in 0..4 {
+            fs::remove_file(folder.join(format!("{index}.tmp")))?;
+        }
+        let split = (0..=V3_MAX_CHANGES)
+            .map(|i| change(&i.to_string()))
+            .collect();
+        let err = reopened.publish(split, BTreeSet::new()).unwrap_err();
+        assert!(err.to_string().contains("Store entry limit exceeded"));
+        assert_eq!(own_journal_paths(root.path(), &own, "all.json").len(), 2);
         Ok(())
     }
 
