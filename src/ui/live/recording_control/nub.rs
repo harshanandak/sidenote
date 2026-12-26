@@ -605,7 +605,10 @@ fn tick(nub: &mut Nub, clock: f64, tx: &mut Tx) -> bool {
 fn spec(nub: &Nub) -> OverlaySpec<Nub> {
     let screens = rune::displays();
     let screen = home(&screens, &nub.spot);
-    OverlaySpec::new(KEY, (BAR, BAR), bar::view)
+    let spec = OverlaySpec::new(KEY, (BAR, BAR), bar::view);
+    #[cfg(target_os = "windows")]
+    let spec = spec.renderer(rune::RendererKind::Cpu);
+    spec
         .interactive(true)
         .options(OverlayOptions {
             placement: screen.map(|screen| resting(screen, &nub.spot)),
