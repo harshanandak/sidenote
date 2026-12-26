@@ -164,15 +164,19 @@ fn fixed(role: roles::Role, label: impl Into<String>, ink: Color) -> El {
     text(label).font(role.style()).color(ink)
 }
 
+/// The base of every Home button, so Enter presses it as Space does.
+fn home_button(e: El) -> El {
+    pressable(e).press_on_return()
+}
+
 fn quiet_link(label: String, key: &str, p: Palette) -> El {
-    pressable(
+    home_button(
         fixed(roles::CONTROL, label, p.faint)
             .px(Space::X4)
             .radius(corner(5.0)),
     )
     .key(key)
     .hover(p.chip)
-    .press_on_return()
     .focus_ring(1.0, 0.0, p.accent)
 }
 
@@ -208,7 +212,7 @@ impl HomeRow {
             Some((detail, ink)) => ROW.line(detail, ink),
             None => el(),
         };
-        let r = pressable(row())
+        let r = home_button(row())
             .key(self.key)
             .w_full()
             .min_h(row_height(Size::ROW))
@@ -273,7 +277,7 @@ fn next_meeting(
         .min_w(0.0)
         .child(NEXT_TITLE.line(flat(&m.title), p.ink))
         .child(roles::SMALL.line(detail, p.soft));
-    pressable(row())
+    home_button(row())
         .key(key)
         .w_full()
         .items_center()
@@ -1272,6 +1276,64 @@ mod tests {
             let time = TODAY.and_hms_opt(18, 0, 0).unwrap();
             time.and_local_timezone(Local).unwrap()
         })
+    }
+
+    struct Presses {
+        meeting: Meeting,
+        pressed: u32,
+        window_enter: u32,
+    }
+
+    fn home_buttons(s: &Presses, _: &mut rune::Cx<Presses>) -> El {
+        let p = theme::palette(false);
+        let press = |s: &mut Presses| s.pressed += 1;
+        let row = HomeRow {
+            key: "home-row".into(),
+            label: None,
+            lead: None,
+            name: Some(row_name("Northwind review", p)),
+            detail: None,
+            detail_min: 0.0,
+            meta: None,
+        };
+        col()
+            .child(row.el(p).on_press(press))
+            .child(next_meeting(&s.meeting, "home-next-row", now(), now(), p).on_press(press))
+            .child(quiet_link("All tasks".into(), "home-link", p).on_press(press))
+    }
+
+    #[test]
+    fn enter_presses_every_focused_home_button_once() {
+        crate::test_paths::isolate();
+        let root = tempfile::tempdir().unwrap();
+        let next = meeting(root.path(), TODAY, r#"{"title":"Northwind review"}"#);
+        for key in ["home-row", "home-next-row", "home-link"] {
+            let state = Presses {
+                meeting: next.clone(),
+                pressed: 0,
+                window_enter: 0,
+            };
+            let mut rt =
+                rune::Runtime::new(state, home_buttons, (600.0, 300.0), rune::Env::default());
+            rt.on_key = Some(|s, event, _| {
+                let enter = event.key == rune::Key::Enter;
+                s.window_enter += u32::from(enter);
+                enter
+            });
+            rt.frame(0.0);
+            rt.update(|_, tx| tx.focus(key, true));
+            rt.frame(0.0);
+            rt.repeat_key(rune::Key::Enter.into());
+            rt.frame(0.0);
+            assert_eq!(rt.state.pressed, 0, "{key} pressed on key repeat");
+            rt.key(rune::Key::Enter.into());
+            rt.frame(0.0);
+            assert_eq!(rt.state.pressed, 1, "{key} on Enter");
+            rt.key(rune::Key::Text(" ".into()).into());
+            rt.frame(0.0);
+            assert_eq!(rt.state.pressed, 2, "{key} on Space");
+            assert_eq!(rt.state.window_enter, 0, "{key} let Enter reach the window");
+        }
     }
 
     #[test]

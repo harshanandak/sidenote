@@ -10,6 +10,7 @@ use super::{
         notice::{NoticeVariant, notice_surface},
         tokens::{Elevation, Radius, Size, Space, corner},
     },
+    list::flat,
     roles, rows,
     tasks::{button, prop_row},
     theme::{PAGE_TITLE, Palette, display},
@@ -3226,7 +3227,7 @@ fn choice_evidence(
         let Some(meeting) = meetings.iter().find(|m| m.id == id) else {
             continue;
         };
-        let title = meeting.title.trim();
+        let title = flat(&meeting.title);
         let date = meeting
             .started
             .map(|started| started.format("%-d %b").to_string());
@@ -3235,7 +3236,7 @@ fn choice_evidence(
         } else {
             Some(match date {
                 Some(d) => format!("{title}, {d}"),
-                None => title.to_string(),
+                None => title,
             })
         };
         let source_target = source_label
