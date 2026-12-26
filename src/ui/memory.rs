@@ -16,7 +16,8 @@ use super::{
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
         ButtonDisabled, COLUMN, badge, dot, hairline, list_and_panel, notice_bar, page_notices,
-        page_shell, panel_frame, panel_top, pressable, screen_header, spaced_caps, split_geometry,
+        page_shell, panel_frame, panel_top_beside_ask, pressable, screen_header, spaced_caps,
+        split_geometry,
         state::{empty_state, error_state, loading_state},
         wide_page_shell,
     },
@@ -1497,7 +1498,7 @@ fn row_shell(
         .hover(p.chip)
         .on_press(move |s: &mut State, tx: &mut Tx| {
             if s.try_open_memory_detail(&id, s.memory.diary_claim_only) {
-                tx.blur();
+                super::ask::blur_other(tx);
             }
         });
     if selected {
@@ -1579,7 +1580,7 @@ fn record_row(m: &MemState, r: &MemoryRecord, width: f32, edit_busy: bool, p: Pa
             .hover(p.sel)
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 if s.try_open_memory_detail(&id, s.memory.diary_claim_only) {
-                    tx.blur();
+                    super::ask::blur_other(tx);
                 }
             });
     }
@@ -1977,7 +1978,10 @@ fn record_list(s: &State, width: f32, p: Palette) -> El {
                 if index > 0 {
                     rows = rows.child(rows::Density::Rail.separator(width, p));
                 }
-                rows = rows.child(record_row(m, r, width, s.edit_busy, p));
+                rows = rows.child(super::ask::keep_caret(
+                    s,
+                    record_row(m, r, width, s.edit_busy, p),
+                ));
             }
             g = g.child(rows);
             out = out.child(g);
@@ -2038,7 +2042,10 @@ fn record_list(s: &State, width: f32, p: Palette) -> El {
             if index > 0 {
                 rows = rows.child(rows::Density::Rail.separator(width, p));
             }
-            rows = rows.child(record_row(m, r, width, s.edit_busy, p));
+            rows = rows.child(super::ask::keep_caret(
+                s,
+                record_row(m, r, width, s.edit_busy, p),
+            ));
         }
         g = g.child(rows);
         out = out.child(g);
@@ -2081,7 +2088,7 @@ fn proposal_list(s: &State, p: Palette) -> El {
         ));
     }
     for pp in proposals {
-        g = g.child(proposal_row(s, pp, p));
+        g = g.child(super::ask::keep_caret(s, proposal_row(s, pp, p)));
     }
     g
 }
@@ -2126,7 +2133,7 @@ fn candidate_list(s: &State, lay: Lay, p: Palette) -> El {
             .gap(1.0)
             .child(group_head(&name, of.len(), p));
         for c in of {
-            g = g.child(candidate_row(s, c, lay, p));
+            g = g.child(super::ask::keep_caret(s, candidate_row(s, c, lay, p)));
         }
         out = out.child(g);
     }
@@ -3027,7 +3034,8 @@ fn record_panel(s: &State, k: &Kit, r: &MemoryRecord, overlay: bool, p: Palette)
     }
     panel_frame(
         "memory-panel",
-        panel_top(
+        panel_top_beside_ask(
+            s,
             kind_one(r.record_type),
             "Memory",
             overlay,
@@ -3570,7 +3578,7 @@ fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Pa
     );
     panel_frame(
         "memory-panel",
-        panel_top("Decision", "Memory", overlay, |s| s.close_record(), p),
+        panel_top_beside_ask(s, "Decision", "Memory", overlay, |s| s.close_record(), p),
         super::ask::detail_scroll(s, body, "memory-panel-scroll", overlay),
         foot,
         p,
@@ -3647,7 +3655,7 @@ fn candidate_panel(
     ));
     panel_frame(
         "memory-panel",
-        panel_top("Candidate", "Memory", overlay, |s| s.close_record(), p),
+        panel_top_beside_ask(s, "Candidate", "Memory", overlay, |s| s.close_record(), p),
         super::ask::detail_scroll(s, body, "memory-panel-scroll", overlay),
         foot,
         p,
