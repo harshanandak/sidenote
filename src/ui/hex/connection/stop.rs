@@ -186,6 +186,7 @@ impl State {
     }
 
     pub(super) fn hex_begin_stop(&mut self, recording: u64, now: Instant, has_expected_id: bool) {
+        self.finish_progress();
         if let Some(live) = &self.live {
             live.pause_feed();
         }

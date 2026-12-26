@@ -357,6 +357,7 @@ pub struct Live {
     recovery_in_flight: bool,
     audio_recovered_part: Option<String>,
     parts_checked: Option<Instant>,
+    progress: parts::ProgressWriter,
     transcript_work: parts::TranscriptWork,
     adopted_duration: Option<AdoptedDuration>,
     // Session-local recording identity; never included in timing records.
@@ -595,6 +596,7 @@ impl Live {
             recovery_in_flight: false,
             audio_recovered_part: None,
             parts_checked: None,
+            progress: Default::default(),
             transcript_work: Default::default(),
             adopted_duration: None,
             stopped: (phase == Phase::Making).then(Instant::now),
@@ -867,6 +869,7 @@ impl State {
         wait: Duration,
         write_recovery: impl FnOnce(&str, &Path) -> bool + Send + 'static,
     ) -> bool {
+        self.finish_progress();
         self.live_flush_and_wait(wait);
         let wake = self.waker.clone();
         let safe = self.live.as_mut().is_none_or(|live| {
@@ -1587,6 +1590,7 @@ impl State {
             .map(|m| (m.id.clone(), m.folder.clone()));
         if let Some((id, folder)) = found {
             let timing_matched = live.folder.as_ref() == Some(&folder);
+            self.finish_progress();
             if let Some(m) = self.live.as_mut().and_then(|l| l.session.as_mut()) {
                 let _ = m.save_progress(&sidenote::core::state_dir(), true, None);
             }
