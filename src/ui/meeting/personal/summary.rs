@@ -12,7 +12,7 @@ struct Entry {
 }
 
 pub(in crate::ui::meeting) struct Draft {
-    id: String,
+    pub(super) id: String,
     generated: Value,
     selected: Value,
     entries: Vec<Entry>,

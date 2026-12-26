@@ -4154,6 +4154,16 @@ mod tests {
             rt.update(|s, _| *s.personal.summary.as_mut().unwrap().first() = TextEdit::new(text));
             settle_reading(rt);
         }
+        let empty = header_fixture(848, false, false, None);
+        let mut empty_page = reading_page_at(Some(&empty), (1280., 844.), None);
+        press_visible(&mut empty_page, &format!("more-meeting-{empty}-button"));
+        assert!(
+            !empty_page
+                .elements()
+                .into_iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("summary-edit"))
+        );
+        drop(empty_page);
         let id = header_fixture(847, false, true, None);
         let folder = core::meetings_dir().join(&id);
         let path = folder.join("english-summary.json");
@@ -4230,6 +4240,11 @@ mod tests {
             press_visible(&mut rt, &menu);
             press_visible(&mut rt, "summary-edit");
             change(&mut rt, "Contoso");
+            std::fs::remove_file(&path).unwrap();
+            submit(&mut rt);
+            rt.update(|s, _| {
+                assert_eq!(s.personal.summary.as_mut().unwrap().first().text, "Contoso")
+            });
             std::fs::write(&path, r#"{"context":["Fabrikam"]}"#).unwrap();
             submit(&mut rt);
             assert!(

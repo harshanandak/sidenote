@@ -355,8 +355,16 @@ pub(in crate::ui) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
         }
         items.push(actions);
     }
+    let trigger = e
+        .summary
+        .as_ref()
+        .map(|draft| format!("more-meeting-{}-button", draft.id));
     dialog(
-        ("personal-dialog", title, "personal-open"),
+        (
+            "personal-dialog",
+            title,
+            trigger.as_deref().unwrap_or("personal-open"),
+        ),
         items,
         close,
         p,
