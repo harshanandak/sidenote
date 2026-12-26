@@ -375,13 +375,47 @@ fn word_initials(words: &[&str]) -> String {
         .collect()
 }
 
-/// The words of `name`, and how many come before its legal ending.
-fn name_words(name: &str) -> (Vec<&str>, usize) {
-    let words: Vec<&str> = name.split_whitespace().collect();
-    let end = (1..words.len())
+/// The words of `name`, with and without a leading "The", and with hyphens kept or split.
+fn name_readings(name: &str) -> impl Iterator<Item = Vec<&str>> {
+    let bare = match name.trim().split_once(char::is_whitespace) {
+        Some((first, rest)) if first.eq_ignore_ascii_case("the") => rest,
+        _ => name,
+    };
+    [name, bare].into_iter().flat_map(|text| {
+        [
+            text.split_whitespace().collect::<Vec<_>>(),
+            text.split(|ch: char| ch.is_whitespace() || ch == '-')
+                .filter(|word| !word.is_empty())
+                .collect(),
+        ]
+    })
+}
+
+/// How many of `words` come before the legal ending.
+fn legal_ending_start(words: &[&str]) -> usize {
+    (1..words.len())
         .find(|&i| is_company_suffix(&words[i..].join(" ")))
-        .unwrap_or(words.len());
-    (words, end)
+        .unwrap_or(words.len())
+}
+
+fn has_initials(name: &str, letters: &str) -> bool {
+    !is_company_suffix(name)
+        && !is_dotted_suffix(name)
+        && name_readings(name).any(|words| {
+            word_initials(&words) == letters
+                || word_initials(&words[..legal_ending_start(&words)]) == letters
+        })
+}
+
+/// The last of several words never counts: it can be a legal ending that is not listed.
+fn has_abbreviated_word(name: &str, letters: &str) -> bool {
+    name_readings(name).any(|words| {
+        let end = legal_ending_start(&words);
+        let counted = end.min(words.len().saturating_sub(1).max(1));
+        words[..counted].iter().any(|word| {
+            dotted_letters(word) == letters && (end == 1 || !word.chars().any(char::is_lowercase))
+        })
+    })
 }
 
 fn matches_initials(part: &str, company_name: &str, parts: &[&str], index: usize) -> bool {
@@ -390,23 +424,15 @@ fn matches_initials(part: &str, company_name: &str, parts: &[&str], index: usize
         return false;
     }
     let own_name = company_name.split(',').next().unwrap_or_default();
-    let (words, end) = name_words(own_name);
-    if end == 1 && dotted_letters(words[0]) == letters {
-        return true;
-    }
-    let matches_text = |text: &str| {
-        let (words, end) = name_words(text);
-        !is_company_suffix(text)
-            && !is_dotted_suffix(text)
-            && (word_initials(&words) == letters || word_initials(&words[..end]) == letters)
-    };
-    if matches_text(company_name) || company_name.split(',').any(&matches_text) {
-        return true;
-    }
-    parts
-        .iter()
-        .enumerate()
-        .any(|(i, other)| i != index && matches_text(other))
+    has_abbreviated_word(own_name, &letters)
+        || std::iter::once(company_name)
+            .chain(company_name.split(','))
+            .any(|name| has_initials(name, &letters))
+        || parts.iter().enumerate().any(|(i, other)| {
+            i != index
+                && !is_dotted_suffix(other)
+                && (has_abbreviated_word(other, &letters) || has_initials(other, &letters))
+        })
 }
 
 fn is_alias_suffix(part: &str, company_name: &str, parts: &[&str], index: usize) -> bool {
@@ -4590,7 +4616,7 @@ mod tests {
         }
     }
 
-    const OWN_ABBREVIATIONS: [(&str, &str, [&str; 2]); 5] = [
+    const OWN_ABBREVIATIONS: [(&str, &str, [&str; 2]); 9] = [
         ("IBM", "Big Blue, I.B.M.", ["Big Blue", "I.B.M."]),
         (
             "International Business Machines Corporation",
@@ -4612,6 +4638,14 @@ mod tests {
             "Big Blue, I.B.M.",
             ["Big Blue", "I.B.M."],
         ),
+        ("Big Blue", "IBM, I.B.M.", ["IBM", "I.B.M."]),
+        ("IBM India", "Big Blue, I.B.M.", ["Big Blue", "I.B.M."]),
+        ("Hewlett-Packard", "Big HP, H.P.", ["Big HP", "H.P."]),
+        (
+            "The Northwind Trading Company",
+            "Northwind, N.T.C.",
+            ["Northwind", "N.T.C."],
+        ),
     ];
 
     #[test]
@@ -4630,6 +4664,17 @@ mod tests {
                 "Northwind, N.T.C.",
                 ["Northwind", "N.T.C."],
             ),
+            (
+                "The Northwind Trading Company",
+                "Northwind, N.T.",
+                ["Northwind", "N.T."],
+            ),
+            (
+                "North-West Trading",
+                "Northwind, N.T.",
+                ["Northwind", "N.T."],
+            ),
+            ("Fabrikam", "NWT India, N.W.T.", ["NWT India", "N.W.T."]),
         ]) {
             let parsed = parse_aliases(input, name, &[]);
             assert_eq!(parsed, expected, "{name} / {input}");
@@ -4646,6 +4691,11 @@ mod tests {
             ("Contoso SL", "Contoso Iberia, S.L."),
             ("Contoso", "Contoso Andes, E.I.R.L."),
             ("Contoso, EIRL", "Contoso Andes, E.I.R.L."),
+            ("Contoso, SL", "Contoso Iberia, S.L."),
+            ("Contoso EIRL", "Contoso Andes, E.I.R.L."),
+            ("The Contoso-Andes EIRL", "Contoso Andes, E.I.R.L."),
+            ("Contoso", "Sol Levante, S.L."),
+            ("Fit Foods", "Contoso Andes, F.I.T."),
         ] {
             assert_eq!(parse_aliases(input, name, &[]), [input], "{name}");
         }
