@@ -4369,6 +4369,63 @@ mod tests {
     }
 
     #[test]
+    fn summary_fields_and_scroll_cue() {
+        if reading_test_in_parent("summary_fields_and_scroll_cue") {
+            return;
+        }
+        let id = header_fixture(2143, false, true, None);
+        let path = core::meetings_dir().join(&id).join("english-summary.json");
+        let mut data: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        data["topics"] = serde_json::json!(vec![
+            serde_json::json!({"title":"Northwind","points":[{"text":"Update"}]});
+            8
+        ]);
+        data["verify"] = serde_json::json!([]);
+        std::fs::write(path, data.to_string()).unwrap();
+        for size in [(1280., 900.), (1280., 600.), (390., 844.)] {
+            for mode in [core::ThemeMode::Light, core::ThemeMode::Dark] {
+                let mut rt = reading_page_at(Some(&id), size, None);
+                rt.update(|s, _| s.theme_mode = mode);
+                settle_reading(&mut rt);
+                press_visible(&mut rt, &format!("more-meeting-{id}-button"));
+                press_visible(&mut rt, "summary-edit");
+                let input = element(&rt, "summary-input-context-0");
+                let parent = input.path.rsplit_once('/').unwrap().0;
+                assert!(
+                    rt.elements().into_iter().any(|e| !e.exiting
+                        && e.path == parent
+                        && e.fill != rune::Color::TRANSPARENT)
+                );
+                let [_, top, _, height] = element(&rt, "summary-edit-scroll").rect;
+                let thumb = |rt: &Runtime<State>| {
+                    rt.elements()
+                        .into_iter()
+                        .find(|e| {
+                            !e.exiting
+                                && e.key.as_deref() == Some("thumb")
+                                && e.path.contains("personal")
+                                && e.rect[3] > 0.
+                        })
+                        .unwrap()
+                        .rect
+                };
+                let start = thumb(&rt);
+                assert!(start[1] + start[3] < top + height - 8.);
+                rt.update(|_, tx| tx.scroll_to_bottom_instant("summary-edit-scroll"));
+                for _ in 0..30 {
+                    rt.frame(0.05);
+                }
+                let end = thumb(&rt);
+                assert!(end[1] > start[1] && end[1] + end[3] >= top + height - 8.);
+                let [_, y, _, h] = element(&rt, "summary-input-point-7-0").rect;
+                assert!(y >= top && y + h <= top + height + 0.5);
+            }
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
     fn summary_editor_preserves_generated_notes_and_unsaved_text() {
         if reading_test_in_parent("summary_editor_preserves_generated_notes_and_unsaved_text") {
             return;
