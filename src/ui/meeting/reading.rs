@@ -3353,6 +3353,20 @@ mod tests {
                         assert_eq!((rail[0], rail[2]), (point[0], point[2]));
                         assert!(rail[1] >= point[1] + point[3]);
                     }
+                    if width == 360.0 || width == 1320.0 {
+                        rt.update(|s, _| s.meeting_ui.side_panel_open = width == 360.0);
+                        settle_reading(&mut rt);
+                        let title = element(&rt, "meeting-title");
+                        let facts = element(&rt, "meeting-facts-row").rect;
+                        let switch = element(&rt, "meeting-view");
+                        let more = element(&rt, &format!("more-meeting-{id}-button"));
+                        assert_eq!(title.visible, title.rect);
+                        assert_eq!(switch.visible, switch.rect);
+                        assert_eq!(more.visible, more.rect);
+                        assert!(title.rect[0] + title.rect[2] <= more.rect[0]);
+                        assert!(facts[1] >= title.rect[1] + title.rect[3]);
+                        assert!(switch.rect[1] >= facts[1] + facts[3]);
+                    }
                 }
             }
         }
