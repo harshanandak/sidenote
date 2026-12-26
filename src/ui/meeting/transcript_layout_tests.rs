@@ -230,6 +230,7 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
         line(None, "Speaker 1", "Check the labels."),
         line(None, "", "Bring a spare."),
         line(Some(60_000), "Guest", "Wrap up."),
+        line(Some(60_003), "Them", "Done."),
     ];
     assert_eq!(roles::COMPACT_READ.size, 13.0);
     for dark in [false, true] {
@@ -294,7 +295,7 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
         }
         assert_eq!(
             element(&rt, "line-1/transcript-speaker").text_color,
-            Some(p.ink)
+            Some(p.people[5])
         );
         assert_eq!(
             element(&rt, "line-2/transcript-speaker").text_color,
@@ -309,6 +310,9 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
 #[test]
 fn person_keeps_same_colour_across_meetings_with_different_speaking_order() {
     let p = theme::palette(false);
+    assert_ne!(person_color("You", p), person_color("Them", p));
+    assert_eq!(person_color("Me", p), person_color("You", p));
+    assert_eq!(person_color(" them ", p), person_color("Them", p));
     let first = [
         line(Some(10), "Ravi Kumar", "Hello."),
         line(Some(20), "Priya Nair", "Hi."),
@@ -332,7 +336,7 @@ fn person_keeps_same_colour_across_meetings_with_different_speaking_order() {
         fill_a,
         mix_over(p.bg, person_color(&second[1].who, p), AVATAR_TINT)
     );
-    assert_eq!(person_color("You", p), p.ink);
+    assert_eq!(person_color("You", p), p.people[5]);
     let voices: Vec<_> = (1..=p.people.len())
         .map(|n| person_color(&format!("Speaker {n}"), p))
         .collect();
@@ -340,7 +344,7 @@ fn person_keeps_same_colour_across_meetings_with_different_speaking_order() {
     assert_eq!(person_color("speaker_2", p), voices[1]);
     assert_eq!(person_color("Speaker", p), p.soft);
     assert_eq!(person_color("Speaker A", p), p.soft);
-    assert_eq!(person_color("Them", p), p.soft);
+    assert_eq!(person_color("Them", p), p.people[4]);
 }
 
 #[test]

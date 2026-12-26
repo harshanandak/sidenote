@@ -931,8 +931,13 @@ fn meeting_agent(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     menu.build(k, layer)
 }
 
-pub(in crate::ui) fn assignment_rows(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
-    let k = &row_field_kit(k, p);
+pub(in crate::ui) fn assignment_rows(
+    s: &State,
+    k: &Kit,
+    p: Palette,
+    layer: &mut Vec<El>,
+    meeting_notes: El,
+) -> El {
     let options: Vec<String> = s
         .runners
         .iter()
@@ -954,8 +959,6 @@ pub(in crate::ui) fn assignment_rows(s: &State, k: &Kit, p: Palette, layer: &mut
             .current(current.as_deref())
             .placeholder("No agent found")
             .disabled(options.is_empty())
-            .appearance(SelectAppearance::Field)
-            .width(short_select_width(s, 180.0))
             .open(s.ask_settings.select_open.as_deref() == Some("ask-agent"))
             .on_toggle(|s: &mut State| {
                 s.ask_settings.select_open =
@@ -973,8 +976,9 @@ pub(in crate::ui) fn assignment_rows(s: &State, k: &Kit, p: Palette, layer: &mut
                     s.choose_normal_ask_runner(r.name.clone());
                 }
                 s.ask_settings.select_open = None;
-            })
-            .build(k, layer);
+            });
+    let agent = super::hex::settings::fit_select(s, agent, k, p, layer);
+    let k = &row_field_kit(k, p);
     let model = model_choice(s, k, p, layer);
     col()
         .w_full()
@@ -982,11 +986,12 @@ pub(in crate::ui) fn assignment_rows(s: &State, k: &Kit, p: Palette, layer: &mut
             s,
             "ask-agent-row",
             "Ask",
-            "Questions in the Ask bar and chats.",
+            "Questions in the Ask bar and chats",
             agent,
             true,
             p,
         ))
+        .child(meeting_notes)
         .child(setting_row(
             s,
             "ask-model-row",
