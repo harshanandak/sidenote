@@ -308,7 +308,7 @@ impl State {
 
 /// One round initial for a person on a meeting row: a 20px circle on the chip fill with a
 /// 2px ring matching the row fill, the first letter upcased in 9.5/600, labelled with the full
-/// name. Each circle after the first pulls left 6px so the row reads as a stack.
+/// name. The 24px rings overlap by 10px, leaving the disc centres 14px apart.
 fn row_avatar(name: &str, overlap: bool, ring: rune::Color, p: Palette) -> El {
     // The first letter or digit, so leading spaces or symbols do not leave a blank circle.
     let initial: String = name
@@ -318,11 +318,10 @@ fn row_avatar(name: &str, overlap: bool, ring: rune::Color, p: Palette) -> El {
         .into_iter()
         .flat_map(char::to_uppercase)
         .collect();
-    let mut avatar = col()
+    let disc = col()
         .size(20.0, 20.0)
         .radius(10.0)
         .fill(p.chip)
-        .border(2.0, ring)
         .center()
         .label(name)
         .child(
@@ -330,8 +329,14 @@ fn row_avatar(name: &str, overlap: bool, ring: rune::Color, p: Palette) -> El {
                 .font(TextStyle::new(9.5, 600.0).lh(20.0))
                 .color(p.ink),
         );
+    let mut avatar = col()
+        .size(24.0, 24.0)
+        .radius(12.0)
+        .fill(ring)
+        .center()
+        .child(disc);
     if overlap {
-        avatar = avatar.ml(-6.0);
+        avatar = avatar.ml(-10.0);
     }
     avatar
 }
@@ -463,12 +468,12 @@ fn row_people(m: &Meeting, ring: rune::Color, p: Palette) -> Option<El> {
         return None;
     }
     let extra = m.summary.people.len().saturating_sub(shown.len());
-    let mut stack = row().items_center();
+    let mut stack = row().w(PEOPLE_COL_W).items_center();
     for (i, name) in shown.iter().enumerate() {
         stack = stack.child(row_avatar(name, i > 0, ring, p));
     }
     if extra > 0 {
-        stack = stack.child(roles::META.line(format!("+{extra}"), p.faint).ml(4.0));
+        stack = stack.child(row_line(format!("+{extra}"), (10.0, 400.0, 16.0), p.faint).w(12.0));
     }
     Some(stack)
 }
@@ -746,8 +751,12 @@ fn home_row(
     if let Some(device) = device {
         text_col = text_col.child(roles::META.line(device, p.soft));
     }
+    let mut inline_people = None;
     let columns = if wide {
         Some(meta_columns(pictures, people, project))
+    } else if pictures.is_none() && project.is_none() {
+        inline_people = people;
+        None
     } else {
         text_col = text_col.children(meta_line(pictures, people, project));
         None
@@ -757,12 +766,18 @@ fn home_row(
         let id = m.id.clone();
         move |s: &mut State, tx: &mut rune::Tx| s.open_notes_row(&id, tx)
     };
-    let main = pressable(row().items_center().child(text_col))
-        .key(format!("meeting-{}", m.id))
-        .label(title)
-        .grow(1.0)
-        .min_w(0.0)
-        .on_press(open.clone());
+    let main = pressable(
+        row()
+            .items_center()
+            .gap(Space::X8)
+            .child(text_col)
+            .children(inline_people),
+    )
+    .key(format!("meeting-{}", m.id))
+    .label(title)
+    .grow(1.0)
+    .min_w(0.0)
+    .on_press(open.clone());
     // The row action ("Try again", "Choose an agent", "Turn on Meeting summary",
     // "Use first 4 hours"). Same key, label and press in both layouts; only its
     // placement changes.
@@ -2305,6 +2320,61 @@ mod tests {
             title_el.rect[3] < 33.0,
             "the title stays on one line, cut off with an ellipsis"
         );
+    }
+
+    #[test]
+    fn avatar_rings_and_overflow_fit_the_people_column() {
+        crate::test_paths::isolate();
+        let names = ["Avi", "Bex", "Cy", "Dax", "Ena"];
+        for width in [1320.0, 360.0] {
+            for n in [1, 3, 5] {
+                let id = "1793955600000-1";
+                let mut meeting = synthetic_meeting(id, "Moonflower");
+                meeting.summary_raw = "Invented summary".into();
+                meeting.summary.people = names[..n].iter().copied().map(str::to_owned).collect();
+                let mut rt = render_home(home_state(vec![meeting]), width);
+                settle(&mut rt);
+                assert_eq!(note_row_shape(&rt, id).0, 36.0);
+                let elements = rt.elements();
+                let parent = |child: &rune::ElementInfo| {
+                    let path = child.path.rsplit_once('/').unwrap().0;
+                    elements
+                        .iter()
+                        .find(|e| !e.exiting && e.path == path)
+                        .expect("parent")
+                };
+                for (i, name) in names.iter().take(n.min(3)).enumerate() {
+                    let disc = elements
+                        .iter()
+                        .find(|e| !e.exiting && e.label.as_deref() == Some(*name))
+                        .expect("disc");
+                    let ring = parent(disc);
+                    let stack = parent(ring);
+                    assert_eq!(stack.rect[2], 64.0);
+                    assert_eq!(
+                        (disc.rect[2], disc.rect[3], disc.radius),
+                        (20.0, 20.0, 10.0)
+                    );
+                    assert_eq!(
+                        (ring.rect[2], ring.rect[3], ring.radius),
+                        (24.0, 24.0, 12.0)
+                    );
+                    assert_eq!(ring.rect[0] - stack.rect[0], i as f32 * 14.0);
+                    assert_eq!(disc.rect[0] - ring.rect[0], 2.0);
+                    assert_eq!(disc.rect[1] - ring.rect[1], 2.0);
+                    assert!(ring.rect[0] + ring.rect[2] <= stack.rect[0] + stack.rect[2]);
+                }
+                if n == 5 {
+                    let more = elements
+                        .iter()
+                        .find(|e| !e.exiting && e.text.as_deref() == Some("+2"))
+                        .expect("extra people");
+                    let stack = parent(more);
+                    assert!(more.rect[0] >= stack.rect[0] + 52.0);
+                    assert!(more.rect[0] + more.rect[2] <= stack.rect[0] + 64.0);
+                }
+            }
+        }
     }
 
     #[test]
