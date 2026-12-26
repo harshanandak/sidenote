@@ -1568,6 +1568,30 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn install_waits_for_summary_settings_save() {
+        use crate::ui::updates::{self, install_tests};
+
+        if model_save_in_parent("ui::ai_notes::tests::install_waits_for_summary_settings_save") {
+            return;
+        }
+        let mut rt = install_tests::ready_card();
+        let mut edited = notes::settings().unwrap();
+        assert_eq!(edited.model, SAVED_MODEL);
+        rt.state.ai_notes.settings = Some(edited.clone());
+        edited.your_name = "Contoso".into();
+        rt.state.notes_save_settings(edited, "Saving your name...");
+        install_tests::assert_install(&mut rt, "Waiting for the Meeting summary task.");
+        rt.update(|s, _| finish_model_save(s));
+        assert_eq!(
+            rt.state.ai_notes.settings.as_ref().unwrap().your_name,
+            "Contoso"
+        );
+        install_tests::assert_install(&mut rt, updates::READY);
+        isolated_process::acknowledge_pass();
+    }
+
     #[test]
     fn a_failed_model_save_keeps_what_was_typed_and_shows_the_error() {
         if model_save_in_parent(
