@@ -235,9 +235,11 @@ fn listed(picker: &Picker) -> (Vec<Language>, Vec<Language>) {
         .copied()
         .collect();
     all.sort_by_key(|language| place(language).unwrap_or(USUAL.len()));
-    let wanted = picker.search.text.trim().to_lowercase();
+    let wanted = sidenote::core::normalize_search_text(&picker.search.text);
     if !wanted.is_empty() {
-        all.retain(|language| language.name.to_lowercase().contains(&wanted));
+        all.retain(|language| {
+            sidenote::core::normalize_search_text(language.name).contains(&wanted)
+        });
         return (all, Vec::new());
     }
     if picker.more || !all.iter().any(|language| place(language).is_some()) {

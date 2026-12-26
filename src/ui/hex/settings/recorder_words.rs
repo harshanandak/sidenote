@@ -279,7 +279,8 @@ fn listed_languages(chosen: &[String], query: &str) -> Vec<(String, String)> {
         .copied()
         .chain(others)
         .filter(|(id, name)| {
-            name.to_lowercase().contains(query) || id.to_lowercase().contains(query)
+            sidenote::core::normalize_search_text(name).contains(query)
+                || sidenote::core::normalize_search_text(id).contains(query)
         })
         .map(|(id, name)| (id.to_owned(), name.to_owned()))
         .collect()
@@ -287,7 +288,7 @@ fn listed_languages(chosen: &[String], query: &str) -> Vec<(String, String)> {
 
 fn allowed_languages_section(s: &State, k: &Kit, p: Palette) -> El {
     let ui = &s.hex.shell.recorder_words;
-    let query = ui.language_query.text.trim().to_lowercase();
+    let query = sidenote::core::normalize_search_text(&ui.language_query.text);
     let mut out = col().w_full().min_w(Space::X0).gap(Space::X8).child(
         TextInput::new(&ui.language_query)
             .placeholder("Search languages")

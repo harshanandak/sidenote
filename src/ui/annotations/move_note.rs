@@ -15,7 +15,7 @@ use crate::ui::{
 use rune::{El, Key, KeyEvent, Mods, ScrollSpec, TextEdit, Tx, col, row};
 use sidenote::core::{
     annotations::{Capture, valid_capture_id},
-    meeting_delete,
+    meeting_delete, normalize_search_text,
     note_catalog::{self, NoteRef},
     note_pictures::{NotePictures, NotePicturesStore},
     personal_notes::{PersonalNoteId, store::PersonalNotesStore},
@@ -153,13 +153,13 @@ fn build_entries(s: &State, current_note: Option<&str>) -> Vec<Entry> {
 }
 
 fn sync_filter(picker: &mut Picker) {
-    let q = picker.search.text.trim().to_lowercase();
+    let q = normalize_search_text(&picker.search.text);
     let mut matched = Vec::new();
     let mut total = 0usize;
     for (i, e) in picker.entries.iter().enumerate() {
         let hit = q.is_empty()
-            || e.title.to_lowercase().contains(&q)
-            || e.date.to_lowercase().contains(&q);
+            || normalize_search_text(&e.title).contains(&q)
+            || normalize_search_text(&e.date).contains(&q);
         if hit {
             total += 1;
             if matched.len() < MAX_SHOWN {
@@ -1132,6 +1132,36 @@ mod tests {
                 matches!(&reply, Reply::Done { message, .. } if message == "Moved to Supplier catch up."),
                 "{raw:?}"
             );
+        }
+    }
+
+    #[test]
+    fn search_finds_a_note_by_the_title_shown() {
+        for title in [
+            "Contoso\nautumn review",
+            "Contoso\r\nautumn review",
+            "Contoso  autumn review",
+        ] {
+            let (dir, mut s) = test_state();
+            s.meetings = vec![
+                meeting(dir.path(), "a", title, false),
+                meeting(dir.path(), "b", "Beta", false),
+            ];
+            s.open_move_note_picker(&capture("cap-s"), "annotation-actions-button");
+            let picker = s.annotations.move_note.picker.as_mut().unwrap();
+            for typed in ["contoso autumn", "Contoso  autumn"] {
+                picker.search = TextEdit::new(typed);
+                sync_filter(picker);
+                let found: Vec<_> = picker
+                    .filtered
+                    .iter()
+                    .map(|&i| picker.entries[i].note_id.as_str())
+                    .collect();
+                assert_eq!(found, ["meeting:a"], "{title:?} {typed:?}");
+            }
+            picker.search = TextEdit::new("  ");
+            sync_filter(picker);
+            assert_eq!(picker.filtered.len(), 2);
         }
     }
 }
