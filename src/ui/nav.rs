@@ -1004,9 +1004,9 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
                                 .w_full()
                                 .px(ROW_PAD)
                                 .py(Space::X6)
-                                .child(roles::SMALL.wrap(hint, p.faint)),
+                                .child(roles::SMALL.wrap(hint, p.faint).key("nav-chats-empty")),
                         )
-                        .key("nav-chats-empty")
+                        .key("nav-all-chats")
                         .label(format!("All chats. {hint}"))
                         .focus_ring(2.0, -2.0, p.accent)
                         .on_press(|s: &mut State| s.open_chats(None)),
@@ -3967,7 +3967,9 @@ mod tests {
                     "len={len}"
                 );
             }
-            assert_eq!(all.rect[3], ROW_H, "len={len}");
+            if len > 0 {
+                assert_eq!(all.rect[3], ROW_H, "len={len}");
+            }
         }
     }
 
@@ -4237,24 +4239,24 @@ mod tests {
             rt.update(|s, _| s.set_sidebar_mode(core::SidebarMode::Chats));
             settle(&mut rt);
             assert_eq!(count(&rt, "nav-chats-empty"), 1);
-            assert_eq!(count(&rt, "nav-all-chats"), 0);
+            assert_eq!(count(&rt, "nav-all-chats"), 1);
             let hint = "No chats yet. Ask anything below and the chat is kept here.";
-            let empty = el(&rt, "nav-chats-empty");
+            let empty = el(&rt, "nav-all-chats");
             assert!(empty.focusable);
             assert_eq!(
                 empty.label.as_deref(),
                 Some(format!("All chats. {hint}").as_str())
             );
-            assert_eq!(row_texts(&rt, "nav-chats-empty"), vec![hint]);
+            assert_eq!(row_texts(&rt, "nav-all-chats"), vec![hint]);
             let empty_rect = el(&rt, "nav-workspace-switcher").rect;
             assert_eq!(empty_rect[3], projects_rect[3]);
             if width == 360.0 {
-                rt.update(|_, tx| tx.focus("nav-chats-empty", true));
+                rt.update(|_, tx| tx.focus("nav-all-chats", true));
                 settle(&mut rt);
                 rt.key(rune::Key::Enter.into());
                 settle(&mut rt);
             } else {
-                tap(&mut rt, "nav-chats-empty");
+                tap(&mut rt, "nav-all-chats");
             }
             assert!(rt.state.page() == Page::Chats);
 
@@ -4289,6 +4291,7 @@ mod tests {
             }
         }
     }
+
     #[test]
     fn sidebar_rows_share_one_grid_in_wide_mode() {
         let mut rt = new_meeting_runtime(1334.0, false);
