@@ -1664,7 +1664,7 @@ mod tests {
         };
         assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(true));
         append(&mut rt);
-        settle_transcript(&mut rt);
+        play_second(&mut rt);
         assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(true));
         let last = transcript_element(&rt, "live-line-4000-true-false-0");
         assert!(last.visible[3] >= last.rect[3] - 0.5 && last.rect[3] > 0.0);
