@@ -4,10 +4,7 @@ use super::meeting_state::recording_elapsed_secs;
 use super::*;
 use crate::ui::{
     ask::DOCK_BUTTON,
-    kit::{
-        motion::AMBIENT_FPS,
-        tokens::{Size, Space},
-    },
+    kit::tokens::{Size, Space},
     widgets::{ButtonDisabled, ButtonRole, button},
 };
 use rune_motion::{Beat, Easing, Sequence, StepPosition};
@@ -286,39 +283,38 @@ fn flat_logo(logo: El) -> El {
 
 const STEP: Easing = Easing::Steps(1, StepPosition::End);
 
-const WAVE_STEP: f64 = 0.04;
+const WAVE_FPS: f32 = 25.0;
+const WAVE_STEP: f64 = 1.0 / WAVE_FPS as f64;
 const WAVE_CYCLE: f64 = frame_time(pill::WAVE_FRAME_COUNT);
 
 const fn frame_time(i: usize) -> f64 {
     (i as f64) * WAVE_STEP
 }
 
-const fn wave_beats(i: usize) -> [Beat; 4] {
+/// Both sides of a handoff use the same 40 ms interval so Rune rounds
+/// their step progress identically, including the last-to-first handoff.
+const fn wave_beats(i: usize) -> [Beat; 5] {
+    let off = Beat::new(WAVE_CYCLE).opacity(0.0).easing(STEP);
     if i == 0 {
         [
             Beat::new(0.0).opacity(1.0),
             Beat::new(frame_time(1)).opacity(0.0).easing(STEP),
-            Beat::new(WAVE_CYCLE).opacity(0.0).easing(STEP),
-            Beat::new(WAVE_CYCLE).opacity(0.0).easing(STEP),
-        ]
-    } else if i == pill::WAVE_FRAME_COUNT - 1 {
-        [
-            Beat::new(0.0).opacity(0.0),
-            Beat::new(frame_time(i)).opacity(1.0).easing(STEP),
-            Beat::new(WAVE_CYCLE).opacity(0.0).easing(STEP),
-            Beat::new(WAVE_CYCLE).opacity(0.0).easing(STEP),
+            Beat::new(frame_time(pill::WAVE_FRAME_COUNT - 1)).opacity(0.0),
+            Beat::new(WAVE_CYCLE).opacity(1.0).easing(STEP),
+            off,
         ]
     } else {
         [
             Beat::new(0.0).opacity(0.0),
+            Beat::new(frame_time(i - 1)).opacity(0.0),
             Beat::new(frame_time(i)).opacity(1.0).easing(STEP),
             Beat::new(frame_time(i + 1)).opacity(0.0).easing(STEP),
-            Beat::new(WAVE_CYCLE).opacity(0.0).easing(STEP),
+            off,
         ]
     }
 }
 
-const fn build_wave_beats() -> [[Beat; 4]; pill::WAVE_FRAME_COUNT] {
+const fn build_wave_beats() -> [[Beat; 5]; pill::WAVE_FRAME_COUNT] {
     let mut table = [wave_beats(0); pill::WAVE_FRAME_COUNT];
     let mut i = 1;
     while i < pill::WAVE_FRAME_COUNT {
@@ -328,14 +324,18 @@ const fn build_wave_beats() -> [[Beat; 4]; pill::WAVE_FRAME_COUNT] {
     table
 }
 
-static WAVE_FRAME_BEATS: [[Beat; 4]; pill::WAVE_FRAME_COUNT] = build_wave_beats();
+static WAVE_FRAME_BEATS: [[Beat; 5]; pill::WAVE_FRAME_COUNT] = build_wave_beats();
 
-fn wave_frame_beats(i: usize) -> &'static [Beat] {
-    if i == 0 || i == pill::WAVE_FRAME_COUNT - 1 {
-        &WAVE_FRAME_BEATS[i][..3]
+fn wave_sequence(i: usize) -> Sequence {
+    let start = usize::from(i == 1);
+    let end = if i == 0 || i == pill::WAVE_FRAME_COUNT - 1 {
+        4
     } else {
-        &WAVE_FRAME_BEATS[i]
-    }
+        5
+    };
+    Sequence::new(&WAVE_FRAME_BEATS[i][start..end])
+        .repeating()
+        .fps(WAVE_FPS)
 }
 
 const TIP_PULSE: &[Beat] = &[
@@ -363,11 +363,7 @@ fn wave_graphic(p: Palette, status: RecordingStatus, reduced_motion: bool) -> El
     if animate {
         for i in 0..pill::WAVE_FRAME_COUNT {
             let icon = pill::wave_frame(i, p, status)
-                .sequence(
-                    Sequence::new(wave_frame_beats(i))
-                        .repeating()
-                        .fps(AMBIENT_FPS),
-                )
+                .sequence(wave_sequence(i))
                 .absolute(0.0, 0.0);
             wave = wave.child(icon);
         }
@@ -376,7 +372,7 @@ fn wave_graphic(p: Palette, status: RecordingStatus, reduced_motion: bool) -> El
     }
     let tip = pill::tip_icon(p, status);
     let tip = if animate {
-        tip.sequence(Sequence::new(TIP_PULSE).repeating().fps(AMBIENT_FPS))
+        tip.sequence(Sequence::new(TIP_PULSE).repeating().fps(WAVE_FPS))
     } else {
         tip
     };
@@ -2423,6 +2419,35 @@ mod tests {
     }
 
     #[test]
+    fn wave_handoffs_cover_the_cycle_once_in_order() {
+        use rune_motion::{LoopSpec, LoopTrack};
+        let tracks: Vec<_> = (0..pill::WAVE_FRAME_COUNT)
+            .map(|i| LoopTrack::new(LoopSpec::sequence(wave_sequence(i)), 0.0))
+            .collect();
+        assert_eq!(tracks.len(), 60);
+        assert_eq!(tracks[0].frame_interval(), Some(0.04));
+        let check = |at: f64, expected: usize| {
+            for (i, track) in tracks.iter().enumerate() {
+                let opacity = track.pose(at, false).unwrap().opacity;
+                assert_eq!(
+                    opacity,
+                    if i == expected { 1.0 } else { 0.0 },
+                    "t={at} frame={i}"
+                );
+            }
+        };
+        for ms in 0..=2400 {
+            check(ms as f64 / 1000.0, ms / 40 % 60);
+        }
+        for i in 1..=60 {
+            let edge = frame_time(i);
+            check(edge - 1e-8, i - 1);
+            check(edge.next_down(), i % 60);
+            check(edge.next_up(), i % 60);
+        }
+    }
+
+    #[test]
     fn only_the_recording_wave_moves() {
         use RecordingStatus::{Paused, Recording, Unknown};
         for (scene, reduced, status) in [
@@ -2437,6 +2462,7 @@ mod tests {
                 let mut seen = crate::ui::ask_switch_tests::hex_engine_recording();
                 let session = state.live.as_ref().unwrap().session.clone().unwrap();
                 seen.recording.as_mut().unwrap().id = Some(session.parts[0].id.clone());
+                seen.recording.as_mut().unwrap().elapsed_seconds = Some(754);
                 state.hex.status = Some(Ok(seen));
             }
             assert_eq!(status_of(&state), status);
@@ -2472,6 +2498,14 @@ mod tests {
                     continue;
                 }
                 let frame = active_wave_frame(&rt, &format!("{status:?} step={step}"));
+                if step == 30 && status == Recording && !reduced {
+                    let timer = "recording-pill-time";
+                    let before = transcript_element(&rt, timer).text;
+                    rt.update(|s, _| super::super::parts_scene::layout_status(s, Some(755)));
+                    rt.frame(0.0);
+                    assert_ne!(before, transcript_element(&rt, timer).text);
+                    assert_eq!(active_wave_frame(&rt, "timer tick"), frame);
+                }
                 seen_frames.insert(frame);
                 if step == 0 {
                     first_frame = Some(frame);
