@@ -1100,32 +1100,26 @@ fn meeting_notes_body_follows_the_spacing_and_bullet_rules() {
     let by_key = |key: &str| {
         elements
             .iter()
-            .find(|e| e.key.as_deref() == Some(key))
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
             .unwrap_or_else(|| panic!("missing {key}"))
     };
-    for (i, text_x) in [(0, 25.0), (1, 25.0), (2, 25.0), (3, 50.0), (4, 25.0)] {
+    for (i, text_x) in [(0, 16.0), (1, 16.0), (2, 16.0), (3, 32.0), (4, 16.0)] {
         let (row, dot) = (row(i), by_key(&format!("meeting-bullet-pt-0-{i}")));
         let text = rect_of(&rt, &format!("meeting-point-text-pt-0-{i}"));
         assert_eq!((dot.rect[2], dot.rect[3]), (5.0, 5.0), "dot {i}");
-        let dx = if i == 3 { 25.0 } else { 0.0 };
-        assert_eq!(dot.rect[0] - row[0], 5.5 + dx, "dot x {i}");
+        let dx = if i == 3 { 16.0 } else { 0.0 };
+        assert_eq!(dot.rect[0] - row[0], 3.0 + dx, "dot x {i}");
         assert_eq!(text[0] - row[0], text_x, "text x {i}");
-        assert_eq!(
-            dot.fill.a == 0.0,
-            matches!(i, 1 | 3),
-            "open points and replies use rings: {i}"
-        );
-        let center = if i == 3 { 12.0 } else { 13.0 };
+        assert_eq!(dot.fill.a == 0.0, i == 3, "only replies use rings: {i}");
+        let center = if i == 3 { 13.5 } else { 14.5 };
         assert_eq!(dot.rect[1] + 2.5 - row[1], center, "dot y {i}");
     }
     let fill = |i: usize| by_key(&format!("meeting-bullet-pt-0-{i}")).fill;
     assert_eq!(fill(2), fill(4), "decision dots share one colour");
-    assert_eq!(
-        fill(0),
-        fill(2).alpha(0.55),
-        "fact dot uses translucent ink"
-    );
-    assert_ne!(fill(0), fill(2), "a decision dot differs from a fact dot");
+    let mark = crate::ui::page_palette(&rt.state, Env::default().system_dark).mark;
+    for i in [0, 1, 2, 4] {
+        assert_eq!(fill(i), mark, "root mark {i}");
+    }
 }
 
 /// The summary indexes of the first topic's `count` rows, top to bottom.
@@ -1181,8 +1175,10 @@ fn meeting_notes_lead_each_topic_with_its_decisions() {
             .unwrap()
             .text_color
     };
-    for point in [0, 1, 4] {
-        assert_eq!(ink(point), ink(2), "top-level ink for point {point}");
+    assert_eq!(ink(4), ink(2));
+    assert_ne!(ink(2), ink(3));
+    for point in [0, 1] {
+        assert_eq!(ink(point), ink(3), "body ink for point {point}");
     }
     assert_eq!(
         ink(3),
@@ -6971,13 +6967,12 @@ fn the_hidden_time_pill_leaves_the_whole_row_to_the_text_on_a_phone() {
     if in_parent("the_hidden_time_pill_leaves_the_whole_row_to_the_text_on_a_phone") {
         return;
     }
-    // The 16 pt marker and its 9 pt gap take 25 pt from the row.
     let space = |rt: &Runtime<State>| {
         let row = rect_of(rt, "meeting-point-pt-0-0");
         (
             row,
             rect_of(rt, "meeting-point-text-pt-0-0")[2],
-            row[2] - 25.0,
+            row[2] - 16.0,
         )
     };
     let rt = page_with_cited_point_at((390.0, 900.0));

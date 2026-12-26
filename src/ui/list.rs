@@ -8,8 +8,8 @@ use super::{
     project, roles,
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
-        ButtonDisabled, highlighted, home_page_shell, icon_button, link, menu_row, menu_surface,
-        menu_trigger, notice_bar, page_notices, pressable, quiet_button, scroll,
+        ButtonDisabled, highlighted, home_page_shell_with_outset, icon_button, link, menu_row,
+        menu_surface, menu_trigger, notice_bar, page_notices, pressable, quiet_button, scroll,
         state::empty_state,
     },
 };
@@ -203,7 +203,9 @@ fn list_empty_state(s: &State, p: Palette) -> El {
             None,
         )
     };
-    empty_state(title, body, action, p).key("meetings-empty-state")
+    empty_state(title, body, action, p)
+        .px(crate::ui::kit::tokens::Space::X10)
+        .key("meetings-empty-state")
 }
 
 // ---- home --------------------------------------------------------------------------------
@@ -306,7 +308,7 @@ impl State {
 
 /// One round initial for a person on a meeting row: a 20px circle on the chip fill with a
 /// 2px ring matching the row fill, the first letter upcased in 9.5/600, labelled with the full
-/// name. Each circle after the first pulls left 6px so the row reads as a stack.
+/// name. The 24px rings overlap by 10px, leaving the disc centres 14px apart.
 fn row_avatar(name: &str, overlap: bool, ring: rune::Color, p: Palette) -> El {
     // The first letter or digit, so leading spaces or symbols do not leave a blank circle.
     let initial: String = name
@@ -316,11 +318,10 @@ fn row_avatar(name: &str, overlap: bool, ring: rune::Color, p: Palette) -> El {
         .into_iter()
         .flat_map(char::to_uppercase)
         .collect();
-    let mut avatar = col()
+    let disc = col()
         .size(20.0, 20.0)
         .radius(10.0)
         .fill(p.chip)
-        .border(2.0, ring)
         .center()
         .label(name)
         .child(
@@ -328,8 +329,14 @@ fn row_avatar(name: &str, overlap: bool, ring: rune::Color, p: Palette) -> El {
                 .font(TextStyle::new(9.5, 600.0).lh(20.0))
                 .color(p.ink),
         );
+    let mut avatar = col()
+        .size(24.0, 24.0)
+        .radius(12.0)
+        .fill(ring)
+        .center()
+        .child(disc);
     if overlap {
-        avatar = avatar.ml(-6.0);
+        avatar = avatar.ml(-10.0);
     }
     avatar
 }
@@ -454,19 +461,21 @@ pub(super) fn flat_ranges(
     (out, mapped)
 }
 
-/// Compact avatar stack: up to 3 initial circles and "+n" for the rest.
+/// Compact avatar stack: up to 3 initial circles and "+n" for the rest. A count of two digits
+/// takes the third circle's place, so it still fits the column.
 fn row_people(m: &Meeting, ring: rune::Color, p: Palette) -> Option<El> {
-    let shown: Vec<&String> = m.summary.people.iter().take(3).collect();
+    let people = &m.summary.people;
+    let shown = &people[..people.len().min(if people.len() > 12 { 2 } else { 3 })];
     if shown.is_empty() {
         return None;
     }
-    let extra = m.summary.people.len().saturating_sub(shown.len());
+    let extra = people.len() - shown.len();
     let mut stack = row().items_center();
     for (i, name) in shown.iter().enumerate() {
         stack = stack.child(row_avatar(name, i > 0, ring, p));
     }
     if extra > 0 {
-        stack = stack.child(roles::META.line(format!("+{extra}"), p.faint).ml(4.0));
+        stack = stack.child(row_line(format!("+{extra}"), (10.0, 400.0, 16.0), p.faint).ml(-2.0));
     }
     Some(stack)
 }
@@ -1054,7 +1063,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         return short_recordings(s, p, narrow);
     }
     let today = chrono::Local::now().date_naive();
-    let content = home_page_shell(
+    let content = home_page_shell_with_outset(
         narrow,
         |wide| {
             let layout = RowLayout {
@@ -1065,6 +1074,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             home_body(s, k, layout, p, layer)
         },
         p,
+        crate::ui::kit::tokens::Space::X10,
     )
     .pt(if narrow { 8.0 } else { 20.0 })
     .pb(ask::FADE_CLEAR);
@@ -1085,14 +1095,20 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
 }
 
 fn home_body(s: &State, k: &Kit, layout: RowLayout, p: Palette, layer: &mut Vec<El>) -> El {
+    let inset = |panel: El| {
+        col()
+            .w_full()
+            .px(crate::ui::kit::tokens::Space::X10)
+            .child(panel)
+    };
     let doc = col()
         .key("home")
         .child(title_bar(s, k, layout.narrow, p, layer))
         .child(view_control(s, p))
         .children(filter_line(s, p))
-        .children(super::ai_notes::setup_card(s, p))
-        .children(super::project_merge::panel(s, k, p, layer))
-        .children(super::area::project_tools(s, k, p, layer));
+        .children(super::ai_notes::setup_card(s, p).map(inset))
+        .children(super::project_merge::panel(s, k, p, layer).map(inset))
+        .children(super::area::project_tools(s, k, p, layer).map(inset));
     let total = s.row_count();
     if total == 0 {
         return doc.child(list_empty_state(s, p));
@@ -1134,7 +1150,6 @@ fn home_body(s: &State, k: &Kit, layout: RowLayout, p: Palette, layer: &mut Vec<
     doc.child(
         col()
             .key(format!("meetings-list-{}", filter_version(s)))
-            .mx(-crate::ui::kit::tokens::Space::X10)
             .child(rows),
     )
 }
@@ -1159,7 +1174,7 @@ fn title_bar(s: &State, k: &Kit, narrow: bool, p: Palette, layer: &mut Vec<El>) 
     } else {
         el().w(200.0).child(search)
     };
-    col().key("screen-header").w_full().child(
+    col().key("screen-header").w_full().px(Space::X10).child(
         row()
             .key("meetings-title-row")
             .w_full()
@@ -1197,6 +1212,7 @@ fn filter_line(s: &State, p: Palette) -> Option<El> {
     Some(
         row()
             .w_full()
+            .px(Space::X10)
             .items_center()
             .gap(Space::X12)
             .mt(Space::X4)
@@ -1409,6 +1425,7 @@ fn view_control(s: &State, p: Palette) -> El {
     });
     row()
         .key("meetings-toolbar")
+        .px(Space::X10)
         .mt(Space::X10)
         .mb(Space::X6)
         .child(segmented_track(segments, compact, p))
@@ -2298,6 +2315,75 @@ mod tests {
     }
 
     #[test]
+    fn avatar_rings_and_overflow_fit_the_people_column() {
+        crate::test_paths::isolate();
+        let names = [
+            "Avi", "Bex", "Cy", "Dax", "Ena", "Fay", "Gus", "Hal", "Ivy", "Jo", "Kit", "Lu", "Mo",
+        ];
+        for width in [1320.0, 360.0] {
+            for (n, discs) in [(1, 1), (3, 3), (5, 3), (12, 3), (13, 2)] {
+                let id = "1793955600000-1";
+                let mut meeting = synthetic_meeting(id, "Moonflower");
+                meeting.summary_raw = "Invented summary".into();
+                meeting.summary.people = names[..n].iter().copied().map(str::to_owned).collect();
+                let mut rt = rune::Runtime::with_text(
+                    home_state(vec![meeting]),
+                    super::super::view,
+                    (width, 900.0),
+                    rune::Env::default(),
+                    rune::text::TextSystem::new(
+                        crate::ui::theme::fonts(),
+                        (crate::ui::theme::SANS, "Inter Variable"),
+                    ),
+                );
+                rt.frame(0.0);
+                settle(&mut rt);
+                if width > 1000.0 {
+                    assert_eq!(note_row_shape(&rt, id).0, 36.0);
+                }
+                let elements = rt.elements();
+                let parent = |child: &rune::ElementInfo| {
+                    let path = child.path.rsplit_once('/').unwrap().0;
+                    elements
+                        .iter()
+                        .find(|e| !e.exiting && e.path == path)
+                        .expect("parent")
+                };
+                for (i, name) in names.iter().take(discs).enumerate() {
+                    let disc = elements
+                        .iter()
+                        .find(|e| !e.exiting && e.label.as_deref() == Some(*name))
+                        .expect("disc");
+                    let ring = parent(disc);
+                    let stack = parent(ring);
+                    assert_eq!(
+                        (disc.rect[2], disc.rect[3], disc.radius),
+                        (20.0, 20.0, 10.0)
+                    );
+                    assert_eq!(
+                        (ring.rect[2], ring.rect[3], ring.radius),
+                        (24.0, 24.0, 12.0)
+                    );
+                    assert_eq!(ring.rect[0] - stack.rect[0], i as f32 * 14.0);
+                    assert_eq!(disc.rect[0] - ring.rect[0], 2.0);
+                    assert_eq!(disc.rect[1] - ring.rect[1], 2.0);
+                    assert!(ring.rect[0] + ring.rect[2] <= stack.rect[0] + PEOPLE_COL_W);
+                }
+                if n > discs {
+                    let count = format!("+{}", n - discs);
+                    let more = elements
+                        .iter()
+                        .find(|e| !e.exiting && e.text.as_deref() == Some(count.as_str()))
+                        .expect("extra people");
+                    let stack = parent(more);
+                    assert!(more.rect[0] >= stack.rect[0] + 8.0 + 14.0 * discs as f32);
+                    assert!(more.rect[0] + more.rect[2] <= stack.rect[0] + PEOPLE_COL_W);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn row_avatars_are_initials_with_overflow_count() {
         let mut meeting = synthetic_meeting("1793955600000-1", "Invented blueberry standup");
         meeting.summary.people = ["Ada", "Boris", "Cleo", "Dara", "Elif"]
@@ -2460,9 +2546,10 @@ mod tests {
             let mut rt = render_home(state, width);
             settle(&mut rt);
             let rect = |key| rt.presented(key).unwrap().0;
-            let (frame, header, body) = (rect("page-frame"), rect("screen-header"), rect("home"));
-            assert_eq!((header[0] - frame[0], header[2]), (gutter, column));
-            assert_eq!((body[0], body[2]), (header[0], header[2]));
+            let (frame, title, body) =
+                (rect("page-frame"), rect("meetings-title-row"), rect("home"));
+            assert_eq!((title[0] - frame[0], title[2]), (gutter, column));
+            assert_eq!((body[0], body[2]), (title[0] - 10.0, title[2] + 20.0));
             assert!(rt.find("meetings-week-chip").is_none());
         }
     }
@@ -2485,7 +2572,7 @@ mod tests {
             let rect = |key| rt.presented(key).unwrap().0;
             let context = format!("window {width} at scale {scale}");
             assert!(rect("page-shell")[2] < 780.0, "{context}");
-            let gutter = rect("home")[0] - rect("page-frame")[0];
+            let gutter = rect("meetings-title-row")[0] - rect("page-frame")[0];
             assert!((gutter - 16.0).abs() < 0.5, "{context}: {gutter}");
             assert_eq!(rect("page-frame")[3], rect("home")[3]);
         }
@@ -6017,6 +6104,117 @@ mod tests {
         assert!(rt.scroll_offset_f64("list-scroll").unwrap().1 > 0.0);
         assert!(line[1] >= view[1] - 0.5 && line[1] + line[3] <= view[1] + view[3] + 0.5);
         set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
+    }
+
+    #[test]
+    fn notes_list_stays_inside_home_and_clears_ask_at_1320_and_360() {
+        for width in [1320.0, 360.0] {
+            for dark in [false, true] {
+                let _scoped = crate::test_paths::scoped();
+                let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+                let mut state = home_state(trio_meetings());
+                crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+                super::super::scene_agents(&mut state, &["codex"]);
+                let mut rt = rune::Runtime::with_text(
+                    state,
+                    super::super::view,
+                    (width, 900.0),
+                    rune::Env::new(dark, 1.0),
+                    rune::text::TextSystem::new(
+                        super::super::theme::fonts(),
+                        (super::super::theme::SANS, "Inter Variable"),
+                    ),
+                );
+                settle(&mut rt);
+                let warnings = rt.overflow_warnings();
+                assert!(
+                    warnings.is_empty(),
+                    "width {width} dark={dark}: {warnings:?}"
+                );
+                let list_key = format!("meetings-list-{}", filter_version(&rt.state));
+                let home = rt.presented("home").expect("home").0;
+                let list = rt.presented(&list_key).expect("meetings-list").0;
+                assert!(
+                    list[0] >= home[0]
+                        && list[1] >= home[1]
+                        && list[0] + list[2] <= home[0] + home[2]
+                        && list[1] + list[3] <= home[1] + home[3] + 0.01,
+                    "width {width} dark={dark}: list {list:?} escapes home {home:?}"
+                );
+                let frame = rt.presented("page-frame").expect("page-frame").0;
+                let title = rt.presented("meetings-title-row").expect("title").0;
+                let gutter = if width > 780.0 {
+                    crate::ui::kit::tokens::Size::PAGE_GUTTER
+                } else {
+                    16.0
+                };
+                let outset = crate::ui::kit::tokens::Space::X10;
+                assert!((title[0] - (frame[0] + gutter)).abs() < 0.01);
+                assert!((list[0] - (frame[0] + gutter - outset)).abs() < 0.01);
+                assert!((list[2] - (title[2] + 2.0 * outset)).abs() < 0.01);
+                let last = rt.state.groups.last().unwrap().items.last().unwrap().index;
+                let row_key = format!("meeting-row-{}", rt.state.meetings[last].id);
+                let target = format!("meeting-{}", rt.state.meetings[last].id);
+                for (height, expect_scroll) in [(900.0, false), (360.0, true)] {
+                    rt.set_viewport((width, height), 1.0);
+                    settle(&mut rt);
+                    rt.update(|_, tx| tx.scroll_to_y("list-scroll", 10_000.0));
+                    rt.frame(0.016);
+                    let (x, y) = rt.find(&target).expect("last meeting");
+                    rt.pointer_move(x, y);
+                    rt.frame(0.2);
+                    settle(&mut rt);
+                    assert_eq!(
+                        rt.state.hovered_meeting.as_ref(),
+                        Some(&rt.state.meetings[last].id)
+                    );
+                    let warnings = rt.overflow_warnings();
+                    assert!(
+                        warnings.is_empty(),
+                        "{width}x{height} dark={dark}: {warnings:?}"
+                    );
+                    let elements = rt.elements();
+                    let rect = |key: &str| {
+                        elements
+                            .iter()
+                            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                            .unwrap_or_else(|| panic!("missing {key}"))
+                            .rect
+                    };
+                    let scroll = rect("list-scroll");
+                    let ask = rect("ask-overlay");
+                    let row = rect(&row_key);
+                    let list = rect(&list_key);
+                    let rows = rect("meetings-rows");
+                    assert_eq!(rows, list);
+                    let hit = elements
+                        .iter()
+                        .find(|e| !e.exiting && e.key.as_deref() == Some(target.as_str()))
+                        .unwrap();
+                    let top = hit.path.rsplit_once('/').unwrap().0;
+                    let path = top.rsplit_once('/').unwrap().0;
+                    let card = elements
+                        .iter()
+                        .find(|e| !e.exiting && e.path == path)
+                        .unwrap();
+                    assert_eq!(card.fill, super::super::theme::palette(dark).card);
+                    assert_eq!(card.rect, row);
+                    assert_eq!((row[0], row[2]), (list[0], list[2]));
+                    assert!(row[1] >= list[1] && row[1] + row[3] <= list[1] + list[3] + 0.01);
+                    assert!(row[0] >= scroll[0] && row[0] + row[2] <= scroll[0] + scroll[2]);
+                    if expect_scroll {
+                        assert!(
+                            rt.scroll_offset_f64("list-scroll").unwrap().1 > 0.0,
+                            "width {width} height {height} dark={dark}: expected scroll"
+                        );
+                    }
+                    assert!(
+                        row[1] >= scroll[1] && row[1] + row[3] <= ask[1] + 1.0,
+                        "width {width} height {height} dark={dark}: row {row:?}, ask {ask:?}, scroll {scroll:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

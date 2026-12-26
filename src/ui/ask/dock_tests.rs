@@ -406,7 +406,7 @@ fn ask_pill_is_640_and_centred_on_content_column_at_1320() {
     rt.update(|s, _| s.go_meetings());
     settle(&mut rt);
     let pill = element(&rt, "ask-pill").rect;
-    let col_rect = element(&rt, "home").rect;
+    let col_rect = element(&rt, "meetings-title-row").rect;
     assert_eq!((pill[2], pill[3]), (640.0, ASK_HEIGHT));
     assert_eq!(col_rect[2], 920.0);
     assert!(

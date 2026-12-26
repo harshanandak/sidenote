@@ -986,6 +986,10 @@ fn manage_actions(s: &State, p: Palette) -> El {
         }))
 }
 
+const CONFIRM_NAME: roles::Role = roles::Role {
+    lh: 19.0,
+    ..roles::COMPACT_READ.medium()
+};
 const CONFIRM_ROW_H: f32 = 42.0;
 pub(super) static CONFIRM_ICON: rune::Icon = rune::Icon {
     name: "people-confirm",
@@ -1105,30 +1109,25 @@ fn confirm_row(s: &State, person: &Person, reason: &str, next_focus: &str, p: Pa
             col()
                 .grow(1.0)
                 .min_w(Space::X0)
-                .child(roles::TITLE.line(person.name.as_str(), p.ink))
+                .child(CONFIRM_NAME.line(person.name.as_str(), p.ink))
                 .child(roles::META.line(reason, p.faint)),
         )
-        .child(
-            row()
-                .gap(Space::X6)
-                .items_center()
-                .child(confirm_button(
-                    s,
-                    person,
-                    "confirm",
-                    Side::OurTeam,
-                    next_focus,
-                    p,
-                ))
-                .child(confirm_button(
-                    s,
-                    person,
-                    "confirm",
-                    Side::External,
-                    next_focus,
-                    p,
-                )),
-        )
+        .child(confirm_button(
+            s,
+            person,
+            "confirm",
+            Side::OurTeam,
+            next_focus,
+            p,
+        ))
+        .child(confirm_button(
+            s,
+            person,
+            "confirm",
+            Side::External,
+            next_focus,
+            p,
+        ))
         .on_key(move |s: &mut State, event, tx| {
             if s.edit_busy || tx.key_repeat() {
                 return false;
@@ -2094,7 +2093,16 @@ mod tests {
     #[test]
     fn confirm_box_rows_fit_wide_and_narrow_layouts() {
         let (_root, mut rt) = confirm_fixture(1320.0, 900.0);
-        for width in [1320.0, 390.0] {
+        rt.update(|s, _| {
+            s.people.affiliations = core::people::Affiliations::with_roster(
+                &s.config,
+                "| Person | Role |\n|---|---|\n| Jamie | Designer |\n| Robin | Engineer |\n| Maristellavanderbrook | Designer |",
+            );
+            for meeting in &mut s.meetings {
+                meeting.summary.people.push("Maristellavanderbrook".into());
+            }
+        });
+        for width in [1320.0, 390.0, 360.0] {
             rt.set_viewport((width, 900.0), 1.0);
             rt.settle_all();
             rt.frame(0.0);
@@ -2113,6 +2121,25 @@ mod tests {
                     "{row} right at width {width}"
                 );
             }
+            let [x, y, w, h] = rect("confirm-person-maristellavanderbrook");
+            let our = rect("confirm-our-maristellavanderbrook");
+            let external = rect("confirm-external-maristellavanderbrook");
+            assert!(h >= CONFIRM_ROW_H);
+            for [left, top, bw, bh] in [our, external] {
+                assert!(left >= x && left + bw <= x + w + 0.5);
+                assert!(top >= y && top + bh <= y + h + 0.5);
+            }
+            assert!((external[0] - our[0] - our[2] - Space::X10).abs() <= 0.5);
+            let reason = rt
+                .elements()
+                .into_iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.text.as_deref()
+                            == Some("Team roster lists Maristellavanderbrook by first name only")
+                })
+                .expect("long confirmation reason");
+            assert_eq!(reason.rect[3], roles::META.lh);
             let button = rect("confirm-external-robin");
             assert!(
                 button[0] + button[2] <= outer[0] + outer[2] + 0.5,
