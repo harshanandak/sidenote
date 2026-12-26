@@ -471,7 +471,7 @@
 
   "src/core/summary_edits.rs": "5426244cd4addc42759099a87055d81329e6e0f64afb7e00a01db3354f92b063",
 
-  "src/core/sync_state.rs": "7630ef68a8ca27ca55e05921fa1c2dfee1450044f3f7f5c90483398bd52a5001",
+  "src/core/sync_state.rs": "cac917623c0172b3cd1b177dd7aa146c627570ffc84495d0917ee90b915f7588",
 
   "src/core/task_proposals.rs": "7135c003ca7353147eeaa0c916388a64cae2f716e3e0c0ad0f8c4372b562f889",
 
@@ -611,7 +611,7 @@
 
   "src/ui/annotations/note_links.rs": "fbd7ab6dbe69cf2934bcc4f128af06b148fd4f710bbc437e927d3ba2a8d76d89",
 
-  "src/ui/annotations/notebooks.rs": "6cc704a52886045bab0b78d3a59e0f0b14acb815a8e4d2aed4e2d178e34a273b",
+  "src/ui/annotations/notebooks.rs": "18492e1765e6dbe15367eb090719dcc9186fecb6666b3f9395fc14178fd58910",
 
   "src/ui/annotations/video.rs": "6b11c25e7d8f7c01fac99659c48a442be9375ec18fb4977c99cc3d0aa8f177f0",
 
@@ -691,7 +691,7 @@
 
   "src/ui/mcp_connect.rs": "32d6578dcff6bc56acab4ee26112c89174dca7c5f38f3ab89460a4142928f6a9",
 
-  "src/ui/meeting/reading.rs": "16f71c653c03abf204ff1c6fcd2542df561b78d595c917e36c20f1acbb7b2470",
+  "src/ui/meeting/reading.rs": "f06748a4aa285e647991ef9acb51809c80b9cebf1a4570f4ad551a8ba0efbe0a",
 
   "src/ui/meeting/speaker_names.rs": "fb5c3b4c5e53fb422340f165b305f05691fab15ef912aa0056ffc69cbd74f7c9",
 
