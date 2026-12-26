@@ -121,7 +121,7 @@ pub enum Action {
 pub(in crate::ui) enum StopSource {
     Pill,
     Page,
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     Shortcut,
     Automatic,
 }
