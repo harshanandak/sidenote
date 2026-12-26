@@ -927,6 +927,7 @@ pub struct TranscriptStatus {
     pub phase: Option<meeting_parts::Phase>,
     pub live_only: Option<bool>,
     pub missing: Option<MissingAudio>,
+    pub interruption: Option<&'static str>,
 }
 
 impl TranscriptStatus {
@@ -944,6 +945,14 @@ impl TranscriptStatus {
 }
 
 pub fn transcript_status(id: &str) -> TranscriptStatus {
+    read_status(id, false)
+}
+
+pub fn recording_status(id: &str) -> TranscriptStatus {
+    read_status(id, true)
+}
+
+fn read_status(id: &str, check_input: bool) -> TranscriptStatus {
     let recordings = super::meetings_dir();
     let mut status = TranscriptStatus::default();
     let session =
@@ -951,13 +960,20 @@ pub fn transcript_status(id: &str) -> TranscriptStatus {
             status.phase = phase;
             meeting
         });
-    for part in part_ids(id, session) {
+    let parts = part_ids(id, session);
+    let single = parts.len() == 1;
+    for part in parts {
         let folder = recordings.join(part);
         let Ok(manifest) = read_manifest(&folder) else {
             continue;
         };
         if manifest[LIVE_ONLY] == true {
             status.live_only = Some(status.live_only.unwrap_or(true) && track_exists(&folder));
+        }
+        if check_input && single && manifest["status"] == "interrupted" {
+            status.interruption = notes::queue::notes_input(&folder, &manifest, true)
+                .err()
+                .and_then(|error| notes::queue::interruption_error(&error));
         }
         status.add_warnings(&manifest);
     }
