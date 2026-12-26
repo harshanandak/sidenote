@@ -1159,5 +1159,73 @@ fn merged_source_dismissal_suppresses_canonical_candidate() {
     assert_eq!(rows[0].band, ActionBand::Suppressed);
 }
 
+#[test]
+fn load_meeting_reuses_stat_validated_cache_and_tracks_disk_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut cache = RecognitionCache::default();
+    for i in 0..177 {
+        let id = format!("179395560{i:04}-1");
+        cache.meetings.insert(
+            id.clone(),
+            vec![ScoredSuggestion {
+                decision: DecisionKind::SpeakerTurn,
+                target_speaker: Some("s2".into()),
+                candidate_key: format!("person-{i}"),
+                candidate_person_id: Some(format!("p-{i}")),
+                candidate_name: Some(format!("Person {i}")),
+                candidate_email: Some(format!("person{i}@example.com")),
+                candidate_org: Some("Example".into()),
+                score: 90,
+                band: ActionBand::Suggest,
+                sources: vec!["calendar".into()],
+                evidence: vec!["Calendar attendee".into()],
+            }],
+        );
+    }
+    assert!(cache.save_if_changed(root.path()).unwrap());
+
+    let target = "1793955600000-1";
+    let scope_uncached = crate::core::file_reads::Scope::begin();
+    for _ in 0..40 {
+        let loaded = RecognitionCache::load(root.path()).unwrap();
+        assert_eq!(loaded.meetings[target].len(), 1);
+    }
+    let stats_uncached = scope_uncached.stats();
+    drop(scope_uncached);
+
+    let (warm_rows, warm_hash) = RecognitionCache::load_meeting(root.path(), target).unwrap();
+    assert_eq!(warm_rows.len(), 1);
+    assert!(!warm_hash.is_empty());
+
+    let scope_cached = crate::core::file_reads::Scope::begin();
+    for _ in 0..40 {
+        let (rows, hash) = RecognitionCache::load_meeting(root.path(), target).unwrap();
+        assert_eq!(rows, warm_rows);
+        assert_eq!(hash, warm_hash);
+    }
+    let stats_cached = scope_cached.stats();
+    drop(scope_cached);
+    assert_eq!(stats_cached.reads, 0);
+    assert_eq!(stats_uncached.reads, 1);
+
+    let stale_scope = crate::core::file_reads::Scope::begin();
+    let _seed_stale = RecognitionCache::load(root.path()).unwrap();
+    cache.meetings.remove(target);
+    assert!(cache.save_if_changed(root.path()).unwrap());
+    let (after_remove, new_hash) = RecognitionCache::load_meeting(root.path(), target).unwrap();
+    drop(stale_scope);
+    assert!(after_remove.is_empty());
+    assert_ne!(new_hash, warm_hash);
+
+    let path = root.path().join(CACHE_REL);
+    fs::write(&path, b"{not json").unwrap();
+    assert!(RecognitionCache::load_meeting(root.path(), target).is_err());
+
+    fs::remove_file(&path).unwrap();
+    let (after_delete, empty_hash) = RecognitionCache::load_meeting(root.path(), target).unwrap();
+    assert!(after_delete.is_empty());
+    assert!(empty_hash.is_empty());
+}
+
 #[path = "calibration_tests.rs"]
 mod calibration_tests;
