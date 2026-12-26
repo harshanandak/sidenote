@@ -1,7 +1,7 @@
 use crate::mcp::access;
 use axum::{
     Router,
-    body::{Body, to_bytes},
+    body::Body,
     http::{Request, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -10,6 +10,8 @@ use axum::{
 use serde_json::json;
 use std::{ffi::OsString, io, path::PathBuf, sync::Arc, time::Duration};
 
+const BODY_TIMEOUT: Duration = Duration::from_secs(90);
+const PROCESS_TIMEOUT: Duration = Duration::from_secs(5);
 const BODY_LIMIT: usize = 10_000_000;
 /// The packaged unit always sets this, and leaves it empty when the operator chose no name.
 const HOST_SETTING: &str = "SIDENOTE_SPEECH_HOST";
@@ -17,7 +19,7 @@ const HOST_SETTING: &str = "SIDENOTE_SPEECH_HOST";
 fn reject(status: StatusCode) -> Response {
     (status, "SPEECH_REQUEST_REJECTED").into_response()
 }
-async fn authorize(
+pub(super) async fn authorize(
     root: Arc<PathBuf>,
     hosts: Arc<Vec<String>>,
     slots: Arc<tokio::sync::Semaphore>,
@@ -68,23 +70,70 @@ async fn authorize(
     {
         return reject(StatusCode::PAYLOAD_TOO_LARGE);
     }
+    let upload = request.method() == axum::http::Method::PUT
+        && request
+            .extensions()
+            .get::<axum::extract::MatchedPath>()
+            .is_some_and(|path| path.as_str() == super::routes::PIECE_PATH);
+    if upload && let Some(connection) = request.extensions().get::<super::events::Connection>() {
+        connection.upload(BODY_TIMEOUT + PROCESS_TIMEOUT);
+    }
     let (parts, body) = request.into_parts();
-    let result = tokio::time::timeout(Duration::from_secs(5), async {
-        let body = to_bytes(body, BODY_LIMIT)
+    let handled = handle_body(body, |bytes| {
+        next.run(Request::from_parts(parts, Body::from(bytes)))
+    });
+    let result = if upload {
+        handled.await
+    } else {
+        tokio::time::timeout(PROCESS_TIMEOUT, handled)
             .await
-            .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
-        Ok::<_, StatusCode>(next.run(Request::from_parts(parts, Body::from(body))).await)
-    })
-    .await;
+            .unwrap_or(Err(StatusCode::GATEWAY_TIMEOUT))
+    };
     if access::check(&root, &grant).is_err() {
         return reject(StatusCode::UNAUTHORIZED);
     }
-    match result {
-        Ok(Ok(response)) => response,
-        Ok(Err(status)) => reject(status),
-        Err(_) => reject(StatusCode::GATEWAY_TIMEOUT),
-    }
+    result.unwrap_or_else(reject)
 }
+
+async fn handle_body<T, F: Future<Output = T>>(
+    mut body: Body,
+    process: impl FnOnce(Vec<u8>) -> F,
+) -> Result<T, StatusCode> {
+    use hyper::body::Body as _;
+    use tokio::time::{Instant, timeout, timeout_at};
+
+    let total = Instant::now() + BODY_TIMEOUT;
+    let stall = Duration::from_secs(10);
+    let mut idle = Instant::now() + stall;
+    let mut bytes = Vec::new();
+    loop {
+        let limit = total.min(idle);
+        if Instant::now() >= limit {
+            return Err(StatusCode::GATEWAY_TIMEOUT);
+        }
+        let next = std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx));
+        let Some(frame) = timeout_at(limit, next)
+            .await
+            .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+        else {
+            break;
+        };
+        let frame = frame.map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+        if let Ok(data) = frame.into_data()
+            && !data.is_empty()
+        {
+            if data.len() > BODY_LIMIT - bytes.len() {
+                return Err(StatusCode::PAYLOAD_TOO_LARGE);
+            }
+            bytes.extend_from_slice(&data);
+            idle = Instant::now() + stall;
+        }
+    }
+    timeout(PROCESS_TIMEOUT, process(bytes))
+        .await
+        .map_err(|_| StatusCode::GATEWAY_TIMEOUT)
+}
+
 fn argument(name: &str) -> io::Result<Option<OsString>> {
     #[cfg(all(test, feature = "asr-runtime"))]
     if super::proofs::active() {
@@ -429,3 +478,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod upload_tests;

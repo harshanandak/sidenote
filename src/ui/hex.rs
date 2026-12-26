@@ -3382,7 +3382,16 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
         };
         let id = meeting?;
         if let Some(&message) = s.hex.notes_error.get(id) {
-            if message == super::live::PART_FINISHING_WAIT {
+            if message == super::live::PART_FINISHING_WAIT
+                || (matches!(
+                    message,
+                    sidenote::core::notes::queue::MISSING_TEXT
+                        | sidenote::core::notes::queue::MISSING_AUDIO
+                ) && !s.on_live()
+                    && s.current()
+                        .and_then(|m| super::meeting::transcribe_again::missing_reason(s, m))
+                        == Some(message))
+            {
                 return None;
             }
             warning_id = Some(id.clone());
