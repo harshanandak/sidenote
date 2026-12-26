@@ -3104,6 +3104,13 @@ pub fn active(root: &Path, id: &str) -> io::Result<bool> {
     }))
 }
 
+pub(crate) fn has_job(root: &Path, id: &str) -> io::Result<bool> {
+    if !valid_id(id) {
+        return Err(store_io::invalid("Invalid meeting id"));
+    }
+    job_path(root, id).try_exists()
+}
+
 #[cfg(test)]
 pub(crate) fn test_active_attempt(root: &Path, id: &str) -> io::Result<attempt::Identity> {
     let settings = NotesSettings::default();
