@@ -4508,7 +4508,7 @@ mod tests {
                 assert_eq!(icon.rect[2], ICON_SLOT, "{key}: icon width");
                 assert_eq!(label.rect[0], expected_text_x, "{key}: text x");
                 assert!(
-                    label.rect[3] <= roles::NAV.lh + 0.5,
+                    label.rect[3] <= roles::COMPACT_SECTION.lh + 0.5,
                     "{key}: label wrapped to multiple lines"
                 );
                 assert!(
