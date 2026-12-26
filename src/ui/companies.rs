@@ -15,7 +15,7 @@ use super::{
     },
 };
 use crate::ui::kit::line_input::LineInput;
-use rune::{El, TextEdit, col, row};
+use rune::{El, TextEdit, Tx, col, row};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::{
     self,
@@ -96,6 +96,8 @@ pub struct CompanyUi {
     opened_with: FormText,
     /// By company id, with `None` for Add company. Never holds the form that is open.
     kept_forms: std::collections::BTreeMap<Option<String>, KeptForm>,
+    /// The form the app asks about before it closes or installs, by the same id.
+    pub(super) asking: Option<Option<String>>,
     pub merging: bool,
     pub merge_into: Option<String>,
     pub person: Option<String>,
@@ -122,6 +124,10 @@ impl CompanyUi {
             aliases: self.aliases.text.clone(),
             kind: self.kind.clone(),
         }
+    }
+
+    fn form_edited(&self) -> bool {
+        self.editing && self.form_text() != self.opened_with
     }
 
     fn show_form(&mut self, form: FormText) {
@@ -990,8 +996,54 @@ impl State {
     fn resume_company_form(&mut self) -> bool {
         self.resolve_selected_org();
         let c = &mut self.companies;
-        (c.editing && c.edit_org == c.selected && c.form_text() != c.opened_with)
-            || c.restore_form()
+        (c.edit_org == c.selected && c.form_edited()) || c.restore_form()
+    }
+    /// The unsaved form to ask about before closing: the one on screen, else one kept for a
+    /// company that can still be opened. Leaves out a form that is being saved.
+    pub(super) fn unsaved_company_form(&self) -> Option<Option<String>> {
+        let c = &self.companies;
+        let saving = c.saving_org.as_ref().filter(|_| self.edit_busy);
+        let kept = c.kept_forms.keys().filter(|form| {
+            form.as_deref().is_none_or(|id| {
+                self.orgs.resolve_org_id(id).0 == id
+                    && self.orgs.orgs.get(id).is_some_and(|r| !r.data.archived)
+            })
+        });
+        c.form_edited()
+            .then_some(&c.edit_org)
+            .into_iter()
+            .chain(kept)
+            .find(|form| saving != Some(*form))
+            .cloned()
+    }
+    /// Shows unsaved company text and asks about it before the app closes. Also false while a
+    /// company is being saved.
+    pub(super) fn company_close(&mut self) -> bool {
+        let Some(form) = self.unsaved_company_form() else {
+            return !self.edit_busy || self.companies.saving_org.is_none();
+        };
+        let shown = self.page() == super::nav::Page::Companies
+            && self.companies.form_edited()
+            && self.companies.edit_org == form;
+        if !shown && self.config.features.people {
+            self.go_home();
+            self.show_company(form.clone());
+        }
+        self.companies.asking = Some(form);
+        false
+    }
+    pub(super) fn asking_about_company(&self) -> bool {
+        self.companies.asking.is_some() && self.companies.asking == self.unsaved_company_form()
+    }
+    fn discard_company_form(&mut self, tx: &mut Tx) {
+        let c = &mut self.companies;
+        if let Some(form) = c.asking.take() {
+            c.kept_forms.remove(&form);
+            if c.edit_org == form {
+                c.editing = false;
+            }
+        }
+        self.resume_after_draft(tx);
     }
     fn press_more(&mut self) {
         if !self.resume_company_form() {
@@ -1213,9 +1265,21 @@ fn kind_chips(s: &State, p: Palette) -> El {
     }
     chips
 }
+/// Asks about unsaved company text before the app closes or installs an update.
+pub(super) fn close_prompt(s: &State, p: Palette, layer: &mut Vec<El>) {
+    if s.asking_about_company() {
+        super::tasks::discard_prompt(
+            ("company-close", "company-name"),
+            State::discard_company_form,
+            p,
+            layer,
+        );
+    }
+}
 fn editor(s: &State, k: &Kit, p: Palette) -> El {
     cards::panel(p).key("company-editor").child(
         col()
+            .read_only(s.updates.applying)
             .padding(Space::X16)
             .gap(Space::X10)
             .w_full()
