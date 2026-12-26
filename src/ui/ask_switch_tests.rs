@@ -9511,6 +9511,7 @@ fn another_ask_scope_or_chat_never_gets_the_kept_place() {
         s.store.save(MEETING, &saved).unwrap();
         s.select(MEETING, tx);
         s.set_ask_scope(false);
+        s.finish_meeting_switch();
         s.pending_thread = None;
     });
     settle_ask_bar(&mut rt);
