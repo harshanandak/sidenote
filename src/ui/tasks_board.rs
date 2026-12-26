@@ -3,9 +3,9 @@
 //! through the same status edit the task panel uses. The page and the panel are `tasks.rs`;
 //! this file only lays the cards out. It is a child of that module, so it reads its helpers.
 use super::{
-    Panel, RowId, State, TickState, View, avatar, button, cards, chevron, date_chip, owner_name,
-    pressable, project_dot, roles, shown_title, status_dot, status_style, task_tick_feedback,
-    tick_key,
+    Panel, RowId, State, TickState, View, avatar, button, cards, chevron, date_chip, flat,
+    flat_title, owner_name, pressable, project_dot, roles, status_dot, status_style,
+    task_tick_feedback, tick_key,
 };
 use crate::ui::{
     edit_worker::Job,
@@ -111,7 +111,7 @@ impl State {
         let eff = self.effective(&t);
         let (from, to) = (BoardColumn::of(&eff), intent.column(&eff));
         self.tasks.cursor = Some(row_of(&t));
-        let title = shown_title(self, &t).to_string();
+        let title = flat_title(self, &t);
         if to == from {
             self.say(format!(
                 "\u{201c}{title}\u{201d} is already in {}",
@@ -273,6 +273,7 @@ impl State {
                 if matches!(self.tasks.panel, Some(Panel::Task(_))) && !self.open_task(&id, index) {
                     return;
                 }
+                tx.blur();
                 self.tasks.cursor = Some((id.clone(), index));
                 self.reveal_card(&id, index);
                 tx.scroll_into_view(format!("trow-{id}-{index}"));
@@ -442,7 +443,7 @@ fn move_menu(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>) 
     )
     .label(format!(
         "Move task: {}. Now in {}.",
-        shown_title(s, t),
+        flat_title(s, t),
         here.label()
     ))
     .h(28.0)
@@ -479,7 +480,7 @@ fn card(
     s: &State,
     k: &Kit,
     t: &TaskItem,
-    drag: Option<f32>,
+    drag: Option<[f32; 4]>,
     p: Palette,
     layer: &mut Vec<El>,
 ) -> El {
@@ -500,7 +501,7 @@ fn card(
         )
         .role("checkbox")
         .checked(on)
-        .label(t.task.clone())
+        .label(flat(&t.task))
         .help(status)
         .key(format!("ttick-{id}-{index}"))
         .radius(Radius::PILL)
@@ -511,10 +512,10 @@ fn card(
     };
     // The grip is the one place a drag starts, so a click on the card stays a click. Drag is
     // for the wide board only; the Move button and the keys work everywhere.
-    let grip = drag.map(|width| {
+    let grip = drag.map(|widths| {
         let (id, from) = (id.clone(), BoardColumn::of(t));
         let over = move |d: &rune::Drag| {
-            core::drop_column(from, COLUMN_PAD + CARD_PAD + d.start_x, d.dx, width, GAP)
+            drop_target(widths, from, COLUMN_PAD + CARD_PAD + d.start_x + d.dx)
         };
         col()
             .key(format!("tgrip-{id}-{index}"))
@@ -538,17 +539,14 @@ fn card(
                 }
             })
     });
+    let shown = flat_title(s, t);
     let title = if on {
-        let shown = shown_title(s, t);
         roles::SMALL
-            .wrap(shown, p.faint)
+            .wrap(shown.as_str(), p.faint)
             .max_lines(3)
             .strike(0, shown.len(), None)
     } else {
-        roles::SMALL
-            .bold()
-            .wrap(shown_title(s, t), p.ink)
-            .max_lines(3)
+        roles::SMALL.bold().wrap(shown.as_str(), p.ink).max_lines(3)
     };
     let open_title = {
         let id = id.clone();
@@ -561,7 +559,7 @@ fn card(
             ),
         )
         .key(format!("ttask-{id}-{index}"))
-        .label(format!("Open the task: {}", t.task))
+        .label(format!("Open the task: {}", flat(&t.task)))
         .grow(1.0)
         .min_w(0.0)
         .on_press(move |s: &mut State| {
@@ -575,7 +573,7 @@ fn card(
             .items_center()
             .min_w(0.0)
             .child(avatar(&name, me, 20.0, p))
-            .child(roles::META.line(name, p.soft)),
+            .children((!me).then(|| roles::META.line(name, p.soft))),
         None => row()
             .min_w(0.0)
             .child(roles::META.line("No owner", p.faint)),
@@ -585,9 +583,10 @@ fn card(
         roles::META.line("Added by hand", p.faint)
     } else {
         let (id, stamp) = (id.clone(), t.stamp.clone());
-        pressable(roles::META.line(format!("{} \u{203a}", t.meeting_title), p.soft))
+        let meeting_title = flat(&t.meeting_title);
+        pressable(roles::META.line(format!("{meeting_title} \u{203a}"), p.soft))
             .key(format!("tsource-{id}-{index}"))
-            .label(format!("Open meeting: {}", t.meeting_title))
+            .label(format!("Open meeting: {meeting_title}"))
             .min_w(0.0)
             .on_press(move |s: &mut State, tx: &mut rune::Tx| match &stamp {
                 Some(stamp) => s.open_meeting_at(&id, index, stamp, tx),
@@ -616,7 +615,7 @@ fn card(
         .label(format!(
             "{} subtasks: {}",
             if expanded { "Hide" } else { "Show" },
-            t.title
+            flat(&t.title)
         ))
         .expanded(expanded)
         .on_press(move |s: &mut State| {
@@ -688,6 +687,7 @@ fn card(
         .filter(|_| tasks.expanded_subtasks.contains(&me))
     {
         let (id, sub_id, done) = (id.clone(), sub.id.clone(), sub.done);
+        let title = flat(&sub.title);
         body = body.child(
             pressable(
                 row()
@@ -697,14 +697,14 @@ fn card(
                     .child(status_dot(done, 18.0, p))
                     .child(
                         roles::META
-                            .wrap(&sub.title, if done { p.faint } else { p.soft })
+                            .wrap(title.as_str(), if done { p.faint } else { p.soft })
                             .max_lines(2)
                             .grow(1.0)
                             .min_w(0.0),
                     ),
             )
             .key(format!("subtick-{id}-{index}-{sub_id}"))
-            .label(format!("Subtask: {}", sub.title))
+            .label(format!("Subtask: {title}"))
             .role("checkbox")
             .checked(done)
             .radius(5.0)
@@ -755,19 +755,48 @@ fn card(
     shell
 }
 
+fn column_widths(available: f32, empty: [bool; 4]) -> [f32; 4] {
+    let compact = 168.0;
+    let count = empty.iter().filter(|&&v| v).count() as f32;
+    let space = available.max(CONTENT_MIN) - 3.0 * GAP;
+    if count == 4.0 {
+        return [space / 4.0; 4];
+    }
+    let filled = (space - count * compact) / (4.0 - count);
+    empty.map(|blank| if blank { compact } else { filled })
+}
+
+fn drop_target(widths: [f32; 4], from: BoardColumn, offset: f32) -> BoardColumn {
+    let mut x = offset + widths[..from.index()].iter().map(|w| w + GAP).sum::<f32>();
+    for c in BoardColumn::ALL {
+        x -= widths[c.index()] + GAP;
+        if x < 0.0 {
+            return c;
+        }
+    }
+    BoardColumn::Done
+}
+
 fn empty_column(drag: bool, p: Palette) -> El {
-    let hint = if drag {
-        "Drag a card here, or use Move on a card."
-    } else {
-        "Use Move on a card to bring it here."
-    };
-    col()
+    let target = col()
         .w_full()
         .px(10.0)
         .py(14.0)
         .radius(crate::ui::kit::tokens::corner(10.0))
-        .border(1.0, p.line)
-        .child(empty_state("Nothing here", hint, None, p).pt(0.0))
+        .border(1.0, p.line);
+    if drag {
+        target.child(roles::SMALL.wrap("Drop a card here", p.soft))
+    } else {
+        target.child(
+            empty_state(
+                "Nothing here",
+                "Use Move on a card to bring it here.",
+                None,
+                p,
+            )
+            .pt(0.0),
+        )
+    }
 }
 
 /// The cards of one column, a page at a time.
@@ -776,7 +805,7 @@ fn column_cards(
     k: &Kit,
     view: &BoardView,
     c: BoardColumn,
-    drag: Option<f32>,
+    drag: Option<[f32; 4]>,
     p: Palette,
     layer: &mut Vec<El>,
 ) -> El {
@@ -863,7 +892,7 @@ pub fn board(
         return None;
     }
     if let Some(wide_width) = wide_width {
-        let width = ((wide_width - 3.0 * GAP) / 4.0).max(COLUMN_MIN);
+        let widths = column_widths(wide_width, view.columns.each_ref().map(Vec::is_empty));
         let mut out = row()
             .key("tasks-board")
             .gap(GAP)
@@ -877,7 +906,7 @@ pub fn board(
                     .key(format!("tasks-board-column-{}", c.index()))
                     .role("group")
                     .label(c.label())
-                    .w(width)
+                    .w(widths[c.index()])
                     .gap(8.0)
                     .padding(COLUMN_PAD)
                     .radius(crate::ui::kit::tokens::corner(12.0))
@@ -895,7 +924,7 @@ pub fn board(
                         },
                     )
                     .child(heading(&view, c, s, p))
-                    .child(column_cards(s, k, &view, c, Some(width), p, layer)),
+                    .child(column_cards(s, k, &view, c, Some(widths), p, layer)),
             );
         }
         return Some(out);
@@ -1042,12 +1071,15 @@ fn meetings(s: &State) -> Vec<Choice<String>> {
     let mut out: Vec<_> = seen
         .into_iter()
         .take(12)
-        .map(|t| Choice {
-            name: match t.meeting_date {
-                Some(d) => format!("{} ({})", t.meeting_title, d.format("%-d %b")),
-                None => t.meeting_title.clone(),
-            },
-            value: Some(t.meeting_id.clone()),
+        .map(|t| {
+            let title = flat(&t.meeting_title);
+            Choice {
+                name: match t.meeting_date {
+                    Some(d) => format!("{title} ({})", d.format("%-d %b")),
+                    None => title,
+                },
+                value: Some(t.meeting_id.clone()),
+            }
         })
         .collect();
     if items.iter().any(|t| t.manual) {
@@ -1146,6 +1178,7 @@ fn filter_menu<T: Clone + PartialEq + 'static>(
             move |s: &mut State| {
                 s.tasks.filter_menu = None;
                 set(s, None);
+                s.tasks.cancel_hidden_rename();
             },
         ));
         for choice in choices {
@@ -1156,6 +1189,7 @@ fn filter_menu<T: Clone + PartialEq + 'static>(
                     .on_select(move |s: &mut State| {
                         s.tasks.filter_menu = None;
                         set(s, value.clone());
+                        s.tasks.cancel_hidden_rename();
                     }),
             );
         }
@@ -1217,6 +1251,21 @@ pub fn filter_controls(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_columns_receive_drops_from_either_side() {
+        let widths = column_widths(1000.0, [false, true, true, false]);
+        assert!(widths[0] > widths[1]);
+        assert_eq!(widths.iter().sum::<f32>() + 3.0 * GAP, 1000.0);
+        assert_eq!(
+            drop_target(widths, BoardColumn::Todo, widths[0] + GAP + 1.0),
+            BoardColumn::Waiting
+        );
+        assert_eq!(
+            drop_target(widths, BoardColumn::Done, -GAP - 1.0),
+            BoardColumn::Review
+        );
+    }
 
     #[test]
     fn empty_board_column_draws_the_placeholder_outline() {
@@ -1441,5 +1490,205 @@ mod tests {
             }
         }
         crate::ui::kit::tokens::set_shape_prefs(core::DEFAULT_CORNERS, core::RowHeight::Normal);
+    }
+
+    #[test]
+    fn board_card_flattens_line_breaks_in_text_and_labels() {
+        let _scoped = crate::test_paths::scoped();
+        let mut state = State::new();
+        state.config.features.tasks = true;
+        state.set_view(View::Tasks);
+        state.tasks.layout = core::TasksLayout::Board;
+        state.tasks.done = core::DoneFilter::All;
+        state.tasks.who = core::Who::Everyone;
+        state.tasks.done_open = true;
+        let cases = [
+            ("lf", "Pack\nthe\nblue\nbox\ntoday", false),
+            ("crlf", "Pack\r\nthe\r\nblue\r\nbox\r\ntoday", true),
+        ];
+        state.tasks.overrides.manual = cases
+            .iter()
+            .map(|&(id, task, done)| core::ManualTask {
+                id: id.into(),
+                task: task.into(),
+                done,
+                ..core::ManualTask::default()
+            })
+            .collect();
+        state.tasks.items = core::build_tasks(
+            &[],
+            &state.tasks.pipeline,
+            &state.tasks.projects,
+            &state.tasks.overrides,
+            &state.tasks.checked,
+        );
+        state.tasks.all = state.tasks.items.clone();
+        state.tasks.items_changed();
+        let mut rt = rune::Runtime::with_text(
+            state,
+            super::super::super::view,
+            (1320.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(
+                crate::ui::theme::fonts(),
+                (crate::ui::theme::SANS, "Inter Variable"),
+            ),
+        );
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let by_key = |key: &str| {
+            elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+        };
+        for (id, raw, _) in cases {
+            let row_id = format!("{}/{id}-0", core::MANUAL);
+            let card = by_key(&format!("trow-{row_id}"));
+            let shown = elements
+                .iter()
+                .find(|e| {
+                    e.path.starts_with(&card.path)
+                        && e.text.as_deref() == Some("Pack the blue box today")
+                })
+                .unwrap_or_else(|| panic!("missing flattened text for {id}"));
+            assert!(!shown.text_cut, "{id}");
+            let tick = by_key(&format!("ttick-{row_id}"));
+            assert_eq!(
+                tick.label.as_deref(),
+                Some("Pack the blue box today"),
+                "{id}"
+            );
+            let open = by_key(&format!("ttask-{row_id}"));
+            assert_eq!(
+                open.label.as_deref(),
+                Some("Open the task: Pack the blue box today"),
+                "{id}"
+            );
+            let move_btn = by_key(&format!("tmove-{row_id}"));
+            let move_label = move_btn.label.as_deref().unwrap();
+            assert!(
+                move_label.contains("Pack the blue box today")
+                    && !move_label.contains('\n')
+                    && !move_label.contains('\r'),
+                "{id}: {move_label}"
+            );
+            let saved = rt
+                .state
+                .tasks
+                .item(&format!("{}/{id}", core::MANUAL), 0)
+                .expect("saved task");
+            assert_eq!(saved.task, raw);
+            assert_eq!(saved.title, raw);
+        }
+    }
+
+    #[test]
+    fn board_meeting_link_flattens_line_breaks_in_text_and_label() {
+        let _scoped = crate::test_paths::scoped();
+        let mut state = State::new();
+        state.config.features.tasks = true;
+        state.set_view(View::Tasks);
+        state.tasks.layout = core::TasksLayout::Board;
+        state.tasks.done = core::DoneFilter::All;
+        state.tasks.who = core::Who::Everyone;
+        let now = chrono::Local::now();
+        let cases = [
+            ("lf", "Supplier\ncatch up"),
+            ("crlf", "Supplier\r\ncatch up"),
+        ];
+        state.meetings = cases
+            .iter()
+            .map(|&(id, raw)| {
+                crate::ui::perf_meeting(
+                    format!("synthetic-{id}"),
+                    raw.into(),
+                    now,
+                    core::Summary {
+                        title: raw.into(),
+                        todo: vec![core::Todo {
+                            task: "Order lamp shades".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+        state.tasks.items = core::build_tasks(
+            &state.meetings,
+            &state.tasks.pipeline,
+            &state.tasks.projects,
+            &state.tasks.overrides,
+            &state.tasks.checked,
+        );
+        state.tasks.all = state.tasks.items.clone();
+        state.tasks.items_changed();
+        let mut rt = rune::Runtime::with_text(
+            state,
+            super::super::super::view,
+            (1320.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(
+                crate::ui::theme::fonts(),
+                (crate::ui::theme::SANS, "Inter Variable"),
+            ),
+        );
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        for (id, raw) in cases {
+            let meeting_id = format!("synthetic-{id}");
+            let source_key = format!("tsource-{meeting_id}-0");
+            let source = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(source_key.as_str()))
+                .unwrap_or_else(|| panic!("missing {source_key}"));
+            assert_eq!(
+                source.label.as_deref(),
+                Some("Open meeting: Supplier catch up"),
+                "{id}"
+            );
+            let shown = elements
+                .iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&source.path)
+                        && e.text.as_deref() == Some("Supplier catch up \u{203a}")
+                })
+                .unwrap_or_else(|| panic!("missing flattened meeting link for {id}"));
+            assert!(
+                !shown.text_cut && shown.rect[3] <= roles::META.lh + 1.0,
+                "{id}: {:?}",
+                shown.rect
+            );
+            assert!(
+                !elements.iter().any(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&source.path)
+                        && e.text.as_deref().is_some_and(|t| t.contains(['\n', '\r']))
+                }),
+                "{id}: raw line break remained"
+            );
+            let saved = rt.state.tasks.item(&meeting_id, 0).expect("saved task");
+            assert_eq!(saved.meeting_title, raw);
+            let meeting = rt
+                .state
+                .meetings
+                .iter()
+                .find(|m| m.id == meeting_id)
+                .expect("saved meeting");
+            assert_eq!(meeting.title, raw);
+        }
+        for choice in meetings(&rt.state) {
+            assert!(
+                !choice.name.contains(['\n', '\r']),
+                "meeting filter choice kept break: {:?}",
+                choice.name
+            );
+        }
     }
 }

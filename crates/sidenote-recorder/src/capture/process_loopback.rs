@@ -56,7 +56,7 @@ const QUEUE_CAPACITY: usize = 512;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a stop or flush waits for one final tree check, staying well
 /// under the recorder's 5 s capture join timeout.
-const FINAL_CHECK_TIMEOUT: Duration = Duration::from_secs(1);
+const FINAL_CHECK_TIMEOUT: Duration = super::FINAL_READ_LIMIT;
 /// How long one ActivateAudioInterfaceAsync may take to complete.
 const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(3);
 /// How often a waiting activation checks whether its stream was given up.

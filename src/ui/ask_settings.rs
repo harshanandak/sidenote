@@ -19,6 +19,13 @@ use std::{
 
 pub const OPENCODE_THINKING: &str = "OpenCode has no separate effort flag. Choose a thinking variant with provider/model#variant in Models and agents.";
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum QuestionOwner {
+    Shared,
+    Meeting(String),
+    Company(String),
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum AskOptionsSection {
     Mode,
@@ -56,7 +63,10 @@ pub struct AskSettings {
     pub(super) unsaved_answers: HashMap<String, core::Message>,
     pub saved_all: bool,
     pub scoped: Option<core::ask_scope::AskScope>,
+    /// The scope from before the open project page. Choosing another scope there clears it.
+    pub(super) before_project: Option<Option<core::ask_scope::AskScope>>,
     pub scoped_threads: HashMap<String, String>,
+    pub(super) question_drafts: HashMap<QuestionOwner, String>,
     pub loaded_scope: String,
     pub live_chat: String,
     pub chat: Thinking,
@@ -109,7 +119,9 @@ impl AskSettings {
             unsaved_answers: HashMap::new(),
             saved_all: false,
             scoped: None,
+            before_project: None,
             scoped_threads: HashMap::new(),
+            question_drafts: HashMap::new(),
             loaded_scope: String::new(),
             live_chat: core::live_ask_key(&chrono::Local::now().timestamp_millis().to_string()),
             chat: prefs.ask_chat_thinking,
@@ -130,6 +142,45 @@ impl AskSettings {
     }
 }
 impl State {
+    pub(super) fn question_owner(&self) -> QuestionOwner {
+        if self.companies.open
+            && let Some(id) = &self.companies.selected
+        {
+            return QuestionOwner::Company(id.clone());
+        }
+        if let Some(id) = &self.selected {
+            return QuestionOwner::Meeting(id.clone());
+        }
+        QuestionOwner::Shared
+    }
+
+    pub(super) fn switch_question_draft(&mut self, from: QuestionOwner, to: QuestionOwner) {
+        if from == to {
+            return;
+        }
+        let text = std::mem::take(&mut self.question.text);
+        if text.trim().is_empty() {
+            self.ask_settings.question_drafts.remove(&from);
+        } else {
+            self.ask_settings.question_drafts.insert(from, text);
+        }
+        let restored = self
+            .ask_settings
+            .question_drafts
+            .remove(&to)
+            .unwrap_or_default();
+        self.question = TextEdit::new(&restored);
+    }
+
+    pub(super) fn clear_question_draft(&mut self) {
+        let owner = self.question_owner();
+        self.ask_settings.question_drafts.remove(&owner);
+        self.question = TextEdit::new("");
+    }
+
+    pub(super) fn drop_question_draft(&mut self, owner: &QuestionOwner) {
+        self.ask_settings.question_drafts.remove(owner);
+    }
     pub(super) fn active_scoped_ask(&self) -> Option<&core::ask_scope::AskScope> {
         (!self.companies.open)
             .then_some(self.ask_settings.scoped.as_ref())
@@ -186,6 +237,7 @@ impl State {
     }
     pub fn set_ask_scope(&mut self, all: bool) {
         self.ask_settings.scoped = None;
+        self.ask_settings.before_project = None;
         if self.selected.is_some() {
             self.ask_settings.saved_all = all;
         } else if self.live_scope_available() {
@@ -203,12 +255,34 @@ impl State {
             | core::ask_scope::AskScope::Person(_)
             | core::ask_scope::AskScope::Team(_) => {
                 self.ask_settings.scoped = Some(scope);
+                self.ask_settings.before_project = None;
                 self.ask_settings.scope_open = false;
                 self.ask_settings.warm_signature.clear();
                 self.load_saved();
             }
             core::ask_scope::AskScope::Organization(_) | core::ask_scope::AskScope::None => {}
         }
+    }
+    /// A project page sets Ask to its project until the page is left.
+    pub(super) fn enter_project_ask(&mut self, id: String) {
+        let before = self.ask_settings.scoped.clone();
+        self.set_ask_target(core::ask_scope::AskScope::Project(id));
+        self.ask_settings.before_project = Some(before);
+    }
+    /// Puts back the scope from before the project page, unless another was chosen there.
+    pub(super) fn leave_project_ask(&mut self) {
+        if self.restore_project_scope() {
+            self.load_saved();
+        }
+    }
+    pub(super) fn restore_project_scope(&mut self) -> bool {
+        let Some(before) = self.ask_settings.before_project.take() else {
+            return false;
+        };
+        self.ask_settings.scoped = before;
+        self.ask_settings.scope_open = false;
+        self.ask_settings.warm_signature.clear();
+        true
     }
     pub fn ask_live_meeting(&self) -> bool {
         self.hex_recording()
@@ -257,6 +331,7 @@ impl State {
     }
     pub fn meeting_agent_transition(&mut self) {
         self.ask_settings.scoped = None;
+        self.ask_settings.before_project = None;
         self.ask_settings.live_all = false;
         self.ask_settings.scope_open = false;
         let seed = super::hex::recording_start(self)
@@ -856,8 +931,13 @@ fn meeting_agent(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     menu.build(k, layer)
 }
 
-pub(in crate::ui) fn assignment_rows(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
-    let k = &row_field_kit(k, p);
+pub(in crate::ui) fn assignment_rows(
+    s: &State,
+    k: &Kit,
+    p: Palette,
+    layer: &mut Vec<El>,
+    meeting_notes: El,
+) -> El {
     let options: Vec<String> = s
         .runners
         .iter()
@@ -879,8 +959,6 @@ pub(in crate::ui) fn assignment_rows(s: &State, k: &Kit, p: Palette, layer: &mut
             .current(current.as_deref())
             .placeholder("No agent found")
             .disabled(options.is_empty())
-            .appearance(SelectAppearance::Field)
-            .width(short_select_width(s, 180.0))
             .open(s.ask_settings.select_open.as_deref() == Some("ask-agent"))
             .on_toggle(|s: &mut State| {
                 s.ask_settings.select_open =
@@ -898,8 +976,9 @@ pub(in crate::ui) fn assignment_rows(s: &State, k: &Kit, p: Palette, layer: &mut
                     s.choose_normal_ask_runner(r.name.clone());
                 }
                 s.ask_settings.select_open = None;
-            })
-            .build(k, layer);
+            });
+    let agent = super::hex::settings::fit_select(s, agent, k, p, layer);
+    let k = &row_field_kit(k, p);
     let model = model_choice(s, k, p, layer);
     col()
         .w_full()
@@ -907,11 +986,12 @@ pub(in crate::ui) fn assignment_rows(s: &State, k: &Kit, p: Palette, layer: &mut
             s,
             "ask-agent-row",
             "Ask",
-            "Questions in the Ask bar and chats.",
+            "Questions in the Ask bar and chats",
             agent,
             true,
             p,
         ))
+        .child(meeting_notes)
         .child(setting_row(
             s,
             "ask-model-row",

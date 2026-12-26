@@ -2,6 +2,7 @@ use super::{
     Event, State,
     cards::{copy_column, icon_tile, row_shell},
     hex::settings::{card, group_highlight, row_icon},
+    list::flat,
     roles,
     theme::Palette,
     widgets::ButtonDisabled,
@@ -649,19 +650,48 @@ fn presence_control(index: usize, peer: &PairedDevice, p: Palette) -> El {
     }
 }
 
-/// One row per device: name, "This device" tag or online state. Shown with relay off too, so the
-/// card can say why it is empty.
+fn saved_device(key: &str, name: &str, help: &str, p: Palette) -> El {
+    super::cards::settings_row(true)
+        .key(key)
+        .child(super::cards::settings_copy(name, p).child(roles::META.wrap(help, p.soft)))
+}
+
 pub fn peers_card(s: &State, p: Palette) -> El {
     let mut body = col().w_full();
     if !s.hex.shell.relay.enabled {
+        let relay = &s.hex.shell.relay;
+        body = body.child(saved_device(
+            "relay-local-pc",
+            "This PC",
+            "Your notes start here",
+            p,
+        ));
+        for (index, (token, name)) in relay.peers.iter().enumerate() {
+            if relay.unconfirmed.contains(token) {
+                continue;
+            }
+            let name = if name.trim().is_empty() {
+                "Paired device"
+            } else {
+                name.as_str()
+            };
+            body = body.child(super::widgets::hairline(p)).child(saved_device(
+                &format!("relay-saved-device-{index}"),
+                name,
+                "Paired earlier",
+                p,
+            ));
+        }
         #[cfg(target_os = "linux")]
-        let line = s.hex.shell.relay.unavailable_reason.as_deref().map_or_else(
+        let line = relay.unavailable_reason.as_deref().map_or_else(
             || "Relay sync is off.".to_owned(),
-            |reason| format!("{reason}, so there are no paired devices."),
+            |reason| format!("Relay sync is off. {reason}."),
         );
         #[cfg(not(target_os = "linux"))]
-        let line = "Relay sync is off. Turn it on in Labs, then choose \"Show a pairing code\" to pair a device.".to_owned();
-        body = body.child(note(&line, "relay-off-notice", p));
+        let line = "Relay sync is off. Turn it on in the Labs section below.".to_owned();
+        body = body
+            .child(super::widgets::hairline(p))
+            .child(note(&line, "relay-off-notice", p));
         return card("Your devices", body, p).key("relay-peers-card");
     }
     let now = chrono::Local::now();
@@ -717,7 +747,7 @@ fn chooser(_s: &State, conflict: &Conflict, p: Palette) -> El {
         .child(roles::NAME.wrap(
             format!(
                 "{} \u{00b7} {} has {} versions",
-                conflict.title,
+                flat(&conflict.title),
                 field_name(&conflict.field),
                 conflict.choices.len()
             ),
@@ -1139,6 +1169,15 @@ mod tests {
         peers_card(s, p)
     }
 
+    fn peers_off_dark(s: &State, _: &mut rune::Cx<State>) -> El {
+        peers_card(s, super::super::theme::palette(true))
+    }
+
+    fn chooser_light(s: &State, _: &mut rune::Cx<State>) -> El {
+        let p = super::super::theme::palette(false);
+        chooser(s, &s.relay_ui.conflicts[0], p)
+    }
+
     fn sample_peers_state(narrow: bool) -> State {
         let mut s = State::new_in(None, false);
         s.relay_ui.fixture = true;
@@ -1313,6 +1352,104 @@ mod tests {
     }
 
     #[test]
+    fn disabled_sync_only_shows_confirmed_saved_names_without_presence() {
+        crate::test_paths::isolate();
+        use rune::{Env, Runtime, text::TextSystem};
+        for width in [360.0, 1320.0] {
+            for dark in [false, true] {
+                for paired in [false, true] {
+                    let mut s = State::new_in(None, false);
+                    s.hex.shell.relay = Default::default();
+                    let relay = &mut s.hex.shell.relay;
+                    relay
+                        .peers
+                        .insert("pending".into(), "Pending tablet".into());
+                    relay.unconfirmed.insert("pending".into());
+                    if paired {
+                        relay.peers.insert("saved".into(), "Studio laptop".into());
+                    }
+                    s.relay_ui
+                        .peers
+                        .push(demo_peer("Stale phone", Presence::Online));
+                    let view: fn(&State, &mut rune::Cx<State>) -> El = if dark {
+                        peers_off_dark
+                    } else {
+                        peers_off_light
+                    };
+                    let mut rt = Runtime::with_text(
+                        s,
+                        view,
+                        (width, 900.0),
+                        Env::new(dark, 1.0),
+                        TextSystem::new(
+                            super::super::theme::fonts(),
+                            (super::super::theme::SANS, "Inter Variable"),
+                        ),
+                    );
+                    rt.settle_all();
+                    rt.frame(0.0);
+                    let elements = rt.elements();
+                    let has = |name: &str| elements.iter().any(|e| e.text.as_deref() == Some(name));
+                    assert!(has("This PC"));
+                    assert_eq!(has("Studio laptop"), paired);
+                    assert_eq!(has("Paired earlier"), paired);
+                    assert!(!has("Pending tablet") && !has("Stale phone") && !has("Online"));
+                    for e in &elements {
+                        if e.text.is_some() {
+                            assert!(e.rect[0] >= -0.5 && e.rect[0] + e.rect[2] <= width + 0.5);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_relay_off_notice_points_to_the_labs_section_under_it() {
+        use super::super::hex::settings::{Page, navigate, tests::settings_runtime};
+        if sidenote::core::CHANNEL == sidenote::core::Channel::Stable {
+            return;
+        }
+        for size in [(1280.0, 900.0), (390.0, 844.0)] {
+            let _scoped = crate::test_paths::scoped();
+            let mut state = State::new();
+            state.open_hex();
+            navigate(&mut state, Page::Sync, 0);
+            state.hex.shell.relay = Default::default();
+            #[cfg(target_os = "linux")]
+            {
+                state.hex.shell.relay.unavailable_reason =
+                    Some(sidenote_sync::RELAY_UNAVAILABLE.into());
+            }
+            let rt = settings_runtime(state, size);
+            let elements = rt.elements();
+            let shown = |key: &str| {
+                elements
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("missing {key} at {size:?}"))
+            };
+            let notice = shown("relay-off-notice");
+            let expected = if cfg!(target_os = "linux") {
+                "Relay sync is off. Relay sync is not yet available on Linux."
+            } else {
+                "Relay sync is off. Turn it on in the Labs section below."
+            };
+            assert_eq!(notice.text.as_deref(), Some(expected), "{size:?}");
+            let labs = shown("relay-labs-card");
+            assert!(
+                labs.rect[1] >= notice.rect[1] + notice.rect[3],
+                "Labs is not below the notice at {size:?}"
+            );
+            let toggle = shown("relay-preview-toggle");
+            assert!(
+                toggle.path.starts_with(&labs.path),
+                "the relay switch is not in Labs at {size:?}"
+            );
+        }
+    }
+
+    #[test]
     fn only_devices_with_the_same_name_get_a_tag() {
         let device = |name: &str, tag: &str| PairedDevice {
             token: format!("synthetic-{tag}"),
@@ -1389,5 +1526,87 @@ mod tests {
         assert!(shown == format!("today, {:02}:{:02}", now.hour(), now.minute()));
         assert!(human_time_at("", now) == "Time not recorded");
         assert!(field_name("owner") == "Owner");
+    }
+
+    #[test]
+    fn conflict_chooser_heading_flattens_line_breaks() {
+        use rune::{Env, Runtime, text::TextSystem};
+        let expected = "Review Northwind quote \u{00b7} Owner has 2 versions";
+        let mut plain_h = None;
+        for raw in [
+            "Review Northwind quote",
+            "Review\nNorthwind\nquote",
+            "Review\r\nNorthwind\r\nquote",
+        ] {
+            let mut s = State::new_in(None, false);
+            s.relay_ui.conflicts = vec![Conflict {
+                domain: String::new(),
+                task_id: "northwind-1".into(),
+                title: raw.into(),
+                field: "owner".into(),
+                choices: vec![
+                    core::Choice {
+                        value: serde_json::json!("Alex Contoso"),
+                        device: "Laptop".into(),
+                        at: String::new(),
+                        source: "local".into(),
+                    },
+                    core::Choice {
+                        value: serde_json::json!("Sam Northwind"),
+                        device: "Studio PC".into(),
+                        at: String::new(),
+                        source: "remote".into(),
+                    },
+                ],
+            }];
+            let mut rt = Runtime::with_text(
+                s,
+                chooser_light,
+                (720.0, 400.0),
+                Env::new(false, 1.0),
+                TextSystem::new(
+                    super::super::theme::fonts(),
+                    (super::super::theme::SANS, "Inter Variable"),
+                ),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let card = elements
+                .iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.key.as_deref() == Some("relay-conflict-chooser-northwind-1-owner")
+                })
+                .expect("conflict chooser card missing");
+            let heading = elements
+                .iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&card.path)
+                        && e.text.as_deref() == Some(expected)
+                })
+                .unwrap_or_else(|| panic!("missing flattened heading for {raw:?}"));
+            assert!(
+                !heading.text_cut && heading.rect[3] <= roles::NAME.lh + 1.0,
+                "{raw:?}: {:?}",
+                heading.rect
+            );
+            let base_h = *plain_h.get_or_insert(heading.rect[3]);
+            assert!(
+                (heading.rect[3] - base_h).abs() <= 0.5,
+                "{raw:?}: {} vs {base_h}",
+                heading.rect[3]
+            );
+            assert!(
+                !elements.iter().any(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&card.path)
+                        && e.text.as_deref().is_some_and(|t| t.contains(['\n', '\r']))
+                }),
+                "{raw:?}: raw line break remained"
+            );
+            assert_eq!(rt.state.relay_ui.conflicts[0].title, raw);
+        }
     }
 }

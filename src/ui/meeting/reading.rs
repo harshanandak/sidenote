@@ -4,13 +4,13 @@ use super::note_frame::title_style;
 use super::*;
 use crate::ui::kit::tokens::{Radius, Space, corner, row_height};
 use crate::ui::roles::{CONTROL, META, READ};
-use crate::ui::{icons, kit::motion, notes_status, rows, tasks, widgets};
+use crate::ui::{icons, kit::motion, list::flat, notes_status, rows, tasks, widgets};
 use rune::KeyEvent;
 use rune_kit::{Placement, Popover};
 use sidenote::core::{self, TaskItem, TaskStatus, Urgency};
 use std::{borrow::Cow, collections::BTreeSet, rc::Rc};
 
-const MARKER: f32 = 16.0;
+const SUMMARY_INDENT: f32 = 16.0;
 const POINT_GAP: f32 = 9.0;
 const RAIL_GROUP_CAP: usize = 3;
 
@@ -72,7 +72,13 @@ pub fn return_key(origin: &str) -> String {
 pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
     let id = m.id.clone();
     let has_transcript = !m.lines.is_empty();
-    let template = if s.meeting_ui.summary_template_is_standard(&m.id) {
+    let template = if s.meeting_ui.instructions_pending {
+        if s.ai_notes.pending.is_some() {
+            "Loading..."
+        } else {
+            "Unavailable"
+        }
+    } else if s.meeting_ui.summary_template_is_standard(&m.id) {
         "Standard"
     } else {
         "Your instructions"
@@ -83,7 +89,19 @@ pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
             crate::ui::annotations::move_note_meeting_row(s, &m.id, &trigger, p)
         })
         .flatten();
-    menu.children(move_row)
+    menu.children(personal::summary::actions(s, m, p)).children(move_row)
+    .children(m.timed().then(|| {
+        widgets::menu_row("Go to time", p, None, None, None)
+            .key("transcript-time-toggle")
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                s.more_menu = None;
+                if s.meeting_tab != Tab::Transcript {
+                    s.set_meeting_tab(Tab::Transcript);
+                }
+                s.meeting_ui.time_open = true;
+                tx.focus("transcript-jump", true);
+            })
+    }))
     .children(crate::ui::screen_recording::entry(s, Some(&m.id), p))
     .child(
         widgets::menu_row("Copy transcript", p, None, None, None)
@@ -110,13 +128,6 @@ pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
             }),
     )
     .children(super::transcribe_again::menu_rows(s, m, p))
-}
-
-fn fact(icon: &'static rune::Icon, p: Palette) -> El {
-    row()
-        .gap(5.0)
-        .items_center()
-        .child(icons::draw(icon, 15.0, p.faint).a11y_hidden())
 }
 
 fn explicit_phase(root: &std::path::Path, id: &str) -> Option<Option<core::meeting_parts::Phase>> {
@@ -201,9 +212,12 @@ fn meeting_facts(m: &Meeting, p: Palette) -> Option<El> {
             .focusable(true)
             .focus_ring(2.0, 1.0, p.accent)
             .child(
-                fact(&icons::DIARY, p)
-                    .key("meeting-date")
-                    .child(META.line(date, p.soft).a11y_hidden()),
+                row().key("meeting-date").child(
+                    roles::COMPACT_SECTION
+                        .regular()
+                        .line(date, p.soft)
+                        .a11y_hidden(),
+                ),
             ),
     )
 }
@@ -231,6 +245,9 @@ fn view_switch(s: &State, k: &Kit, m: &Meeting, p: Palette) -> El {
     .collect();
     let count = tabs.len();
     note_frame::tab_group(p)
+        .h(26.0)
+        .gap(1.0)
+        .radius(corner(8.0))
         .key("meeting-view")
         .label("Meeting view")
         .children(
@@ -238,7 +255,7 @@ fn view_switch(s: &State, k: &Kit, m: &Meeting, p: Palette) -> El {
                 .enumerate()
                 .map(|(pos, (index, tab, name, key))| {
                     let on = tab == current;
-                    let enabled = tab != Tab::Transcript || !m.lines.is_empty();
+                    let enabled = tab != Tab::Transcript || super::transcript_available(s, m);
                     let mut control = row()
                         .key(key.to_owned())
                         .role("radio")
@@ -249,24 +266,24 @@ fn view_switch(s: &State, k: &Kit, m: &Meeting, p: Palette) -> El {
                         .focusable(enabled)
                         .focus_selected(on)
                         .focus_ring(2.0, 1.0, p.accent)
-                        .h(24.0)
-                        .px(12.0)
+                        .h(22.0)
+                        .px(10.0)
                         .center()
-                        .radius(corner(7.0))
+                        .radius(corner(6.0))
                         .token_motion(k.motion.control)
                         .hover(p.button_hover)
                         .on_press(move |s: &mut State| {
                             s.set_meeting_tab(tab);
                         })
                         .child(
-                            (if on { CONTROL.bold() } else { CONTROL })
+                            (if on { META.bold() } else { META })
                                 .line(name, if on { p.ink } else { p.soft })
                                 .key(format!("meeting-view-label-{index}"))
                                 .a11y_hidden(),
                         );
                     if on {
                         control =
-                            motion::selected_with(control, "meeting-view", 7.0, p.card, |pill| {
+                            motion::selected_with(control, "meeting-view", 6.0, p.bg, |pill| {
                                 pill.shadow(1.0, 2.0, p.shadow)
                             });
                     }
@@ -290,13 +307,53 @@ pub(super) fn status_chip(
     p: Palette,
     layer: &mut Vec<El>,
 ) -> Option<El> {
-    if main_tab(s, m) != Tab::Summary {
-        return None;
+    let tab = main_tab(s, m);
+    if let Some(message) = super::transcribe_again::missing_reason(s, m) {
+        return Some(super::transcribe_again::missing_notice(s, m, message, p));
     }
+    let status = s
+        .transcribe
+        .status
+        .as_ref()
+        .filter(|(id, _)| id == &m.id && m.device.is_none())
+        .map(|(_, status)| *status)
+        .unwrap_or_default();
+    let limited = m.interrupted || status.live_only.is_some() || status.missing.is_some();
+    let warning = || {
+        if let Some(audio) = status.live_only {
+            let text = if audio {
+                "This transcript uses live text only. Some words may be missing."
+            } else {
+                "Only the live transcript was saved. Some words may be missing."
+            };
+            return roles::SMALL.wrap(text, p.ink).key("meeting-live-only");
+        }
+        if let Some(side) = status.missing {
+            use sidenote::core::retranscribe::MissingAudio;
+            let text = match side {
+                MissingAudio::Microphone => {
+                    "Part of your microphone audio is missing from this transcript."
+                }
+                MissingAudio::System => "Part of the call audio is missing from this transcript.",
+                MissingAudio::Unspecified => "Part of the audio is missing from this transcript.",
+            };
+            return roles::SMALL.wrap(text, p.ink).key("meeting-audio-missing");
+        }
+        roles::SMALL
+            .wrap(core::export::INTERRUPTED, p.ink)
+            .key("meeting-interrupted")
+    };
+    if tab != Tab::Summary {
+        return (tab == Tab::Transcript && limited).then(warning);
+    }
+    let stale = || {
+        core::export::stale_notes_notice(m)
+            .map(|text| roles::SMALL.wrap(text, p.soft).key("meeting-stale-notes"))
+    };
     let english = english_only(s, m);
     let engine = notes_status::meeting_engine_message(s, m);
     if !english && engine.is_none() {
-        return None;
+        return limited.then(warning).or_else(stale);
     }
     fn toggle_status(s: &mut State, tx: &mut Tx) {
         s.meeting_ui.status_open = !s.meeting_ui.status_open;
@@ -332,6 +389,7 @@ pub(super) fn status_chip(
             .px(8.0)
             .py(4.0)
             .gap(2.0)
+            .children(limited.then(warning).or_else(stale))
             .children(english.then(|| {
                 roles::SMALL
                     .wrap(ENGLISH_ONLY, p.ink)
@@ -408,6 +466,7 @@ fn side_panel_toggle(s: &State, m: &Meeting, p: Palette) -> Option<El> {
             widgets::ButtonRole::Ghost,
             p,
         )
+        .size(28.0, 28.0)
         .expanded(open)
         .on_press(State::toggle_meeting_side_panel),
     )
@@ -439,25 +498,60 @@ fn header(
             .children(actions)
             .child(menu)
     };
-    let back = crate::ui::kit::icon_button::back_button("Back to Notes", p)
-        .key("meeting-back")
-        .on_press(State::back_to_notes)
-        .on_key(|s: &mut State, event, tx| {
-            if event.key != Key::Enter || event.mods != rune::Mods::default() {
-                return false;
-            }
-            if !tx.key_repeat() {
-                s.back_to_notes(tx);
-            }
-            true
-        });
+    let label = s
+        .meeting_return
+        .as_ref()
+        .map_or("Back to Notes", |place| place.origin.label());
+    let back = pressable(
+        row()
+            .size(30.0, 30.0)
+            .center()
+            .radius(corner(8.0))
+            .hover(p.chip)
+            .child(icons::draw(&icons::CHEVRON_LEFT, 18.0, p.soft).a11y_hidden()),
+    )
+    .label(label)
+    .help(label)
+    .focus_ring(2.0, 1.0, p.accent)
+    .key("meeting-back")
+    .on_press(State::back_to_notes)
+    .on_key(|s: &mut State, event, tx| {
+        if event.key != Key::Enter || event.mods != rune::Mods::default() {
+            return false;
+        }
+        if !tx.key_repeat() {
+            s.back_to_notes(tx);
+        }
+        true
+    });
     let mut facts_items: Vec<_> = notes_fact(s, m, p).into_iter().collect();
-    facts_items.extend(meeting_facts(m, p));
-    facts_items.extend(project::reading_chip(s, k, &m.id, p, layer));
+    let date = meeting_facts(m, p);
+    let project = project::reading_chip(s, k, &m.id, p, layer);
+    if date.is_some() || project.is_some() {
+        let divider = (date.is_some() && project.is_some()).then(|| {
+            roles::COMPACT_SECTION
+                .regular()
+                .line("·", p.soft)
+                .key("meeting-project-divider")
+                .a11y_hidden()
+        });
+        facts_items.push(
+            row()
+                .min_w(0.0)
+                .shrink()
+                .max_w_full()
+                .items_center()
+                .gap(4.0)
+                .children(date)
+                .children(divider)
+                .children(project.map(|item| item.shrink())),
+        );
+    }
     facts_items.extend(super::transcribe_again::progress(s, m, p));
+    let title = flat(&m.title);
     note_frame::NoteFrame {
         key_prefix: "meeting",
-        title: &m.title,
+        title: &title,
         back,
         title_action,
         align_action_to_top: frame.phone,
@@ -477,17 +571,21 @@ fn header(
     .children(project::form(s, k, &m.id, p))
 }
 
-fn bullet(kind: &str, origin: &str, p: Palette) -> El {
-    let mark = match kind {
-        "decided" => widgets::dot(5.0, p.ink),
-        "open" => el().size(5.0, 5.0).radius(2.5).border(1.0, p.mark),
-        "response" => el().size(5.0, 5.0).radius(2.5).border(1.2, p.faint),
-        _ => widgets::dot(5.0, p.ink.alpha(0.55)),
+/// A summary line's mark: solid on a point, hollow on a reply. It stays on the first text line.
+fn bullet(reply: bool, origin: &str, p: Palette) -> El {
+    let mark = if reply {
+        el().size(5.0, 5.0).radius(2.5).border(1.0, p.mark)
+    } else {
+        widgets::dot(5.0, p.mark)
     };
-    col()
-        .size(MARKER, READ.style().line_height)
-        .center()
-        .child(mark.key(format!("meeting-bullet-{origin}")))
+    let height = READ.style().line_height;
+    el().size(SUMMARY_INDENT, height)
+        .child(mark.key(format!("meeting-bullet-{origin}")).pin(
+            Some(3.0),
+            Some(10.0 * height / READ.lh),
+            None,
+            None,
+        ))
 }
 
 fn point(s: &State, pt: &Point, origin: String, timed: bool, p: Palette) -> El {
@@ -495,7 +593,7 @@ fn point(s: &State, pt: &Point, origin: String, timed: bool, p: Palette) -> El {
     let source_key = format!("meeting-source-{origin}");
     let decided = pt.kind == "decided";
     let reply = pt.kind == "response";
-    let ink = if reply { p.body } else { p.ink };
+    let ink = if decided { p.ink } else { p.body };
     let body = (if decided { READ.bold() } else { READ })
         .wrap(&pt.text, ink)
         .key(format!("meeting-point-text-{origin}"))
@@ -504,15 +602,14 @@ fn point(s: &State, pt: &Point, origin: String, timed: bool, p: Palette) -> El {
     let mut line = row()
         .key(key)
         .w_full()
-        .gap(POINT_GAP)
         .py(if reply { 1.0 } else { 2.0 })
-        .pl(if reply { MARKER + POINT_GAP } else { 0.0 })
+        .pl(if reply { SUMMARY_INDENT } else { 0.0 })
         .radius(corner(6.0))
         .items_start()
         // Pointing at the line, or keyboard focus on its time, tints the row and shows the time.
         .hover(p.chip)
         .hover_group()
-        .child(bullet(&pt.kind, &origin, p))
+        .child(bullet(reply, &origin, p))
         .child(body.grow(1.0).min_w(0.0));
     if timed && let Some(at) = pt.at.iter().find(|at| core::seconds(at).is_some()) {
         let time = at.clone();
@@ -538,7 +635,7 @@ fn point(s: &State, pt: &Point, origin: String, timed: bool, p: Palette) -> El {
         line = line.child(if super::phone(s) {
             pill.pin(None, Some(3.0), Some(6.0), None)
         } else {
-            pill.mr(6.0)
+            pill.ml(POINT_GAP).mr(6.0)
         });
     }
     if s.back.as_deref() == Some(&origin) {
@@ -550,7 +647,7 @@ fn point(s: &State, pt: &Point, origin: String, timed: bool, p: Palette) -> El {
 fn partial_point(pt: &core::notes::partial::Point, origin: String, p: Palette) -> El {
     let decided = pt.kind == "decided";
     let reply = pt.kind == "response";
-    let ink = if reply { p.body } else { p.ink };
+    let ink = if decided { p.ink } else { p.body };
     let body = (if decided { READ.bold() } else { READ })
         .wrap(&pt.text, ink)
         .key(format!("partial-point-text-{origin}"))
@@ -559,12 +656,11 @@ fn partial_point(pt: &core::notes::partial::Point, origin: String, p: Palette) -
     row()
         .key(format!("partial-point-{origin}"))
         .w_full()
-        .gap(POINT_GAP)
         .py(if reply { Space::X1 } else { Space::X2 })
-        .pl(if reply { MARKER + POINT_GAP } else { Space::X0 })
+        .pl(if reply { SUMMARY_INDENT } else { Space::X0 })
         .radius(corner(Radius::SEGMENT_COMPACT_ITEM))
         .items_start()
-        .child(bullet(&pt.kind, &origin, p))
+        .child(bullet(reply, &origin, p))
         .child(body.grow(1.0).min_w(Space::X0))
 }
 
@@ -589,12 +685,14 @@ fn decisions_first(points: &[Point]) -> Vec<(usize, &Point)> {
     blocks.into_iter().flatten().collect()
 }
 
-fn empty_summary_generate_offered(s: &State, m: &Meeting) -> bool {
+pub(in crate::ui) fn saved_generate_offered(s: &State, m: &Meeting) -> bool {
     if s.selected.as_deref() != Some(m.id.as_str())
-        || main_tab(s, m) != Tab::Summary
-        || s.meeting_ui.tabs
+        || s.notes_blocked_by_parts(&m.id)
         || m.device.is_some()
-        || m.lines.is_empty()
+        || super::transcribe_again::notes_blocked(s, m)
+        || (m.lines.is_empty()
+            && !super::transcribe_again::words_saved(s, m)
+            && !notes_status::ready_to_generate(s, m))
         || s.ai_notes.pending.is_some()
         || s.notes_request_problem().is_some()
         || notes_status::job_in_progress(s, m)
@@ -607,12 +705,12 @@ fn empty_summary_generate_offered(s: &State, m: &Meeting) -> bool {
     (!m.has_summary() && draft.is_none()) || !summary_has_content(summary, has_steps)
 }
 
-/// Whether the open Summary tab already shows a button that writes this meeting's
-/// summary. A banner replaces the empty summary, and some banners have no such button.
-pub(in crate::ui) fn summary_pane_generates(s: &State, m: &Meeting) -> bool {
-    empty_summary_generate_offered(s, m)
+/// Whether the open tab shows a banner whose button writes this meeting's summary.
+/// The reading page has its banner on the Summary tab only; the tabbed page always has it.
+pub(in crate::ui) fn banner_generates(s: &State, m: &Meeting) -> bool {
+    (s.meeting_ui.tabs || main_tab(s, m) == Tab::Summary)
         && notes_status::meeting_banner(s, m, crate::ui::theme::palette(false))
-            .is_none_or(|banner| banner.generates)
+            .is_some_and(|banner| banner.generates)
 }
 
 fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
@@ -625,29 +723,28 @@ fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
         )
         .key("meeting-empty-summary");
     }
-    let id = m.id.clone();
-    let can_generate = empty_summary_generate_offered(s, m);
-    let action = if can_generate {
-        crate::ui::kit::button::button(
-            "Generate notes",
-            crate::ui::kit::button::ButtonVariant::Primary,
+    if m.lines.is_empty() && !super::transcribe_again::words_saved(s, m) {
+        return crate::ui::kit::empty_state::empty_state(
+            "No summary yet",
+            "There is no transcript to summarise yet.",
+            None,
             p,
         )
-        .key("meeting-empty-summary-generate")
-        .on_press(move |s: &mut State| s.meeting_generate_for(&id))
-    } else {
+        .key("meeting-empty-summary");
+    }
+    let action = (!saved_generate_offered(s, m)).then(|| {
         crate::ui::kit::button::button(
             "Choose an AI tool",
             crate::ui::kit::button::ButtonVariant::Neutral,
             p,
         )
         .key("meeting-empty-summary-choose-tool")
-        .on_press(|s: &mut State| s.open_ai_notes())
-    };
+        .on_press(State::open_ai_notes_from_page)
+    });
     crate::ui::kit::empty_state::empty_state(
         "No summary yet",
         "Your transcript is saved. Generate notes when you are ready, or choose an AI tool first.",
-        Some(action),
+        action,
         p,
     )
     .key("meeting-empty-summary")
@@ -661,6 +758,9 @@ fn narrative(
     sections: &mut Vec<sections::Section>,
 ) -> El {
     let mut body = col().key("summary-top").w_full().gap(0.0);
+    if main_tab(s, m) == Tab::Transcript {
+        return body;
+    }
     if main_tab(s, m) == Tab::Notes {
         return body
             .children(personal::action(s, m, p))
@@ -709,7 +809,7 @@ fn narrative(
             body = body
                 .child(heading("Context", "partial-sec-context".into(), first))
                 .child(
-                    READ.wrap(partial.context.join(" "), p.body)
+                    READ.wrap(flat(&partial.context.join(" ")), p.body)
                         .key("partial-ctx-0")
                         .selectable(true),
                 );
@@ -746,7 +846,16 @@ fn narrative(
         );
     }
     if (!m.has_summary() && draft.is_none()) || !summary_has_content(summary, !steps.is_empty()) {
-        if notes_status::job_in_progress(s, m) || error_first {
+        if super::transcribe_again::missing_reason(s, m).is_some()
+            || (m.lines.is_empty()
+                && matches!(
+                    s.hex.notes_error.get(&m.id).copied(),
+                    Some(core::notes::queue::MISSING_TEXT | core::notes::queue::MISSING_AUDIO)
+                ))
+            || s.notes_blocked_by_parts(&m.id)
+            || notes_status::job_in_progress(s, m)
+            || error_first
+        {
             return body;
         }
         return body.child(bottom_banner.unwrap_or_else(|| empty_summary(s, m, p)));
@@ -758,7 +867,7 @@ fn narrative(
         body = body
             .child(heading("Context", "sec-context".into(), first, None))
             .child(
-                READ.wrap(summary.context.join(" "), p.body)
+                READ.wrap(flat(&summary.context.join(" ")), p.body)
                     .key("ctx-0")
                     .selectable(true),
             );
@@ -824,9 +933,8 @@ fn narrative(
                 row()
                     .w_full()
                     .items_start()
-                    .gap(POINT_GAP)
                     .py(2.0)
-                    .child(bullet("fact", &key, p))
+                    .child(bullet(false, &key, p))
                     .child(
                         col()
                             .grow(1.0)
@@ -888,7 +996,7 @@ fn narrative(
                             .key(format!("meeting-next-step-owner-{}", task.index))
                         }))
                         .child(
-                            READ.wrap(tasks::shown_title(s, &task), p.body)
+                            READ.wrap(tasks::flat_title(s, &task), p.body)
                                 .wrap_anywhere()
                                 .min_w(120.0)
                                 .grow(1.0)
@@ -1054,7 +1162,7 @@ fn other_rail_task(s: &State, t: &TaskItem, p: Palette) -> El {
         (&*icons::CIRCLE, p.soft)
     };
     let verb = if t.done { "open" } else { "done" };
-    let title_str = tasks::shown_title(s, t);
+    let title_str = tasks::flat_title(s, t);
     let late = t.is_overdue(s.tasks.today);
     let meta_text = match (t.owner.as_deref(), late) {
         (Some(owner), true) => Some((format!("{owner}, late"), p.warn)),
@@ -1064,11 +1172,11 @@ fn other_rail_task(s: &State, t: &TaskItem, p: Palette) -> El {
     };
     let mut title_el = roles::COMPACT_SECTION
         .regular()
-        .line(title_str, if t.done { p.faint } else { p.body })
+        .line(title_str.as_str(), if t.done { p.faint } else { p.body })
         .grow(Space::X1)
         .min_w(Space::X0)
         .shrink()
-        .help_when_truncated(title_str)
+        .help_when_truncated(title_str.as_str())
         .key("title");
     if t.done {
         title_el = title_el.strike(0, title_str.len(), None);
@@ -1167,9 +1275,10 @@ fn rail_task(s: &State, t: &TaskItem, width: f32, p: Palette) -> El {
         }
         s.toggle_task_at(&id, &text);
     });
+    let title = tasks::flat_title(s, t);
     let task = rows::Task {
         row: rows::Row {
-            title: tasks::shown_title(s, t),
+            title: &title,
             interactive: true,
             ..rows::Row::default()
         },
@@ -1546,7 +1655,7 @@ fn transcript_min_height() -> f32 {
 
 fn pane_room(s: &State) -> f32 {
     rune::memo::layout_with("meeting-pane", |rect| rect[3]).unwrap_or(s.pane_h.get())
-        - measured_height("meeting-reading-notice")
+        - measured_height(widgets::PAGE_NOTICES)
 }
 
 fn transcript_yields_thread(s: &State, room: f32, minimum: f32) -> bool {
@@ -1569,7 +1678,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let strip = frame.strip;
     let side = frame.side;
     let phone = frame.phone;
-    let transcript = s.meeting_tab == Tab::Transcript;
+    let transcript = s.meeting_tab == Tab::Transcript && !super::transcribe_again::needs_check(m);
     let steps_open = main_tab(s, m) == Tab::Steps;
     let yield_thread = transcript
         && transcript_yields_thread(
@@ -1646,11 +1755,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let notes_size = rune::memo::layout_size("meeting-scroll-frame");
     let notes_content_h = rune::memo::layout_with("summary-top", |rect| rect[3]);
     let notes_frame = if let Some(doc) = doc {
-        Some(notes_frame.child(ask::page_scroll(
-            s,
-            doc.px(side).pb(bottom_pad),
-            "meeting-scroll",
-        )))
+        Some(notes_frame.child(scroll(doc.px(side).pb(bottom_pad), "meeting-scroll")))
     } else {
         notes_size.zip(notes_content_h).map(|([w, h], content_h)| {
             // Keep the viewport and its scroll extent while the transcript owns the rail controls.
@@ -1671,7 +1776,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         let surface = col()
             .key("meeting-transcript-surface")
             .w_full()
-            .child(transcript_panel(s, k, m, false, true, p));
+            .child(transcript_panel(s, k, m, false, p));
         let view = col()
             .key("meeting-transcript-view")
             .focus_return("meeting-transcript")
@@ -1679,8 +1784,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             .grow(1.0)
             .min_h(0.0);
         main = main.child(if stacked_transcript(s) {
-            view.child(ask::page_scroll(
-                s,
+            view.child(scroll(
                 col()
                     .w_full()
                     .px(side)
@@ -1705,11 +1809,6 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             ask::ReadingPlacement {
                 gutter: side,
                 yield_thread,
-                scroll: if transcript {
-                    "transcript-scroll"
-                } else {
-                    "meeting-scroll"
-                },
             },
         ));
     main = main.child(if overlay_thread {
@@ -1776,6 +1875,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     }
     let frame = row().w_full().min_w(0.0).justify_center();
     let columns = row()
+        .key("meeting-columns")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -1788,9 +1888,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         .min_w(0.0)
         .min_h(0.0)
         .fill(p.bg);
-    if let Some(note) = &s.notice {
-        pane = pane.child(notice_bar(note, p).key("meeting-reading-notice"));
-    }
+    pane = pane.children(page_notices(
+        s.notice
+            .as_ref()
+            .map(|note| notice_bar(note, p).key("meeting-reading-notice")),
+    ));
     pane.child(columns)
 }
 
@@ -1817,6 +1919,7 @@ pub fn scene_publication(s: &mut State, home: bool) {
     .unwrap();
     let options = s.refresh_options();
     s.apply_event(crate::ui::Event::Refreshed(crate::ui::refresh::Result {
+        transcript: None,
         generation: core::mutation_generation(),
         options,
         data: Some(Box::new(crate::ui::refresh::Data::read(options))),
@@ -1863,6 +1966,26 @@ mod tests {
             (header, (notes[0], notes[2])),
             (Some((16.0, 608.0)), (16.0, 608.0))
         );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn a_page_strip_leaves_a_gap_above_the_meeting() {
+        if reading_test_in_parent("a_page_strip_leaves_a_gap_above_the_meeting") {
+            return;
+        }
+        let id = header_fixture(8950, false, true, Some("routed"));
+        let mut rt = reading_page(&id, 1320.0, None);
+        assert_isolated_catalog(&rt, &[&id]);
+        let top = element(&rt, "meeting-pane").rect[1];
+        let before = element(&rt, "meeting-grid").rect[1];
+        assert_eq!(before, top);
+        rt.update(|s, _| s.notice = Some("The example was not saved.".into()));
+        settle_reading(&mut rt);
+        let [_, strip, _, height] = element(&rt, "meeting-reading-notice").rect;
+        assert_eq!(strip, top);
+        let page = element(&rt, "meeting-grid").rect[1];
+        assert!((page - strip - height - 12.0).abs() < 0.1);
         isolated_process::acknowledge_pass();
     }
 
@@ -2138,16 +2261,68 @@ mod tests {
         let text_x = |key| element(&rt, key).rect[0];
         assert_eq!(
             text_x("meeting-point-text-pt-0-1") - text_x("meeting-point-text-pt-0-0"),
-            25.0
+            16.0
         );
 
         // At this width the reply fits on one line at 13 px and wraps at 13.5 px.
-        rt.set_viewport((370.0, 600.0), 1.0);
+        rt.set_viewport((352.0, 600.0), 1.0);
         rt.update(|s, _| s.sidebar_open.set(false));
         rt.settle_all();
         rt.frame(0.0);
         let reply = element(&rt, "meeting-point-text-pt-0-1");
         assert_eq!(reply.rect[3], 44.0);
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn saved_summary_keeps_markers_on_the_first_line_and_tasks_aligned() {
+        if reading_test_in_parent("saved_summary_keeps_markers_on_the_first_line_and_tasks_aligned")
+        {
+            return;
+        }
+        let id = header_fixture(9821, false, false, None);
+        let path = core::meetings_dir().join(&id).join("english-summary.json");
+        let summary = serde_json::json!({
+            "title": "Library open house",
+            "topics": [{"title": "Welcome", "points": [
+                {"type": "decided", "text": "Bring maps.", "at": ["00:06"]},
+                {"type": "response", "text": "M ".repeat(65)}
+            ]}],
+            "todo": [{"owner": "Sam", "task": MAP_TASK}]
+        });
+        std::fs::write(path, summary.to_string()).unwrap();
+        for width in [1320.0, 360.0] {
+            let mut rt = reading_page_at(Some(&id), (width, 1200.0), None);
+            rt.update(|s, _| await_next_steps(s));
+            settle_reading(&mut rt);
+            let rect = |key: &str| element(&rt, key).rect;
+            let left = rect("meeting-point-pt-0-0")[0];
+            for (i, indent) in [(0, 16.0), (1, 32.0)] {
+                let text = rect(&format!("meeting-point-text-pt-0-{i}"));
+                let [x, y, w, h] = rect(&format!("meeting-bullet-pt-0-{i}"));
+                assert_eq!(text[0] - left, indent);
+                assert_eq!((x - text[0], y - text[1], w, h), (-13.0, 10.0, 5.0, 5.0));
+            }
+            let [x, _, w, _] = rect("meeting-source-pt-0-0");
+            assert!(x >= left && x + w <= width);
+            assert_eq!(rect("meeting-next-step-state-0")[0], left);
+            assert_eq!(rect("meeting-next-step-owner-0")[0] - left, 25.0);
+            let [x, y, w, h] = rect("meeting-point-text-pt-0-1");
+            assert!(h >= 44.0);
+            let first_glyph = |line: f32| {
+                rt.instances
+                    .iter()
+                    .filter(|g| {
+                        g.params[1] == rune::render::KIND_GLYPH
+                            && (x - 2.0..x + w).contains(&g.rect[0])
+                            && (y + line..y + line + 22.0).contains(&g.rect[1])
+                    })
+                    .map(|g| g.rect[0])
+                    .min_by(f32::total_cmp)
+                    .unwrap()
+            };
+            assert_eq!(first_glyph(0.0), first_glyph(22.0));
+        }
         isolated_process::acknowledge_pass();
     }
 
@@ -2184,7 +2359,7 @@ mod tests {
             rt.frame(0.0);
             let title_rect = element(&rt, "meeting-title").rect;
             let menu = element(&rt, &format!("more-meeting-{id}-button")).rect;
-            assert_eq!((title_rect[0], title_rect[3]), (54.0, 64.0));
+            assert_eq!((title_rect[0], title_rect[3]), (54.0, 62.0));
             assert_eq!(title_rect[0] + title_rect[2] + 8.0, menu[0]);
             assert_eq!(menu[0] + menu[2], 374.0);
             let mut keys = BTreeSet::new();
@@ -2208,7 +2383,7 @@ mod tests {
     fn element(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
         rt.elements()
             .into_iter()
-            .find(|element| element.key.as_deref() == Some(key))
+            .find(|element| !element.exiting && element.key.as_deref() == Some(key))
             .unwrap_or_else(|| panic!("missing {key}"))
     }
 
@@ -2399,6 +2574,7 @@ mod tests {
             data.notes_jobs
                 .insert(id.into(), serde_json::from_value(warning).unwrap());
             s.apply_event(crate::ui::Event::Refreshed(crate::ui::refresh::Result {
+                transcript: None,
                 generation: core::mutation_generation(),
                 options,
                 data: Some(Box::new(data)),
@@ -2451,7 +2627,6 @@ mod tests {
                 for id in [&short, &long] {
                     press_visible(&mut rt, &format!("meeting-{id}"));
                     if wide {
-                        press_visible(&mut rt, "notes-inspector-open");
                         rt.update(|s, _| s.meeting_ui.side_panel_open = true);
                         settle_reading(&mut rt);
                     }
@@ -2473,7 +2648,7 @@ mod tests {
                         assert_eq!((bar[1], bar[3]), (0.0, 48.0));
                         assert_eq!(title[1], 48.0);
                         assert_eq!(facts[1], title[1] + title[3] + 4.0);
-                        assert_eq!((views[1], views[3]), (facts[1] + facts[3] + 14.0, 28.0));
+                        assert_eq!((views[1], views[3]), (facts[1] + facts[3] + 14.0, 26.0));
                         assert!(title[0] + title[2] <= menu[0]);
                         let toggle = if wide && open {
                             "nav-collapse"
@@ -2488,7 +2663,7 @@ mod tests {
                             assert_eq!(rail[2], 288.0);
                             assert_eq!(rail[1], 54.0);
                             if id == &short {
-                                assert_eq!((title[3], facts[3], scroll[1]), (32.0, 20.0, 162.0));
+                                assert_eq!((title[3], facts[3], scroll[1]), (31.0, 20.0, 159.0));
                             }
                         } else {
                             section_absent(&rt, "meeting-rail-scroll");
@@ -2500,7 +2675,7 @@ mod tests {
                             assert!(rect("meeting-actions")[1] >= last[1] + last[3]);
                             assert!(title[0] >= 0.0 && facts[0] + facts[2] <= size.0);
                             if id == &long {
-                                assert_eq!(title[3], 64.0);
+                                assert_eq!(title[3], 62.0);
                                 assert!(facts[3] > 16.0);
                                 if !open {
                                     header_sections(&mut rt, false);
@@ -2547,13 +2722,11 @@ mod tests {
         }
         let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&empty, &mixed], None);
         press_visible(&mut rt, &format!("meeting-{empty}"));
-        press_visible(&mut rt, "notes-inspector-open");
         section_absent(&rt, "meeting-notes-state-text");
         section_absent(&rt, "meeting-next-steps");
         element(&rt, "meeting-empty-summary");
         press_visible(&mut rt, "meeting-back");
         press_visible(&mut rt, &format!("meeting-{mixed}"));
-        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, "meeting-side-panel-toggle");
         section_absent(&rt, "meeting-next-step-0");
         section_absent(&rt, "meeting-task-0");
@@ -2591,7 +2764,6 @@ mod tests {
             s.people.prefs.people_sides.clear();
         });
         press_visible(&mut rt, &format!("meeting-{id}"));
-        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, "meeting-side-panel-toggle");
         let inside = |rt: &Runtime<State>, key: &str| -> Vec<String> {
             let root = element(rt, key).path;
@@ -2694,17 +2866,16 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         press_visible(&mut rt, &format!("meeting-{title_only}"));
-        press_visible(&mut rt, "notes-inspector-open");
         section_absent(&rt, "meeting-notes-state-text");
         section_absent(&rt, "meeting-next-steps");
         section_absent(&rt, "sec-open-questions");
         element(&rt, "meeting-empty-summary");
-        let generate = element(&rt, "meeting-empty-summary-generate");
+        let generate = element(&rt, "meeting-generate");
         assert_eq!(generate.label.as_deref(), Some("Generate notes"));
         rt.update(|s, _| s.meeting_tab = Tab::Steps);
         rt.settle_all();
         rt.frame(0.0);
-        element(&rt, "meeting-empty-summary-generate");
+        element(&rt, "meeting-generate");
         rt.update(|s, _| s.meeting_tab = Tab::Summary);
         rt.settle_all();
         rt.frame(0.0);
@@ -2722,13 +2893,11 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         press_visible(&mut rt, &format!("meeting-{title_only}"));
-        press_visible(&mut rt, "notes-inspector-open");
         let choose = element(&rt, "meeting-empty-summary-choose-tool");
         assert_eq!(choose.label.as_deref(), Some("Choose an AI tool"));
         press_visible(&mut rt, "meeting-back");
         let open = |rt: &mut Runtime<State>, id: &str| {
             press_visible(rt, &format!("meeting-{id}"));
-            press_visible(rt, "notes-inspector-open");
             section_absent(rt, "meeting-notes-state-text");
         };
         open(&mut rt, &questions_only);
@@ -2822,6 +2991,7 @@ mod tests {
                 let options = s.refresh_options();
                 let data = Box::new(crate::ui::refresh::Data::read(options));
                 s.apply_event(crate::ui::Event::Refreshed(crate::ui::refresh::Result {
+                    transcript: None,
                     generation: core::mutation_generation(),
                     options,
                     data: Some(data),
@@ -2853,6 +3023,11 @@ mod tests {
             ),
         ] {
             std::fs::write(jobs.join(format!("{id}.json")), record).unwrap();
+            let _claim = (expected == "Writing notes").then(|| {
+                let claim = std::fs::File::create(jobs.join(format!("{id}.lock"))).unwrap();
+                claim.lock().unwrap();
+                claim
+            });
             refresh(&mut rt);
             if facts_chip {
                 shown(&rt, "meeting-notes-state-text", expected);
@@ -2908,15 +3083,14 @@ mod tests {
         set_device(&mut rt, Some("Pixel 9"));
         element(&rt, "meeting-empty-summary");
         section_absent(&rt, "meeting-empty-summary-generate");
+        section_absent(&rt, "meeting-generate");
         section_absent(&rt, "meeting-empty-summary-choose-tool");
         set_device(&mut rt, None);
         assert_eq!(
-            element(&rt, "meeting-empty-summary-generate")
-                .label
-                .as_deref(),
+            element(&rt, "meeting-generate").label.as_deref(),
             Some("Generate notes")
         );
-        press_visible(&mut rt, "meeting-empty-summary-generate");
+        press_visible(&mut rt, "meeting-generate");
         finish_notes_request(&mut rt);
         assert_ne!(
             rt.state.hex.error,
@@ -3007,7 +3181,7 @@ mod tests {
         });
         let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), Some(live));
         configure_claude(&mut rt);
-        press_visible(&mut rt, "meeting-empty-summary-generate");
+        press_visible(&mut rt, "meeting-generate");
         let session = rt.state.live.as_ref().and_then(|l| l.session.as_ref());
         assert_eq!(
             session.map(|m| m.id.as_str()),
@@ -3015,7 +3189,7 @@ mod tests {
             "Generate must not retarget the live recording"
         );
         assert_eq!(
-            rt.state.hex.notes_error.as_ref().map(|(id, _)| id.as_str()),
+            rt.state.hex.notes_error.keys().next().map(String::as_str),
             Some(id.as_str()),
             "Generate must act on the shown meeting"
         );
@@ -3059,9 +3233,7 @@ mod tests {
                 .count()
         };
         assert_eq!(
-            element(&rt, "meeting-empty-summary-generate")
-                .label
-                .as_deref(),
+            element(&rt, "meeting-generate").label.as_deref(),
             Some("Generate notes")
         );
         assert_eq!(
@@ -3069,14 +3241,25 @@ mod tests {
             1,
             "Ask dock duplicates Generate"
         );
-        section_absent(&rt, "meeting-generate");
+        section_absent(&rt, "meeting-empty-summary-generate");
 
-        rt.update(|s, _| s.ask_hidden = true);
+        rt.update(|s, _| {
+            s.hex.parts_unusable = true;
+            s.hex.parts_notice = Some((
+                id.clone(),
+                "SideNote couldn't read the audio to generate notes.".into(),
+            ));
+        });
+        settle_reading(&mut rt);
+        assert_eq!(generate_action_count(&rt), 0);
+        section_absent(&rt, "meeting-empty-summary");
+        rt.update(|s, _| {
+            s.hex.parts_notice = None;
+            s.ask_hidden = true;
+        });
         settle_reading(&mut rt);
         assert_eq!(
-            element(&rt, "meeting-empty-summary-generate")
-                .label
-                .as_deref(),
+            element(&rt, "meeting-generate").label.as_deref(),
             Some("Generate notes")
         );
         assert_eq!(
@@ -3084,16 +3267,14 @@ mod tests {
             1,
             "hidden Ask control duplicates Generate"
         );
-        section_absent(&rt, "meeting-generate");
+        section_absent(&rt, "meeting-empty-summary-generate");
 
         rt.update(|s, _| s.set_meeting_tab(Tab::Notes));
         settle_reading(&mut rt);
         assert_eq!(rt.state.meeting_tab, Tab::Summary);
         section_absent(&rt, "segment1");
         assert_eq!(
-            element(&rt, "meeting-empty-summary-generate")
-                .label
-                .as_deref(),
+            element(&rt, "meeting-generate").label.as_deref(),
             Some("Generate notes")
         );
         assert_eq!(
@@ -3101,7 +3282,7 @@ mod tests {
             1,
             "selecting empty Your notes changed the generate action"
         );
-        section_absent(&rt, "meeting-generate");
+        section_absent(&rt, "meeting-empty-summary-generate");
 
         rt.update(|s, _| s.set_meeting_tab(Tab::Summary));
         for (record, banner_retries) in [
@@ -3128,6 +3309,48 @@ mod tests {
                 !banner_retries,
                 "the Summary tab needs exactly one way to write notes for {record}"
             );
+            rt.update(|s, _| s.set_meeting_tab(Tab::Transcript));
+            settle_reading(&mut rt);
+            section_absent(&rt, "notes-state-retry");
+            element(&rt, "meeting-generate");
+            rt.update(|s, _| s.set_meeting_tab(Tab::Summary));
+            settle_reading(&mut rt);
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn ready_meeting_without_a_transcript_export_still_offers_generate() {
+        if reading_test_in_parent("ready_meeting_without_a_transcript_export_still_offers_generate")
+        {
+            return;
+        }
+        let id = title_only_generate_fixture(47);
+        let folder = core::meetings_dir().join(&id);
+        std::fs::remove_file(folder.join("english-transcript.md")).unwrap();
+        let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
+        assert_isolated_catalog(&rt, &[&id]);
+        configure_claude(&mut rt);
+        for (record, offered) in [
+            (r#"{"state":"needs_click"}"#, true),
+            (r#"{"state":"empty"}"#, false),
+        ] {
+            rt.update(|s, _| {
+                let meeting = s.meetings.iter().find(|m| m.id == id).unwrap();
+                assert!(meeting.lines.is_empty());
+                let job: crate::ui::notes_status::Job = serde_json::from_str(record).unwrap();
+                s.ai_notes.jobs.insert(id.clone(), job);
+            });
+            settle_reading(&mut rt);
+            element(&rt, "notes-state-banner");
+            if offered {
+                assert_eq!(
+                    element(&rt, "meeting-generate").label.as_deref(),
+                    Some("Generate notes")
+                );
+            } else {
+                section_absent(&rt, "meeting-generate");
+            }
         }
         isolated_process::acknowledge_pass();
     }
@@ -3171,7 +3394,7 @@ mod tests {
             assert_isolated_catalog(&rt, &[&id]);
             for dark in [false, true] {
                 rt.set_system_dark(dark);
-                for (name, height) in [("Library open house", 32.0), (long, 64.0), (unicode, 64.0)]
+                for (name, height) in [("Library open house", 31.0), (long, 62.0), (unicode, 62.0)]
                 {
                     rt.update(|s, _| {
                         s.sidebar_open.set(sidebar_open);
@@ -3185,6 +3408,8 @@ mod tests {
                     let [row_x, row_y, _, row_h] = rect("meeting-title-row");
                     let title = element(&rt, "meeting-title");
                     assert_eq!(title.help.as_deref(), Some(name));
+                    assert_eq!(title.label.as_deref(), Some(name));
+                    assert_eq!(element(&rt, "meeting-back").radius, 8.0);
                     assert_eq!(title.rect[3], height, "{width}: {name}");
                     let back = element(&rt, "meeting-back");
                     let (back_x, title_x) = (row_x, row_x + 38.0);
@@ -3221,6 +3446,20 @@ mod tests {
                         let point = rect("meeting-point-pt-0-0");
                         assert_eq!((rail[0], rail[2]), (point[0], point[2]));
                         assert!(rail[1] >= point[1] + point[3]);
+                    }
+                    if width == 360.0 || width == 1320.0 {
+                        rt.update(|s, _| s.meeting_ui.side_panel_open = width == 360.0);
+                        settle_reading(&mut rt);
+                        let title = element(&rt, "meeting-title");
+                        let facts = element(&rt, "meeting-facts-row").rect;
+                        let switch = element(&rt, "meeting-view");
+                        let more = element(&rt, &format!("more-meeting-{id}-button"));
+                        assert_eq!(title.visible, title.rect);
+                        assert_eq!(switch.visible, switch.rect);
+                        assert_eq!(more.visible, more.rect);
+                        assert!(title.rect[0] + title.rect[2] <= more.rect[0]);
+                        assert!(facts[1] >= title.rect[1] + title.rect[3]);
+                        assert!(switch.rect[1] >= facts[1] + facts[3]);
                     }
                 }
             }
@@ -3381,7 +3620,6 @@ mod tests {
             for open in [true, false] {
                 assert_eq!(rt.state.sidebar_is_open(), open);
                 press_visible(&mut rt, &format!("meeting-{id}"));
-                press_visible(&mut rt, "notes-inspector-open");
                 rt.update(|s, _| s.meeting_ui.side_panel_open = true);
                 settle_reading(&mut rt);
                 for tab in ["segment0", "meeting-transcript"] {
@@ -3395,6 +3633,7 @@ mod tests {
                     assert_eq!((rail[0] - x - w, rail[2]), (48.0, 288.0));
                     assert_eq!(y - pane[1], 0.0);
                     let back = element(&rt, "meeting-back");
+                    assert_eq!(back.fill, rune::Color::TRANSPARENT);
                     assert_eq!(back.rect, [x, y + 1.0, 30.0, 30.0]);
                     assert_eq!(element(&rt, "meeting-title").rect[0], x + 38.0);
                     assert_eq!(back.visible, back.rect);
@@ -3622,6 +3861,333 @@ mod tests {
     }
 
     #[test]
+    fn stale_notes_only_warn_on_summary_and_yield_to_interruption() {
+        let _scoped = crate::test_paths::scoped();
+        let id = header_fixture(100101, false, true, None);
+        for size in HEADER_VIEWPORTS {
+            let mut rt = reading_page_at(Some(&id), size, None);
+            press_visible(&mut rt, "segment0");
+            assert_eq!(element(&rt, "meeting-status-slot").rect[3], 0.0);
+            rt.update(|s, _| {
+                let m = s.meetings.iter_mut().find(|m| m.id == id).unwrap();
+                m.notes_freshness.summary = core::notes::freshness::Freshness::Stale {
+                    made_from: "previous".into(),
+                };
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            let line = element(&rt, "meeting-stale-notes");
+            assert_eq!(
+                line.text.as_deref(),
+                Some("These notes were made before the transcript changed.")
+            );
+            let [x, _, width, height] = line.rect;
+            assert!(x >= 0.0 && x + width <= size.0 + 1.0 && height > 0.0);
+            press_visible(&mut rt, "meeting-transcript");
+            section_absent(&rt, "meeting-stale-notes");
+            press_visible(&mut rt, "segment0");
+            rt.update(|s, _| {
+                s.meetings
+                    .iter_mut()
+                    .find(|m| m.id == id)
+                    .unwrap()
+                    .interrupted = true;
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            element(&rt, "meeting-interrupted");
+            section_absent(&rt, "meeting-stale-notes");
+        }
+    }
+
+    #[test]
+    fn interrupted_recording_offers_only_the_action_its_input_supports() {
+        if reading_test_in_parent("interrupted_recording_offers_only_the_action_its_input_supports")
+        {
+            return;
+        }
+        use sidenote::core::notes::queue::{MISSING_AUDIO, MISSING_TEXT};
+        for (index, audio, words, export, expected) in [
+            (18731, true, false, false, Some(MISSING_TEXT)),
+            (18732, false, false, false, Some(MISSING_AUDIO)),
+            (18733, true, true, true, None),
+            (18735, true, true, false, None),
+        ] {
+            let id = title_only_generate_fixture(index);
+            let folder = core::meetings_dir().join(&id);
+            std::fs::write(
+                folder.join("manifest.json"),
+                r#"{"status":"interrupted","duration_ms":60000,"title":"Library open house"}"#,
+            )
+            .unwrap();
+            if audio {
+                std::fs::write(folder.join("system.wav"), [0u8; 64]).unwrap();
+            }
+            if words {
+                std::fs::write(
+                    folder.join("transcript.ndjson"),
+                    r#"{"text":"Bring the maps."}"#,
+                )
+                .unwrap();
+            }
+            if !export {
+                std::fs::remove_file(folder.join("english-transcript.md")).unwrap();
+            }
+            let mut rt = reading_page_at(Some(&id), (1280.0, 900.0), None);
+            configure_claude(&mut rt);
+            if !export {
+                rt.update(|s, _| s.finish_meeting_switch());
+                settle_reading(&mut rt);
+            }
+            let check = |rt: &Runtime<State>| {
+                let text = rt
+                    .elements()
+                    .into_iter()
+                    .filter(|e| !e.exiting)
+                    .filter_map(|e| e.text)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                assert_eq!(text.contains("Your transcript is saved."), words, "{text}");
+                assert_eq!(rt.find("meeting-generate").is_some(), words);
+                assert_eq!(
+                    rt.elements()
+                        .iter()
+                        .filter(|e| !e.exiting && e.key.as_deref() == Some("meeting-transcribe"))
+                        .count(),
+                    usize::from(audio && !words)
+                );
+                assert!(!text.contains("Checking the recording…"), "{text}");
+                if let Some(reason) = expected {
+                    let [_, y, _, h] = element(rt, "meeting-transcript").rect;
+                    let [left, top, _, _] = element(rt, "meeting-missing-transcript").rect;
+                    assert!(top - y - h >= crate::ui::kit::tokens::Space::X16);
+                    if audio {
+                        let [x, _, width, _] = element(rt, "meeting-transcribe").rect;
+                        assert!((x - left).abs() < 1.0);
+                        assert!(width < 240.0);
+                    }
+                    assert_eq!(text.matches(reason).count(), 1, "{text}");
+                    assert!(!text.contains("Generate notes"), "{text}");
+                } else {
+                    assert_eq!(
+                        element(rt, "meeting-generate").label.as_deref(),
+                        Some("Generate notes")
+                    );
+                    assert!(text.contains(core::export::INTERRUPTED));
+                }
+            };
+            check(&rt);
+            if let Some(reason) = expected {
+                press_visible(&mut rt, "meeting-transcript");
+                assert_eq!(rt.state.meeting_tab, Tab::Transcript);
+                check(&rt);
+                rt.update(|s, _| {
+                    s.hex.notes_error.insert(id.clone(), reason);
+                    s.meetings.iter_mut().find(|m| m.id == id).unwrap().notes =
+                        "Bring maps.".into();
+                });
+                settle_reading(&mut rt);
+                check(&rt);
+                rt.update(|s, _| s.set_meeting_tab(Tab::Notes));
+                settle_reading(&mut rt);
+                assert_eq!(rt.state.meeting_tab, Tab::Notes);
+                check(&rt);
+                if audio {
+                    press_visible(&mut rt, "meeting-transcribe");
+                    let dialog = "transcribe-dialog";
+                    assert_eq!(
+                        element(&rt, dialog).label.as_deref(),
+                        Some("Transcribe meeting")
+                    );
+                    let copy = text_under(&rt, dialog).join(" ");
+                    assert!(copy.contains("Transcribe meeting"));
+                    assert!(copy.contains("Choose the recording’s language."));
+                    assert!(!copy.contains("restore the current transcript"));
+                    assert!(rt.state.transcribe.picker.is_some());
+                }
+            }
+        }
+        let id = title_only_generate_fixture(18736);
+        let folder = core::meetings_dir().join(&id);
+        std::fs::write(folder.join("manifest.json"), r#"{"status":"interrupted"}"#).unwrap();
+        std::fs::create_dir(folder.join("transcript.ndjson")).unwrap();
+        let status = core::retranscribe::recording_status(&id);
+        assert_eq!(
+            status.interruption,
+            Some(core::notes::queue::INPUT_UNREADABLE)
+        );
+        assert!(!status.saved_words);
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn multipart_interruption_keeps_the_recording_error() {
+        if reading_test_in_parent("multipart_interruption_keeps_the_recording_error") {
+            return;
+        }
+        let id = title_only_generate_fixture(18734);
+        let folder = core::meetings_dir().join(&id);
+        std::fs::remove_file(folder.join("english-transcript.md")).unwrap();
+        std::fs::write(
+            folder.join("manifest.json"),
+            r#"{"status":"interrupted","duration_ms":60000,"title":"Library open house"}"#,
+        )
+        .unwrap();
+        let mut rt = reading_page_at(Some(&id), (1280.0, 900.0), None);
+        rt.state.finish_meeting_switch();
+        meeting_parts::Meeting {
+            id: id.clone(),
+            phase: meeting_parts::Phase::Ended,
+            parts: (1..=2)
+                .map(|i| meeting_parts::Part {
+                    id: format!("{id}-{i}"),
+                    started_ms: i,
+                    duration_ms: 30000,
+                })
+                .collect(),
+            ..Default::default()
+        }
+        .save(&core::state_dir())
+        .unwrap();
+        rt.update(|s, _| {
+            s.begin_meeting_switch(&id);
+            s.finish_meeting_switch();
+            assert!(s.current().unwrap().interrupted);
+            assert!(
+                super::super::transcribe_again::missing_reason(s, s.current().unwrap()).is_none()
+            );
+        });
+        configure_claude(&mut rt);
+        section_absent(&rt, "meeting-generate");
+        assert!(!rt.elements().iter().any(|e| {
+            e.text
+                .as_deref()
+                .is_some_and(|t| t.contains("Your transcript is saved"))
+        }));
+        for reason in [
+            core::notes::queue::MISSING_TEXT,
+            core::notes::queue::MISSING_AUDIO,
+        ] {
+            rt.update(|s, _| {
+                s.hex.notes_error.insert(id.clone(), reason);
+            });
+            settle_reading(&mut rt);
+            assert_eq!(
+                rt.elements()
+                    .iter()
+                    .filter(|e| !e.exiting && e.text.as_deref() == Some(reason))
+                    .count(),
+                1
+            );
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn interrupted_notice_on_both_reading_tabs() {
+        let _scoped = crate::test_paths::scoped();
+        let id = header_fixture(8901, false, true, None);
+        let folder = core::meetings_dir().join(&id);
+        let path = folder.join("manifest.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for status in ["complete", "interrupted"] {
+            manifest["status"] = status.into();
+            std::fs::write(&path, manifest.to_string()).unwrap();
+            let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
+            for tab in ["segment0", "meeting-transcript"] {
+                press_visible(&mut rt, tab);
+                assert_eq!(
+                    rt.find("meeting-interrupted").is_some(),
+                    status == "interrupted"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn live_only_notice_tracks_saved_audio_and_replacement() {
+        if reading_test_in_parent("live_only_notice_tracks_saved_audio_and_replacement") {
+            return;
+        }
+        let refresh = |rt: &mut Runtime<State>| {
+            rt.update(|s, _| {
+                let options = s.refresh_options();
+                s.apply_event(crate::ui::Event::Refreshed(crate::ui::refresh::Result {
+                    transcript: None,
+                    generation: core::mutation_generation(),
+                    options,
+                    data: Some(Box::new(crate::ui::refresh::Data::read(options))),
+                }));
+                s.refresh_transcript_status();
+            });
+            settle_reading(rt);
+        };
+        let id = header_fixture(1893, false, true, None);
+        let folder = core::meetings_dir().join(&id);
+        let path = folder.join("manifest.json");
+        let original = serde_json::json!({"status": "complete"});
+        let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
+        section_absent(&rt, "meeting-live-only");
+        section_absent(&rt, "meeting-audio-missing");
+        let mut manifest = original.clone();
+        for (warnings, expected) in [
+            (
+                vec!["skipped 2 microphone audio chunks during transcription: system error"],
+                "Part of your microphone audio is missing from this transcript.",
+            ),
+            (
+                vec!["Skipped damaged track microphone.wav."],
+                "Part of your microphone audio is missing from this transcript.",
+            ),
+            (
+                vec!["Skipped damaged track system.wav."],
+                "Part of the call audio is missing from this transcript.",
+            ),
+            (
+                vec![
+                    "Skipped damaged track system.wav.",
+                    "Skipped damaged track microphone.wav.",
+                ],
+                "Part of the audio is missing from this transcript.",
+            ),
+            (
+                vec!["unknown warning"],
+                "Part of the audio is missing from this transcript.",
+            ),
+        ] {
+            manifest["transcription_warnings"] = serde_json::json!(warnings);
+            std::fs::write(&path, manifest.to_string()).unwrap();
+            refresh(&mut rt);
+            assert_eq!(
+                element(&rt, "meeting-audio-missing").text.as_deref(),
+                Some(expected)
+            );
+        }
+        manifest[core::retranscribe::LIVE_ONLY] = true.into();
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        std::fs::write(folder.join("system.wav"), b"audio").unwrap();
+        refresh(&mut rt);
+        section_absent(&rt, "meeting-audio-missing");
+        assert_eq!(
+            element(&rt, "meeting-live-only").text.as_deref(),
+            Some("This transcript uses live text only. Some words may be missing.")
+        );
+        std::fs::remove_file(folder.join("system.wav")).unwrap();
+        refresh(&mut rt);
+        section_absent(&rt, "meeting-audio-missing");
+        assert_eq!(
+            element(&rt, "meeting-live-only").text.as_deref(),
+            Some("Only the live transcript was saved. Some words may be missing.")
+        );
+        std::fs::write(path, original.to_string()).unwrap();
+        refresh(&mut rt);
+        section_absent(&rt, "meeting-live-only");
+        section_absent(&rt, "meeting-audio-missing");
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
     fn english_only_notice_requires_an_explicit_stamp() {
         if reading_test_in_parent("english_only_notice_requires_an_explicit_stamp") {
             return;
@@ -3642,9 +4208,6 @@ mod tests {
                 for dark in [false, true] {
                     let mut rt = header_list(size, dark, &ids, Some(id));
                     press_visible(&mut rt, &format!("meeting-{id}"));
-                    if size.0 == 1334.0 {
-                        press_visible(&mut rt, "notes-inspector-open");
-                    }
                     for (tab, shown) in [
                         ("segment0", stamp == Some("english_only")),
                         ("meeting-transcript", false),
@@ -3735,11 +4298,8 @@ mod tests {
             for dark in [false, true] {
                 let mut rt = header_list(size, dark, &[&id], None);
                 press_visible(&mut rt, &format!("meeting-{id}"));
-                if wide {
-                    press_visible(&mut rt, "notes-inspector-open");
-                    if !dark {
-                        press_visible(&mut rt, "meeting-side-panel-toggle");
-                    }
+                if wide && !dark {
+                    press_visible(&mut rt, "meeting-side-panel-toggle");
                 }
                 header_sections(&mut rt, wide);
                 header_wheel(&mut rt, rail, -10_000.0);
@@ -3774,6 +4334,7 @@ mod tests {
                 assert_eq!((x, w), (header_x + head_gutter, header_w - head_gutter));
                 assert!(!wide || x + w <= element(&rt, rail).rect[0]);
                 press_visible(&mut rt, "meeting-transcript");
+                press_visible(&mut rt, &format!("more-meeting-{id}-button"));
                 press_visible(&mut rt, "transcript-time-toggle");
                 press_visible(&mut rt, "transcript-jump");
                 assert!(rt.state.transcript_jump.focused);
@@ -3821,6 +4382,138 @@ mod tests {
         assert_eq!(rt.state.transcript_filter.text, "maps");
         assert!(rt.find("line-0").is_some());
         section_absent(&rt, "line-1");
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn summary_editor_preserves_generated_notes_and_unsaved_text() {
+        if reading_test_in_parent("summary_editor_preserves_generated_notes_and_unsaved_text") {
+            return;
+        }
+        fn submit(rt: &mut Runtime<State>) {
+            press_visible(rt, "personal-save");
+            rt.update(|s, _| {
+                while s.personal.busy {
+                    let event = s
+                        .events_rx
+                        .recv_timeout(std::time::Duration::from_secs(5))
+                        .unwrap();
+                    s.apply_event(event);
+                }
+            });
+            settle_reading(rt);
+        }
+        fn change(rt: &mut Runtime<State>, text: &str) {
+            rt.update(|s, _| *s.personal.summary.as_mut().unwrap().first() = TextEdit::new(text));
+            settle_reading(rt);
+        }
+        let empty = header_fixture(848, false, false, None);
+        let mut empty_page = reading_page_at(Some(&empty), (1280., 844.), None);
+        press_visible(&mut empty_page, &format!("more-meeting-{empty}-button"));
+        assert!(
+            !empty_page
+                .elements()
+                .into_iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("summary-edit"))
+        );
+        drop(empty_page);
+        let id = header_fixture(847, false, true, None);
+        let folder = core::meetings_dir().join(&id);
+        let path = folder.join("english-summary.json");
+        let original = std::fs::read(&path).unwrap();
+        let menu = format!("more-meeting-{id}-button");
+        for width in [390., 1280.] {
+            let mut rt = reading_page_at(Some(&id), (width, 844.), None);
+            press_visible(&mut rt, &menu);
+            assert!(
+                !rt.elements()
+                    .into_iter()
+                    .any(|e| !e.exiting && e.key.as_deref() == Some("summary-revert"))
+            );
+            rt.update(|s, _| {
+                s.ai_notes
+                    .jobs
+                    .insert(id.clone(), notes_status::Job::queued());
+            });
+            settle_reading(&mut rt);
+            assert!(
+                !rt.elements()
+                    .into_iter()
+                    .any(|e| !e.exiting && e.key.as_deref() == Some("summary-edit"))
+            );
+            rt.update(|s, _| {
+                s.ai_notes.jobs.remove(&id);
+            });
+            settle_reading(&mut rt);
+            press_visible(&mut rt, "summary-edit");
+            for key in [
+                "summary-input-context-0",
+                "personal-cancel",
+                "personal-save",
+            ] {
+                let [x, _, w, _] = element(&rt, key).rect;
+                assert!(x >= 0. && w > 0. && x + w <= width + 0.5);
+            }
+            press_visible(&mut rt, "personal-cancel");
+            assert!(rt.state.personal.summary.is_none());
+            press_visible(&mut rt, &menu);
+            press_visible(&mut rt, "summary-edit");
+            change(&mut rt, "Discard this");
+            rt.update(|s, _| assert!(!s.personal.allow_quit()));
+            settle_reading(&mut rt);
+            press_visible(&mut rt, "personal-keep");
+            press_visible(&mut rt, "personal-cancel");
+            press_visible(&mut rt, "personal-discard");
+            assert_eq!(
+                rt.state.current().unwrap().summary.context[0],
+                "Set up the library open house."
+            );
+            press_visible(&mut rt, &menu);
+            press_visible(&mut rt, "summary-edit");
+            change(&mut rt, "  ");
+            submit(&mut rt);
+            assert!(rt.state.personal.dirty());
+            change(&mut rt, "Northwind");
+            submit(&mut rt);
+            assert_eq!(rt.state.current().unwrap().summary.context[0], "Northwind");
+            assert_eq!(
+                Meeting::load(&folder).unwrap().summary.context[0],
+                "Northwind"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            press_visible(&mut rt, &menu);
+            press_visible(&mut rt, "summary-revert");
+            assert_eq!(
+                Meeting::load(&folder).unwrap().summary.context[0],
+                "Northwind"
+            );
+            submit(&mut rt);
+            assert!(Meeting::load(&folder).unwrap().summary.edited_raw.is_none());
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            press_visible(&mut rt, &menu);
+            press_visible(&mut rt, "summary-edit");
+            change(&mut rt, "Contoso");
+            std::fs::remove_file(&path).unwrap();
+            submit(&mut rt);
+            rt.update(|s, _| {
+                assert_eq!(s.personal.summary.as_mut().unwrap().first().text, "Contoso")
+            });
+            std::fs::write(&path, r#"{"context":["Fabrikam"]}"#).unwrap();
+            submit(&mut rt);
+            assert!(
+                text_under(&rt, "personal-dialog")
+                    .iter()
+                    .any(|t| t.contains("notes changed"))
+            );
+            rt.update(|s, _| {
+                assert_eq!(s.personal.summary.as_mut().unwrap().first().text, "Contoso")
+            });
+            assert_eq!(
+                Meeting::load(&folder).unwrap().summary.context[0],
+                "Fabrikam"
+            );
+            std::fs::write(&path, &original).unwrap();
+        }
         isolated_process::acknowledge_pass();
     }
 
@@ -4388,11 +5081,9 @@ mod tests {
         .unwrap();
         let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&missing, &paused], None);
         press_visible(&mut rt, &format!("meeting-{missing}"));
-        press_visible(&mut rt, "notes-inspector-open");
         section_absent(&rt, "meeting-notes-state-text");
         press_visible(&mut rt, "meeting-back");
         press_visible(&mut rt, &format!("meeting-{paused}"));
-        press_visible(&mut rt, "notes-inspector-open");
         assert_eq!(
             element(&rt, "meeting-notes-state-text").text.as_deref(),
             Some("Paused")
@@ -4500,7 +5191,6 @@ mod tests {
         write_summary(MAP_TASK);
         let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&id], None);
         press_visible(&mut rt, &format!("meeting-{id}"));
-        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, "meeting-side-panel-toggle");
         rt.update(|s, _| await_next_steps(s));
         let replacement = "Book the room";
@@ -4509,6 +5199,7 @@ mod tests {
             let options = s.refresh_options();
             let data = refresh::Data::read(options);
             s.apply_event(Event::Refreshed(refresh::Result {
+                transcript: None,
                 generation: core::mutation_generation(),
                 options,
                 data: Some(Box::new(data)),
@@ -4624,7 +5315,6 @@ mod tests {
         let id = next_step_fixture(901, false);
         let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&id], None);
         press_visible(&mut rt, &format!("meeting-{id}"));
-        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, "meeting-side-panel-toggle");
         for (full, title) in [(true, MAP_TASK), (false, "Send the maps")] {
             rt.update(|s, _| s.tasks.show_full_titles = full);
@@ -4812,6 +5502,7 @@ mod tests {
             let options = s.refresh_options();
             let data = Box::new(crate::ui::refresh::Data::read(options));
             s.apply_event(crate::ui::Event::Refreshed(crate::ui::refresh::Result {
+                transcript: None,
                 generation: core::mutation_generation(),
                 options,
                 data: Some(data),
@@ -4848,6 +5539,7 @@ mod tests {
         rt.update(|s, _| s.toggle_transcript());
         rt.settle_all();
         rt.frame(0.0);
+        press_visible(&mut rt, &format!("more-meeting-{ID}-button"));
         let [x, y, w, h] = element(&rt, "transcript-time-toggle").rect;
         rt.pointer_down(x + w / 2.0, y + h / 2.0);
         rt.pointer_up(x + w / 2.0, y + h / 2.0);
@@ -5011,6 +5703,13 @@ mod tests {
             rt.settle_all();
             rt.frame(0.0);
             press_visible(&mut rt, &format!("cite:{id}@00:27"));
+            rt.update(|s, tx| {
+                s.pending_scroll = None;
+                s.finish_meeting_switch();
+                crate::ui::poll(s, 0.0, tx);
+            });
+            rt.settle_all();
+            rt.frame(0.0);
         } else {
             section_focus(&mut rt, "meeting-source-pt-0-0");
             section_key(&mut rt, Key::Text(" ".into()));
@@ -5021,11 +5720,11 @@ mod tests {
         assert_eq!(rt.state.highlight, Some(27));
         section_absent(&rt, "transcript-ask-hint");
         let language = element(&rt, "transcript-language-view");
-        let time = element(&rt, "transcript-time-toggle");
-        for control in [&language, &time] {
-            assert_eq!(control.visible, control.rect);
-        }
-        assert!(language.rect[0] + language.rect[2] <= time.rect[0]);
+        assert_eq!(language.visible, language.rect);
+        section_absent(&rt, "transcript-time-toggle");
+        let menu = element(&rt, &format!("more-meeting-{id}-button"));
+        assert_eq!(menu.visible, menu.rect);
+        assert!(menu.rect[1] + menu.rect[3] <= language.rect[1]);
         let scroll = element(&rt, "transcript-scroll").rect;
         assert!(scroll[3] >= 56.0, "Transcript viewport: {scroll:?}");
         let words = rt
@@ -5107,7 +5806,10 @@ mod tests {
         if from_ask && !hide {
             assert!(rt.state.selected.is_none());
             assert!(rt.find(&format!("cite:{id}@00:27")).is_some());
-            rt.update(|s, tx| s.select(&id, tx));
+            rt.update(|s, tx| {
+                s.select(&id, tx);
+                s.finish_meeting_switch();
+            });
             rt.settle_all();
             rt.frame(0.0);
         }
@@ -5216,6 +5918,30 @@ mod tests {
             false,
             true,
         );
+    }
+
+    #[test]
+    fn saved_recording_bar_shares_the_note_column() {
+        if reading_test_in_parent("saved_recording_bar_shares_the_note_column") {
+            return;
+        }
+        let id = header_fixture(99, false, true, Some("routed"));
+        for scene in ["recording", "paused"] {
+            let mut rt = reading_page(&id, 1320.0, None);
+            rt.update(|s, _| {
+                live::parts_scene(s, scene);
+                s.live_open = false;
+                s.meeting_ui.side_panel_open = false;
+            });
+            settle_reading(&mut rt);
+            let main = element(&rt, "meeting-main").rect;
+            let ask = element(&rt, "ask-pill").rect;
+            let capsule = element(&rt, "recording-logo-pill").rect;
+            assert_eq!((ask[0], ask[2]), (main[0], main[2]));
+            assert_eq!((ask[2], ask[3]), (640.0, 48.0));
+            assert!(capsule[0] >= ask[0] && capsule[0] + capsule[2] <= ask[0] + ask[2]);
+        }
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
@@ -5361,6 +6087,11 @@ mod tests {
                 .text
                 .as_deref(),
             Some("Use cedar frames for the first batch.")
+        );
+        assert_eq!(
+            element(&rt, "partial-point-text-partial-pt-0-0").rect[0]
+                - element(&rt, "partial-point-partial-pt-0-0").rect[0],
+            super::SUMMARY_INDENT
         );
         section_absent(&rt, "meeting-next-steps");
         section_absent(&rt, "meeting-tasks-column");
@@ -5597,13 +6328,13 @@ mod tests {
         });
         settle_reading(&mut rt);
         press_visible(&mut rt, &format!("meeting-{ready}"));
-        press_visible(&mut rt, "notes-inspector-open");
         element(&rt, "meeting-date");
         section_absent(&rt, "meeting-duration");
         section_absent(&rt, "meeting-people");
         section_absent(&rt, "meeting-notes-state-text");
         let project_key = format!("meeting-project-{ready}");
         element(&rt, &project_key);
+        let full_size = element(&rt, "meeting-project-suggestion").rect;
 
         rt.set_viewport((360.0, 600.0), 1.0);
         rt.settle_all();
@@ -5612,6 +6343,49 @@ mod tests {
         let chip = element(&rt, &project_key).rect;
         assert!(chip[0] + chip[2] <= pane[0] + pane[2]);
         assert_eq!(chip[3], 20.0);
+
+        assert_eq!(chip[1], element(&rt, "meeting-date").rect[1]);
+        let suggestion = element(&rt, "meeting-project-suggestion");
+        assert_eq!(suggestion.text.as_deref(), Some("Suggested"));
+        let bounds = suggestion.rect;
+        assert_eq!(bounds[2..], full_size[2..]);
+        for axis in [0, 1] {
+            assert!(bounds[axis] >= chip[axis]);
+            assert!(bounds[axis] + bounds[axis + 2] <= chip[axis] + chip[axis + 2]);
+        }
+        for assigned in [true, false] {
+            if !assigned {
+                rt.update(|s, _| {
+                    s.areas.meeting_projects.get_mut(&ready).unwrap().name = None;
+                });
+                settle_reading(&mut rt);
+                assert_eq!(
+                    element(&rt, &project_key).label.as_deref(),
+                    Some("Add this meeting to a project")
+                );
+            }
+            for keyboard in [false, true] {
+                if keyboard {
+                    section_focus(&mut rt, &project_key);
+                    section_key(&mut rt, Key::Enter);
+                } else {
+                    press_visible(&mut rt, &project_key);
+                }
+                assert_eq!(rt.state.project_menu.as_deref(), Some(ready.as_str()));
+                section_key(&mut rt, Key::Escape);
+                assert!(rt.state.project_menu.is_none());
+            }
+        }
+
+        section_absent(&rt, "meeting-project-suggestion");
+        rt.update(|s, _| {
+            let project = s.areas.meeting_projects.get_mut(&ready).unwrap();
+            project.name = Some("Northwind".into());
+            project.confirmed = true;
+        });
+        settle_reading(&mut rt);
+        element(&rt, &project_key);
+        section_absent(&rt, "meeting-project-suggestion");
 
         rt.update(|s, _| s.config.features.projects = false);
         settle_reading(&mut rt);
@@ -5700,7 +6474,6 @@ mod tests {
         rt.update(|s, _| s.meeting_ui.custom = true);
 
         press_visible(&mut rt, &format!("meeting-{overridden}"));
-        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, &format!("more-meeting-{overridden}-button"));
         assert!(
             text_under(&rt, "meeting-menu-summary-template")
@@ -5712,7 +6485,6 @@ mod tests {
 
         press_visible(&mut rt, "meeting-back");
         press_visible(&mut rt, &format!("meeting-{plain}"));
-        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, &format!("more-meeting-{plain}-button"));
         assert!(
             text_under(&rt, "meeting-menu-summary-template")
@@ -5724,7 +6496,6 @@ mod tests {
 
         press_visible(&mut rt, "meeting-back");
         press_visible(&mut rt, &format!("meeting-{unknown}"));
-        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, &format!("more-meeting-{unknown}-button"));
         assert!(
             text_under(&rt, "meeting-menu-summary-template")
@@ -5796,13 +6567,11 @@ mod tests {
             None,
         );
         press_visible(&mut rt, &format!("meeting-{without_people}"));
-        press_visible(&mut rt, "notes-inspector-open");
         section_absent(&rt, "meeting-people-card");
         section_absent(&rt, "meeting-people-toggle");
 
         press_visible(&mut rt, "meeting-back");
         press_visible(&mut rt, &format!("meeting-{with_people}"));
-        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, "meeting-side-panel-toggle");
         let toggle = element(&rt, "meeting-people-toggle");
         assert_eq!(toggle.label.as_deref(), Some("People"));
@@ -5909,7 +6678,6 @@ mod tests {
         );
         rt.update(|s, _| s.tasks.today = chrono::NaiveDate::from_ymd_opt(2026, 11, 27).unwrap());
         press_visible(&mut rt, &format!("meeting-{questions_only}"));
-        press_visible(&mut rt, "notes-inspector-open");
         section_absent(&rt, "meeting-side-panel-toggle");
         section_absent(&rt, "meeting-rail-scroll");
         section_absent(&rt, "meeting-tasks-column");
@@ -5918,7 +6686,6 @@ mod tests {
 
         press_visible(&mut rt, "meeting-back");
         press_visible(&mut rt, &format!("meeting-{grouped}"));
-        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, "meeting-side-panel-toggle");
         section_absent(&rt, "meeting-questions-card");
         element(&rt, "sec-open-questions");
@@ -6061,7 +6828,6 @@ mod tests {
 
         let mut rt = header_list((1280.0, 820.0), false, &[&first, &second], None);
         press_visible(&mut rt, &format!("meeting-{first}"));
-        press_visible(&mut rt, "notes-inspector-open");
 
         let toggle = element(&rt, "meeting-side-panel-toggle");
         assert_eq!(toggle.label.as_deref(), Some("Show the side panel"));
@@ -6090,7 +6856,6 @@ mod tests {
         drop(rt);
         let mut reloaded = header_list((1280.0, 820.0), false, &[&first, &second], None);
         press_visible(&mut reloaded, &format!("meeting-{second}"));
-        press_visible(&mut reloaded, "notes-inspector-open");
         assert_eq!(
             element(&reloaded, "meeting-side-panel-toggle")
                 .label
@@ -6134,9 +6899,6 @@ mod tests {
             for dark in [false, true] {
                 let mut rt = header_list((width, 820.0), dark, &[&id], None);
                 press_visible(&mut rt, &format!("meeting-{id}"));
-                if width > 390.0 {
-                    press_visible(&mut rt, "notes-inspector-open");
-                }
                 element(&rt, "meeting-title");
                 section_absent(&rt, "meeting-mark-screen");
                 rt.update(|s, _| {
@@ -6171,7 +6933,6 @@ mod tests {
         }
         let mut rt = header_list((1280.0, 820.0), false, &[&id], None);
         press_visible(&mut rt, &format!("meeting-{id}"));
-        press_visible(&mut rt, "notes-inspector-open");
         rt.update(|s, _| {
             s.config.features.annotations = false;
             s.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
@@ -6268,7 +7029,6 @@ mod tests {
         .unwrap();
         let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&id], None);
         press_visible(&mut rt, &format!("meeting-{id}"));
-        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, "meeting-side-panel-toggle");
         press_visible(&mut rt, "meeting-everyone-toggle");
         element(&rt, "meeting-task-0-toggle");
@@ -6309,7 +7069,6 @@ mod tests {
         .unwrap();
         let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&id], None);
         press_visible(&mut rt, &format!("meeting-{id}"));
-        press_visible(&mut rt, "notes-inspector-open");
         press_visible(&mut rt, "meeting-side-panel-toggle");
         section_focus(&mut rt, "meeting-task-0");
         section_key(&mut rt, Key::Text(" ".into()));
@@ -6330,6 +7089,7 @@ mod tests {
             let options = s.refresh_options();
             let data = refresh::Data::read(options);
             s.apply_event(Event::Refreshed(refresh::Result {
+                transcript: None,
                 generation: core::mutation_generation(),
                 options,
                 data: Some(Box::new(data)),
@@ -6383,6 +7143,47 @@ mod tests {
             } else {
                 element(&rt, "prompt-list-pane");
             }
+        }
+    }
+
+    #[test]
+    fn meeting_page_flattens_title_and_opening_paragraph_line_breaks() {
+        let _scoped = crate::test_paths::scoped();
+        let id = header_fixture(999, false, true, None);
+        let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
+        for (raw_title, raw_summary) in [
+            ("Supplier\ncatch up", "Call\nthe\nsupplier about lamps"),
+            (
+                "Supplier\r\ncatch up",
+                "Call\r\nthe\r\nsupplier about lamps",
+            ),
+        ] {
+            rt.update(|s, _| {
+                let meeting = s.meetings.iter_mut().find(|m| m.id == id).unwrap();
+                meeting.title = raw_title.into();
+                meeting.summary.context = vec![raw_summary.into()];
+            });
+            settle_reading(&mut rt);
+
+            let elements = rt.elements();
+            let title = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("meeting-title"))
+                .expect("missing meeting-title");
+            assert_eq!(title.text.as_deref(), Some("Supplier catch up"));
+            assert_eq!(title.help.as_deref(), Some("Supplier catch up"));
+            assert_eq!(title.rect[3], 31.0);
+
+            let ctx = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("ctx-0"))
+                .expect("missing ctx-0");
+            assert_eq!(ctx.text.as_deref(), Some("Call the supplier about lamps"));
+            assert!(ctx.rect[3] <= READ.lh + 1.0, "{:?}", ctx.rect);
+
+            let saved = rt.state.meetings.iter().find(|m| m.id == id).unwrap();
+            assert_eq!(saved.title, raw_title);
+            assert_eq!(saved.summary.context, vec![raw_summary.to_string()]);
         }
     }
 }

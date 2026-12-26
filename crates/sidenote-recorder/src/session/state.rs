@@ -178,6 +178,8 @@ pub(super) struct PendingFinish {
     /// The voice numbers, or what is still needed to look for them.
     pub(super) labels: Labels,
     pub(super) capture_error: Option<String>,
+    /// The capture thread timed out or a source did not close.
+    pub(super) capture_unclosed: bool,
     pub(super) transcription_error: Option<String>,
     pub(super) has_audio: bool,
     pub(super) interrupted_by_drop: bool,

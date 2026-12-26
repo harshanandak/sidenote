@@ -74,6 +74,15 @@ pub enum SaveError {
     WorkerStopped,
 }
 impl SaveError {
+    const ALL: [Self; 7] = [
+        Self::Busy,
+        Self::Moved,
+        Self::Missing,
+        Self::Access,
+        Self::Invalid,
+        Self::Failed,
+        Self::WorkerStopped,
+    ];
     pub fn from(e: &io::Error) -> Self {
         if matches!(e.raw_os_error(), Some(32 | 33)) {
             return Self::Busy;
@@ -98,20 +107,60 @@ impl SaveError {
             Self::WorkerStopped => "The save stopped. Your changes are kept. Try again.",
         }
     }
+    pub fn not_saved(self) -> &'static str {
+        match self {
+            Self::Busy => "Changes are still arriving. The change was not saved. Choose it again.",
+            Self::Moved => {
+                "This task moved after the summary was updated. The change was not saved."
+            }
+            Self::Missing => "This item is no longer available. The change was not saved.",
+            Self::Access => {
+                "Could not write to the data folder. The change was not saved. Choose it again."
+            }
+            Self::Invalid => {
+                "Could not read the saved data. The change was not saved. Choose it again."
+            }
+            Self::Failed => "Could not save. The change was not saved. Choose it again.",
+            Self::WorkerStopped => "The save stopped. The change was not saved. Choose it again.",
+        }
+    }
+    pub fn notice(self, kept: bool) -> &'static str {
+        if kept {
+            self.message()
+        } else {
+            self.not_saved()
+        }
+    }
+    fn is_not_saved(text: &str) -> bool {
+        Self::ALL.into_iter().any(|error| error.not_saved() == text)
+    }
+    fn is_save_notice(text: &str) -> bool {
+        Self::ALL
+            .into_iter()
+            .any(|error| error.message() == text || error.not_saved() == text)
+    }
 }
 #[derive(Clone, Copy)]
 pub enum Field {
     Title,
-    Owner,
-    Due,
-    Project,
+    Owner(bool),
+    Due(bool),
+    Project(bool),
     Mine,
+}
+impl Field {
+    pub fn kept(self) -> bool {
+        matches!(
+            self,
+            Self::Title | Self::Owner(true) | Self::Due(true) | Self::Project(true)
+        )
+    }
 }
 #[derive(Clone)]
 pub enum Target {
     Tick,
     Checkbox(TickAttempt),
-    Task(String, usize, u64),
+    Task(String, usize, u64, bool),
     Memory(String, u64),
     MemoryComment(String),
 }
@@ -123,7 +172,7 @@ impl Target {
                 s.memory.editor_generation == *session && s.memory.cursor.as_ref() == Some(id)
             }
             Self::MemoryComment(id) => s.memory.comment_for.as_ref() == Some(id),
-            Self::Task(row, index, session) => {
+            Self::Task(row, index, session, _) => {
                 s.tasks.editor_generation == *session
                     && s.tasks.panel == Some(super::tasks::Panel::Task((row.clone(), *index)))
             }
@@ -252,11 +301,43 @@ impl Job {
             Self::Task {
                 row,
                 index,
+                field,
                 session,
                 ..
-            } => Target::Task(row.clone(), *index, *session),
+            } => Target::Task(row.clone(), *index, *session, field.kept()),
             Self::Memory { base, session, .. } => Target::Memory(base.id.clone(), *session),
             Self::MemoryComment { id, .. } => Target::MemoryComment(id.clone()),
+        }
+    }
+
+    fn fallback(&self) -> Completion {
+        let stopped = || String::from(SaveError::WorkerStopped.message());
+        match self {
+            Self::Org { .. } => Completion::Org(Err(stopped())),
+            Self::ProjectContext { id, .. } => Completion::ProjectContext {
+                id: *id,
+                result: Err(stopped()),
+            },
+            Self::Tick { id, .. } => Completion::Tick {
+                id: id.clone(),
+                result: Err(SaveError::WorkerStopped),
+            },
+            Self::ManualTick { .. } => Completion::ManualTick(Err(SaveError::WorkerStopped)),
+            Self::V2 { edit, .. } => Completion::V2 {
+                result: Err(SaveError::WorkerStopped),
+                added: if let core::TaskV2Edit::AddSubtask(title) = edit {
+                    Some(title.clone())
+                } else {
+                    None
+                },
+            },
+            Self::Move { task, tick, .. } if self.checkbox().is_none() => Completion::Move {
+                id: task.meeting_id.clone(),
+                moved: Box::default(),
+                error: Some(SaveError::WorkerStopped),
+                tick: tick.clone(),
+            },
+            _ => Completion::Failed(self.target()),
         }
     }
 }
@@ -330,9 +411,10 @@ impl Completion {
             Self::Task {
                 row,
                 index,
+                field,
                 session,
                 ..
-            } => Target::Task(row.clone(), *index, *session),
+            } => Target::Task(row.clone(), *index, *session, field.kept()),
             Self::Memory { id, session, .. } => Target::Memory(id.clone(), *session),
             Self::MemoryComment { id, .. } => Target::MemoryComment(id.clone()),
             Self::Failed(t) => t.clone(),
@@ -458,16 +540,15 @@ impl State {
                 .map(|expansion| (replacement.name.clone(), expansion)),
             _ => None,
         };
+        self.tasks.title_saving = matches!(
+            job,
+            Job::Task {
+                field: Field::Title,
+                ..
+            }
+        );
         self.tasks.checkbox_running = job.checkbox().is_some();
-        let stopped = || String::from(SaveError::WorkerStopped.message());
-        let fallback = match &job {
-            Job::Org { .. } => Completion::Org(Err(stopped())),
-            Job::ProjectContext { id, .. } => Completion::ProjectContext {
-                id: *id,
-                result: Err(stopped()),
-            },
-            _ => Completion::Failed(job.target()),
-        };
+        let fallback = job.fallback();
         let mut guard = CompletionGuard::new(self, Event::Edited, fallback);
         let _ = std::thread::Builder::new()
             .name("save-edit".into())
@@ -639,6 +720,7 @@ impl State {
     pub(super) fn edit_finished(&mut self, completion: Completion) {
         self.edit_busy = false;
         self.tasks.checkbox_running = false;
+        self.tasks.title_saving = false;
         self.apply_completion(completion);
         if let Some(next) = self.edit_queue.finish() {
             self.edit_busy = true;
@@ -648,6 +730,15 @@ impl State {
     }
     fn apply_completion(&mut self, completion: Completion) {
         if !completion.target().matches(self) {
+            if matches!(
+                completion,
+                Completion::Task {
+                    field: Field::Title,
+                    ..
+                } | Completion::Failed(Target::Task(..))
+            ) {
+                self.cancel_pending_task_open();
+            }
             self.request_refresh();
             return;
         }
@@ -659,8 +750,14 @@ impl State {
                         && !self.orgs.orgs.contains_key(&self.orgs.resolve_org_id(id).0)
                         && !self.companies.data.catalog.records.contains_key(id)
                     {
+                        let id = id.clone();
+                        let from = self.question_owner();
+                        self.drop_question_draft(&super::ask_settings::QuestionOwner::Company(id));
                         self.companies.selected = self.companies.merge_into.clone();
-                        self.question = Default::default();
+                        if self.companies.open {
+                            self.question = Default::default();
+                            self.switch_question_draft(from, self.question_owner());
+                        }
                         self.load_saved();
                     }
                     self.companies.editing = false;
@@ -718,8 +815,10 @@ impl State {
                         }
                         self.rebuild_tasks();
                     }
+                    self.notice
+                        .take_if(|note| SaveError::is_not_saved(note.as_str()));
                 }
-                Err(e) => self.notice = Some(e.message().into()),
+                Err(e) => self.notice = Some(e.not_saved().into()),
             },
             Completion::V2 { result, added } => match result {
                 Ok(view) => {
@@ -730,8 +829,11 @@ impl State {
                     if added.is_some_and(|title| self.tasks.subtask_input.text.trim() == title) {
                         self.tasks.subtask_input = Default::default();
                     }
+                    self.tasks
+                        .notice
+                        .take_if(|note| SaveError::is_save_notice(note.as_str()));
                 }
-                Err(e) => self.tasks.notice = Some(e.message().into()),
+                Err(e) => self.tasks.notice = Some(e.notice(added.is_some()).into()),
             },
             Completion::Move {
                 id,
@@ -766,10 +868,15 @@ impl State {
                 if let Some(attempt) = tick {
                     self.finish_task_tick(attempt, newest, error);
                 }
-                if let Some(e) = error
-                    && (!checkbox || e == SaveError::WorkerStopped)
-                {
-                    self.tasks.notice = Some(e.message().into());
+                if let Some(e) = error {
+                    if !checkbox || e == SaveError::WorkerStopped {
+                        self.tasks.board_live = None;
+                        self.tasks.notice = Some(e.not_saved().into());
+                    }
+                } else {
+                    self.tasks
+                        .notice
+                        .take_if(|note| SaveError::is_save_notice(note.as_str()));
                 }
                 self.rebuild_tasks();
             }
@@ -779,8 +886,10 @@ impl State {
                         self.tasks.overrides = view.value;
                         self.rebuild_tasks();
                     }
+                    self.notice
+                        .take_if(|note| SaveError::is_not_saved(note.as_str()));
                 }
-                Err(e) => self.notice = Some(e.message().into()),
+                Err(e) => self.notice = Some(e.not_saved().into()),
             },
             Completion::Failed(Target::Tick) => {
                 self.notice = Some(SaveError::WorkerStopped.message().into())
@@ -788,9 +897,9 @@ impl State {
             Completion::Failed(Target::Checkbox(attempt)) => {
                 let stopped = SaveError::WorkerStopped;
                 self.finish_task_tick(attempt, None, Some(stopped));
-                self.tasks.notice = Some(stopped.message().into());
+                self.tasks.notice = Some(stopped.not_saved().into());
                 if self.view != super::tasks::View::Tasks {
-                    self.notice = Some(stopped.message().into());
+                    self.notice = Some(stopped.not_saved().into());
                 }
                 self.rebuild_tasks();
             }
@@ -832,9 +941,9 @@ impl State {
                                 .unwrap_or(&self.tasks.edit_description);
                     let input = match field {
                         Field::Title => &mut self.tasks.inputs.title,
-                        Field::Owner | Field::Mine => &mut self.tasks.inputs.owner,
-                        Field::Due => &mut self.tasks.inputs.due,
-                        Field::Project => &mut self.tasks.inputs.project,
+                        Field::Owner(_) | Field::Mine => &mut self.tasks.inputs.owner,
+                        Field::Due(_) => &mut self.tasks.inputs.due,
+                        Field::Project(_) => &mut self.tasks.inputs.project,
                     };
                     let unchanged = input.text == typed && description_unchanged;
                     if matches!(field, Field::Title) {
@@ -851,18 +960,26 @@ impl State {
                     } else if unchanged {
                         *input = Default::default();
                         match field {
-                            Field::Owner | Field::Mine => self.tasks.ui.owner_edit = false,
-                            Field::Project => self.tasks.ui.new_project = false,
+                            Field::Owner(_) | Field::Mine => self.tasks.ui.owner_edit = false,
+                            Field::Project(_) => self.tasks.ui.new_project = false,
                             _ => {}
                         }
                     }
-                    if close && unchanged {
+                    if matches!(field, Field::Title) && self.tasks.has_pending_open() {
+                        self.finish_pending_task_open(unchanged);
+                    } else if close && unchanged {
                         self.close_panel();
                     }
                 }
                 Err(e) => {
-                    self.tasks.edit_failed = true;
-                    self.tasks.notice = Some(e.message().into());
+                    let kept = field.kept();
+                    if kept {
+                        self.tasks.edit_failed = true;
+                    }
+                    self.tasks.notice = Some(e.notice(kept).into());
+                    if matches!(field, Field::Title) {
+                        self.fail_pending_task_open();
+                    }
                 }
             },
             Completion::Memory {
@@ -961,9 +1078,12 @@ impl State {
                 self.memory.errors.insert(id, msg.clone());
                 self.memory_close_note_error(msg);
             }
-            Completion::Failed(Target::Task(..)) => {
-                self.tasks.edit_failed = true;
-                self.tasks.notice = Some(SaveError::WorkerStopped.message().into());
+            Completion::Failed(Target::Task(_, _, _, kept)) => {
+                if kept {
+                    self.tasks.edit_failed = true;
+                }
+                self.tasks.notice = Some(SaveError::WorkerStopped.notice(kept).into());
+                self.fail_pending_task_open();
             }
         }
         self.request_refresh();
@@ -1169,6 +1289,176 @@ mod tests {
                 .unwrap()
                 .data
                 .pinned
+        );
+    }
+
+    #[test]
+    fn save_error_not_saved_messages_are_plain_and_never_say_kept() {
+        use super::SaveError;
+        let cases = [
+            (
+                SaveError::Busy,
+                "Changes are still arriving. The change was not saved. Choose it again.",
+            ),
+            (
+                SaveError::Moved,
+                "This task moved after the summary was updated. The change was not saved.",
+            ),
+            (
+                SaveError::Missing,
+                "This item is no longer available. The change was not saved.",
+            ),
+            (
+                SaveError::Access,
+                "Could not write to the data folder. The change was not saved. Choose it again.",
+            ),
+            (
+                SaveError::Invalid,
+                "Could not read the saved data. The change was not saved. Choose it again.",
+            ),
+            (
+                SaveError::Failed,
+                "Could not save. The change was not saved. Choose it again.",
+            ),
+            (
+                SaveError::WorkerStopped,
+                "The save stopped. The change was not saved. Choose it again.",
+            ),
+        ];
+        for (error, expected) in cases {
+            let text = error.not_saved();
+            assert_eq!(text, expected);
+            assert!(!text.to_ascii_lowercase().contains("kept"));
+        }
+    }
+
+    #[test]
+    fn worker_stopped_fallbacks_and_save_notice_matchers() {
+        use super::{Job, SaveError};
+        use crate::ui::State;
+        use sidenote::core::{
+            ManualTask, Overrides, StateStore, TaskGrouping, TaskStatus, TaskStore, TaskV2Edit,
+            build_tasks,
+        };
+        use std::path::PathBuf;
+
+        for error in SaveError::ALL {
+            assert!(SaveError::is_not_saved(error.not_saved()));
+            assert!(!SaveError::is_not_saved(error.message()));
+            assert!(SaveError::is_save_notice(error.not_saved()));
+            assert!(SaveError::is_save_notice(error.message()));
+        }
+        for unrelated in [
+            "Task already exists. Opening it.",
+            "Summary is already running.",
+        ] {
+            assert!(!SaveError::is_not_saved(unrelated));
+            assert!(!SaveError::is_save_notice(unrelated));
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(Some(StateStore::new(root.path().to_path_buf())), false);
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+        let store = TaskStore::new(root.path().to_path_buf());
+        let ticks = StateStore::new(root.path().to_path_buf());
+        let mut overrides = Overrides::default();
+        overrides.manual.push(ManualTask {
+            id: "handmade".into(),
+            task: "Pack samples".into(),
+            ..ManualTask::default()
+        });
+        let task = Box::new(
+            build_tasks(
+                &[],
+                &state.tasks.pipeline,
+                &state.tasks.projects,
+                &overrides,
+                &state.tasks.checked,
+            )
+            .pop()
+            .unwrap(),
+        );
+
+        let tick_fallback = Job::Tick {
+            store: ticks.clone(),
+            id: "1800000000001-1".into(),
+            task: "Collect samples".into(),
+            stable_id: "first".into(),
+            on: true,
+        }
+        .fallback();
+        state.apply_completion(tick_fallback);
+        assert_eq!(
+            state.notice.as_deref(),
+            Some(SaveError::WorkerStopped.not_saved())
+        );
+
+        state.notice = None;
+        let manual_fallback = Job::ManualTick {
+            store: store.clone(),
+            id: "handmade".into(),
+        }
+        .fallback();
+        state.apply_completion(manual_fallback);
+        assert_eq!(
+            state.notice.as_deref(),
+            Some(SaveError::WorkerStopped.not_saved())
+        );
+
+        let status_fallback = Job::V2 {
+            store: store.clone(),
+            task: task.clone(),
+            source: PathBuf::new(),
+            edit: TaskV2Edit::Status(TaskStatus::Waiting, None),
+        }
+        .fallback();
+        state.apply_completion(status_fallback);
+        assert_eq!(
+            state.tasks.notice.as_deref(),
+            Some(SaveError::WorkerStopped.not_saved())
+        );
+
+        state.tasks.notice = None;
+        let subtask_fallback = Job::V2 {
+            store: store.clone(),
+            task: task.clone(),
+            source: PathBuf::new(),
+            edit: TaskV2Edit::AddSubtask("Sort labels".into()),
+        }
+        .fallback();
+        state.apply_completion(subtask_fallback);
+        assert_eq!(
+            state.tasks.notice.as_deref(),
+            Some(SaveError::WorkerStopped.message())
+        );
+
+        state.tasks.notice = None;
+        let move_fallback = Job::Move {
+            store: store.clone(),
+            ticks,
+            task,
+            source: PathBuf::new(),
+            intent: MoveIntent::to(BoardColumn::Waiting),
+            tick: None,
+        }
+        .fallback();
+        state.apply_completion(move_fallback);
+        assert_eq!(
+            state.tasks.notice.as_deref(),
+            Some(SaveError::WorkerStopped.not_saved())
+        );
+
+        state.notice = None;
+        let grouping_fallback = Job::Grouping {
+            store,
+            by: TaskGrouping::Status,
+        }
+        .fallback();
+        state.apply_completion(grouping_fallback);
+        assert_eq!(
+            state.notice.as_deref(),
+            Some(SaveError::WorkerStopped.message())
         );
     }
 }

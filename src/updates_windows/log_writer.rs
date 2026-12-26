@@ -29,7 +29,13 @@ static WRITER: OnceLock<Option<Writer<bool>>> = OnceLock::new();
 
 // Set before initialization in the isolated handoff test child.
 #[cfg(test)]
-pub(super) static HANDOFF_TEST_ACK_WAIT: OnceLock<Duration> = OnceLock::new();
+pub(super) static HANDOFF_TEST_CHILD: OnceLock<()> = OnceLock::new();
+
+fn ack_wait(deadline: Option<Instant>, now: impl FnOnce() -> Instant) -> Duration {
+    deadline.map_or(ACK_WAIT, |end| {
+        ACK_WAIT.min(end.saturating_duration_since(now()))
+    })
+}
 
 struct Record<T> {
     line: String,
@@ -67,13 +73,11 @@ impl<T: Send + 'static> Writer<T> {
         if self.0.try_send(Record { line, ack }).is_ok()
             && let Some(receipt) = receipt
         {
-            let wait = ACK_WAIT;
             #[cfg(test)]
-            let wait = HANDOFF_TEST_ACK_WAIT.get().copied().unwrap_or(wait);
-            let wait = deadline.map_or(wait, |end| {
-                wait.min(end.saturating_duration_since(Instant::now()))
-            });
-            return receipt.recv_timeout(wait).ok();
+            if HANDOFF_TEST_CHILD.get().is_some() {
+                return receipt.recv().ok();
+            }
+            return receipt.recv_timeout(ack_wait(deadline, Instant::now)).ok();
         }
         None
     }
@@ -154,9 +158,9 @@ pub(super) fn queue_lock(directory: &Path) -> io::Result<File> {
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .open(directory.join(QUEUE_LOCK))?;
     #[cfg(test)]
-    if HANDOFF_TEST_ACK_WAIT.get().is_some() {
+    if HANDOFF_TEST_CHILD.get().is_some() {
         assert!(matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)));
-        std::io::stderr().write_all(b"R")?;
+        fs::write(directory.join("handoff-ready"), b"R")?;
     }
     // Only the background writer waits for the lock. Callers have their own ack deadline.
     file.lock()?;
@@ -236,6 +240,17 @@ mod tests {
             .env(ROOT, root)
             .env("LOCALAPPDATA", root);
         command
+    }
+
+    #[test]
+    fn acknowledgement_wait_respects_the_caller_deadline() {
+        let now = Instant::now();
+        let shorter = Duration::from_millis(20);
+        assert_eq!(ACK_WAIT, Duration::from_millis(75));
+        assert_eq!(ack_wait(None, || now), ACK_WAIT);
+        assert_eq!(ack_wait(Some(now + CALLER_BUDGET), || now), ACK_WAIT);
+        assert_eq!(ack_wait(Some(now + shorter), || now), shorter);
+        assert_eq!(ack_wait(Some(now), || now + shorter), Duration::ZERO);
     }
 
     #[test]

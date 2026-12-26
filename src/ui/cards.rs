@@ -30,8 +30,9 @@ pub fn settings_copy(name: &str, p: Palette) -> El {
 
 pub fn settings_title(name: &str, p: Palette) -> El {
     let role = roles::Role {
+        size: 13.0,
         lh: 19.0,
-        ..roles::NAV
+        ..roles::NAV.medium()
     };
     rune::text(name)
         .font(role.style())
@@ -44,7 +45,7 @@ pub fn settings_copy_with_title(title: El) -> El {
     col()
         .grow(1.0)
         .min_w(120.0)
-        .gap(roles::META_GAP)
+        .gap(super::kit::tokens::Space::X1)
         .child(title)
 }
 
@@ -134,6 +135,68 @@ mod soft_card_tests {
                         ),
                 ),
         )
+    }
+
+    #[test]
+    fn settings_labels_wrap_clear_of_the_control_in_both_themes() {
+        const TITLE: &str = "Automatically stop recordings after everyone leaves the meeting";
+        const HELP: &str = "Keep the notes when recording stops.";
+        let view = |p: &Palette, _: &mut Cx<Palette>| {
+            col()
+                .w_full()
+                .child(
+                    settings_row(false)
+                        .key("short")
+                        .child(settings_copy("Keep audio", *p)),
+                )
+                .child(
+                    settings_row(true)
+                        .child(settings_copy(TITLE, *p).child(roles::META.wrap(HELP, p.soft)))
+                        .child(rune::el().key("control").size(120.0, 30.0).fill(p.card)),
+                )
+        };
+        for dark in [false, true] {
+            let p = super::super::theme::palette(dark);
+            for width in [1320.0, 360.0] {
+                let mut rt = rune::Runtime::with_text(
+                    p,
+                    view,
+                    (width, 400.0),
+                    rune::Env::default(),
+                    text_system(),
+                );
+                rt.frame(0.0);
+                let nodes = rt.elements();
+                let label = |value: &str| {
+                    nodes
+                        .iter()
+                        .find(|e| !e.exiting && e.text.as_deref() == Some(value))
+                        .unwrap()
+                };
+                let title = label(TITLE);
+                let help = label(HELP);
+                let style = title.text_style.as_ref().unwrap();
+                assert_eq!(style.family.as_deref(), Some("Figtree"));
+                assert_eq!(
+                    (style.size, style.weight, style.line_height),
+                    (13.0, 500.0, 19.0)
+                );
+                assert_eq!(title.text_color, Some(p.ink));
+                assert_eq!(help.text_color, Some(p.soft));
+                assert_eq!(help.rect[1] - title.rect[1] - title.rect[3], 1.0);
+                assert_eq!(title.rect[3] > 19.0, width == 360.0);
+                assert_eq!(rt.presented("short").unwrap().0[3], 44.0);
+                let [cx, cy, cw, ch] = rt.presented("control").unwrap().0;
+                assert!(cx >= 0.0 && cx + cw <= width && cy >= 0.0 && cy + ch <= 400.0);
+                for line in [title, help] {
+                    let [x, y, w, h] = line.rect;
+                    assert!(
+                        !line.text_cut && x >= 0.0 && x + w <= width && y >= 0.0 && y + h <= 400.0
+                    );
+                    assert!(x + w <= cx || y + h <= cy);
+                }
+            }
+        }
     }
 
     #[test]

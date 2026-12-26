@@ -6,6 +6,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub const INTERRUPTED: &str = "Part of this recording may be missing.";
+
+pub fn stale_notes_notice(m: &Meeting) -> Option<&'static str> {
+    matches!(
+        m.notes_freshness.summary,
+        super::notes::freshness::Freshness::Stale { .. }
+    )
+    .then_some("These notes were made before the transcript changed.")
+}
+
 fn with_who(point: &Point) -> String {
     match point.who.as_deref().filter(|w| !w.is_empty()) {
         Some(who) => format!("{} ({who})", point.text),
@@ -58,6 +68,14 @@ fn bullets<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
 /// The AI notes: title, a facts line, then each section that has something in it.
 pub fn notes_markdown(m: &Meeting) -> String {
     let mut out = format!("# {}\n", m.title);
+    if m.interrupted {
+        out.push_str(&format!("\n{INTERRUPTED}\n"));
+    }
+    if let Some(notice) = stale_notes_notice(m) {
+        out.push('\n');
+        out.push_str(notice);
+        out.push('\n');
+    }
     let mut facts = Vec::new();
     if let Some(at) = m.started {
         facts.push(at.format("%a %-d %b %Y, %H:%M").to_string());
@@ -228,6 +246,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: "Ask about the survey".into(),
             lines: Default::default(),
@@ -235,7 +254,7 @@ mod tests {
             minutes: Some(42),
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         }
     }
 
@@ -253,6 +272,19 @@ mod tests {
             todos_markdown(&meeting()),
             "- [ ] Send the survey results (Maya Chen, due Friday)\n- [ ] Draft the shorter step three\n"
         );
+    }
+
+    #[test]
+    fn stale_notes_are_marked_once_below_the_title() {
+        let mut m = meeting();
+        let notice = "These notes were made before the transcript changed.";
+        assert!(!notes_markdown(&m).contains(notice));
+        m.notes_freshness.summary = crate::core::notes::freshness::Freshness::Stale {
+            made_from: "previous".into(),
+        };
+        let text = notes_markdown(&m);
+        assert_eq!(text.lines().nth(2), Some(notice));
+        assert_eq!(text.matches(notice).count(), 1);
     }
 
     #[test]

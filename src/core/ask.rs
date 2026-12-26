@@ -55,6 +55,7 @@ pub struct Prompt {
     pub(super) stable: String,
     pub(super) live_notes: Option<String>,
     pub(super) live_transcript: Option<String>,
+    pub(super) coverage: super::ask_all::inline::Coverage,
     /// Saved lines picked for the last question only. They stay out of the stable hash, and every
     /// turn sends its own.
     pub(super) matching_lines: Option<String>,
@@ -72,6 +73,7 @@ impl From<String> for Prompt {
             stable,
             live_notes: None,
             live_transcript: None,
+            coverage: Default::default(),
             matching_lines: None,
             history: Vec::new(),
             left_out: 0,
@@ -84,6 +86,7 @@ impl Prompt {
             stable,
             live_notes: None,
             live_transcript: None,
+            coverage: Default::default(),
             matching_lines: None,
             left_out: left_out(history),
             history: history.to_vec(),
@@ -348,7 +351,8 @@ fn meeting_prompt(rules: &str, meeting: &Meeting, messages: &[Message]) -> Promp
 Conversation so far (answer the last message from Me):
 
 ",
-            meeting.summary_raw, meeting.transcript_raw
+            meeting.selected_summary_raw(),
+            meeting.transcript_raw
         ),
         messages,
     )

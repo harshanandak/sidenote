@@ -2,7 +2,7 @@ use crate::core::failure::{AtStage, Stage};
 use serde::Deserialize;
 use std::{
     collections::BTreeSet,
-    fs::{self, OpenOptions},
+    fs,
     io::{self, BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream},
     path::PathBuf,
@@ -70,6 +70,11 @@ pub fn log_process(message: &str) {
 
 /// Append a content-free diagnostic to the existing app log.
 pub fn log(message: &str) {
+    #[cfg(feature = "desktop")]
+    if crate::desktop::startup::on_window_thread() {
+        let _ = crate::desktop::startup::enqueue(None, message.to_owned());
+        return;
+    }
     #[cfg(target_os = "linux")]
     if crate::service::role() != crate::service::DeviceRole::Full || crate::service::active() {
         let _ = crate::operations::record(
@@ -135,17 +140,21 @@ fn native_service_tick() -> io::Result<()> {
     failure.map_or(Ok(()), Err)
 }
 pub(crate) fn log_at(path: &std::path::Path, message: &str) {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let line = format!(
-            "{} listener: {message}\n",
-            chrono::Local::now().format("%Y-%m-%dT%H:%M:%S")
-        );
-        let _ = file.write_all(line.as_bytes());
-    }
+    let line = format!(
+        "{} listener: {message}\n",
+        chrono::Local::now().format("%Y-%m-%dT%H:%M:%S")
+    );
+    let _ = append_log(path.to_owned(), line);
 }
+
+pub(crate) fn append_log(path: PathBuf, line: String) -> io::Result<()> {
+    #[cfg(feature = "desktop")]
+    if crate::desktop::startup::on_window_thread() {
+        return crate::desktop::startup::enqueue(Some(path), line);
+    }
+    crate::core::app_log::append(&path, line.as_bytes())
+}
+
 pub(crate) fn pipeline(meeting_id: Option<&str>) -> io::Result<()> {
     let root = crate::core::state_dir();
     let hex = crate::core::meetings_dir();
@@ -200,6 +209,14 @@ fn generate_meeting_with_override(
             && let Some(meeting) = crate::core::meeting_parts::read(&crate::core::state_dir(), id)?
         {
             for part in meeting.parts.iter().take(meeting.requested_parts) {
+                if meeting.parts.len() == 1
+                    && !meeting.ended_in_hex()
+                    && crate::core::notes::queue::interrupted(
+                        &crate::core::meeting_parts::inputs(&crate::core::state_dir()).join(id),
+                    )
+                {
+                    continue;
+                }
                 crate::core::meeting_router::jobs::enqueue_automatic(&part.id)
                     .map_err(io::Error::other)?;
             }
@@ -1402,7 +1419,7 @@ mod pipeline_tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("listener.lock");
         let open = || {
-            OpenOptions::new()
+            fs::OpenOptions::new()
                 .create(true)
                 .truncate(false)
                 .read(true)

@@ -10,6 +10,7 @@ use crate::ui::{
         list_row::{ListRowState, ListRowVariant, list_row},
         tokens::{Elevation, Radius, Size, Space, corner, row_height},
     },
+    list::flat,
     nav, roles, tasks, teams,
     theme::Palette,
     widgets::{
@@ -61,6 +62,39 @@ pub(in crate::ui) fn close_detail(s: &mut State, tx: &mut Tx) -> bool {
     true
 }
 
+/// Keeps the open card through a refresh whose list cannot be trusted.
+pub(in crate::ui) fn hold_detail(s: &mut State) {
+    let Some(id) = s.people.detail.as_deref() else {
+        return;
+    };
+    let person = roster(s).into_iter().find(|person| key(&person.name) == id);
+    if person.is_some() {
+        s.people.held = person;
+    }
+}
+
+/// Closes the open card when a trusted list no longer has its person.
+pub(in crate::ui) fn close_vanished_detail(s: &mut State) {
+    s.people.held = None;
+    let Some(id) = s.people.detail.as_deref() else {
+        return;
+    };
+    if !roster(s).iter().any(|person| key(&person.name) == id) {
+        s.people.detail = None;
+    }
+}
+
+/// Moves focus to the search box unless it is somewhere that outlives the person `id`.
+pub(in crate::ui) fn focus_search_after(s: &State, id: &str, tx: &mut Tx) {
+    let kept = tx.focused_path().is_some()
+        && !tx.focus_within("people-panel")
+        && !tx.focus_within(&format!("person-{id}"));
+    if s.page() == nav::Page::People && !kept {
+        tx.focus("people-search", tx.focus_visible());
+        tx.scroll_into_view_in("people-scroll", "people-search");
+    }
+}
+
 fn person_meetings<'a>(
     meetings: &'a [Meeting],
     affiliations: &Affiliations,
@@ -96,7 +130,7 @@ fn recurring_meeting(history: &[&Meeting]) -> Option<String> {
     // Use the latest repeated title and count its other recorded occurrences.
     titles.into_iter().find_map(|title| {
         let count = counts[&key(title)];
-        (count > 1).then(|| format!("{title} +{}", count - 1))
+        (count > 1).then(|| format!("{} +{}", flat(title), count - 1))
     })
 }
 
@@ -216,6 +250,7 @@ fn wrap(role: roles::Role, text: impl Into<String>, ink: Color) -> El {
 }
 
 fn task_row(task: &TaskItem, p: Palette) -> El {
+    let title = flat(&task.title);
     let (mark, status_ink) = match (task.done, task.status) {
         (true, _) => (&icons::DONE, p.ok),
         (_, TaskStatus::Todo) => (&icons::CIRCLE, p.faint),
@@ -237,7 +272,7 @@ fn task_row(task: &TaskItem, p: Palette) -> El {
     if !task.manual && !task.meeting_title.is_empty() {
         meta = meta
             .child(roles::META.line("·", p.faint))
-            .child(roles::META.line(task.meeting_title.clone(), p.soft));
+            .child(roles::META.line(flat(&task.meeting_title), p.soft));
     }
     let id = task.meeting_id.clone();
     let index = task.index;
@@ -254,7 +289,7 @@ fn task_row(task: &TaskItem, p: Palette) -> El {
                     .min_w(0.0)
                     .grow(1.0)
                     .gap(2.0)
-                    .child(wrap(roles::SMALL.medium(), &task.title, p.ink))
+                    .child(wrap(roles::SMALL.medium(), title.as_str(), p.ink))
                     .child(meta),
             ],
             ListRowVariant::Tall,
@@ -263,7 +298,7 @@ fn task_row(task: &TaskItem, p: Palette) -> El {
         )
         .px(Space::X0),
     )
-    .label(format!("Open the task: {}", task.title))
+    .label(format!("Open the task: {title}"))
     .focus_ring(1.0, 0.0, p.line)
     .hover(p.chip)
     .focus_fill(p.chip)
@@ -273,7 +308,7 @@ fn task_row(task: &TaskItem, p: Palette) -> El {
 
 fn meeting_row(meeting: &Meeting, today: NaiveDate, p: Palette) -> El {
     let id = meeting.id.clone();
-    let full = meeting.diary_title.clone();
+    let full = flat(&meeting.diary_title);
     let open = move |s: &mut State, tx: &mut Tx| s.select(&id, tx);
     let date = meeting.started.map(|d| short_day(d.date_naive(), today));
     pressable(
@@ -450,7 +485,6 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 3
                 .min_w(Space::X0)
         }));
     let name = person.name.clone();
-    let company_label = format!("Choose company for {name}");
     let edit_company = move |s: &mut State, _: &mut Tx| s.edit_person_company(&name);
     let (company_text, company_palette) = match company_name(s, person) {
         Some(company) => (company.to_string(), p),
@@ -460,13 +494,18 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 3
             ("No company".to_string(), faint)
         }
     };
+    let company_label = format!(
+        "Choose company for {}. Current company: {company_text}",
+        person.name
+    );
     let company = button(
-        company_text,
+        company_text.clone(),
         "person-card-company",
         ButtonRole::Ghost,
         company_palette,
     )
     .label(company_label)
+    .help(company_text)
     .button_disabled(s.company_edit_blocked())
     .on_press(edit_company.clone())
     .on_key(plain_enter(edit_company));
@@ -625,12 +664,13 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 3
 }
 
 pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
-    let people = roster(s);
-    let person = s
-        .people
-        .detail
-        .as_ref()
-        .and_then(|id| people.iter().find(|person| key(&person.name) == *id));
+    let people = super::cached_roster(s);
+    let person = s.people.detail.as_ref().and_then(|id| {
+        people
+            .iter()
+            .chain(&s.people.held)
+            .find(|person| key(&person.name) == *id)
+    });
     let mut pages = s.people.history_pages.borrow_mut();
     let selected = person.and(s.people.detail.as_deref());
     if pages.person.as_deref() != selected {
@@ -650,24 +690,32 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
     let layout = pane_layout(width, s.app_h.get(), narrow, body.is_some());
     let covering = layout.list.is_none();
     s.people.covering.set(covering);
-    let list_w = layout.list.map_or(width, |list| list.width);
+    let held = pane_layout(width, s.app_h.get(), narrow, true)
+        .list
+        .map(|list| {
+            let left = ((width - Size::PAGE_MAX) / 2.0).max(0.0);
+            list.width - left - 2.0 * Size::PAGE_GUTTER
+        });
     let mut hidden_menus = Vec::new();
     let list_layer = if covering {
         &mut hidden_menus
     } else {
         &mut *layer
     };
-    let list = list(s, k, p, list_w, &people, card_edit, list_layer);
+    let list = list(
+        s,
+        k,
+        p,
+        (width, held, body.is_some()),
+        &people,
+        card_edit,
+        list_layer,
+    );
     let list = if covering {
         // Keep the list's scroll and focus targets mounted beneath the covering detail.
         list.opacity(0.0).inert().a11y_hidden()
     } else {
         list
-    };
-    let scroll = if covering {
-        DETAIL_SCROLL
-    } else {
-        "people-scroll"
     };
     let primary = col()
         .key("people-primary")
@@ -675,7 +723,7 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
         .min_h(0.0)
         .min_w(0.0)
         .child(list)
-        .child(ask::overlay(s, k, p, scroll, layer));
+        .child(ask::overlay(s, k, p, layer));
     let detail = layout.detail.zip(body).map(|(detail, body)| {
         let close_action = |s: &mut State, tx: &mut Tx| {
             if !close_detail(s, tx) {
@@ -717,8 +765,7 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
                 roles::META.line(if team { "Team" } else { "Person" }, p.faint)
             })
             .child(close_btn);
-        let scroll = ask::detail_scroll(s, body, DETAIL_SCROLL, covering);
-        // A new person gets a fresh viewport without changing the Ask scroll scope.
+        let scroll = crate::ui::widgets::scroll(body, DETAIL_SCROLL);
         let person_key = selected.unwrap_or("team-editor");
         let viewport = col().key(person_key).grow(1.0).min_h(0.0);
         let panel = col()
@@ -735,7 +782,9 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
                 rune::memo::layout_with("people-scroll", |rect| rect[3]).unwrap_or_default();
             panel.w_full().h(height).absolute(0.0, 0.0)
         } else {
-            pane_edge(panel, p).w(detail.width).fill(p.card)
+            pane_edge(panel, p, "people-roster")
+                .w(detail.width)
+                .fill(p.card)
         }
     });
     let page = row()

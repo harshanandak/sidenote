@@ -18,7 +18,11 @@ const STARTED_MS: u64 = 1_765_262_400_000;
 
 #[derive(Default)]
 struct Recorder {
+    ended: bool,
+    finishing: AtomicBool,
+    stops: std::sync::atomic::AtomicUsize,
     silent: AtomicBool,
+    saving: Option<(u64, bool)>,
     paused: AtomicBool,
     stopped: AtomicBool,
     refuses: bool,
@@ -57,6 +61,12 @@ impl Recorder {
 }
 
 impl RecorderBackend for Recorder {
+    fn capture_ended(&self, _: &RecordingId) -> bool {
+        self.ended
+    }
+    fn saving_progress(&self, _: &RecordingId) -> Option<(u64, bool)> {
+        self.saving
+    }
     fn kind(&self) -> BackendKind {
         BackendKind::Native
     }
@@ -75,13 +85,16 @@ impl RecorderBackend for Recorder {
     }
 
     fn stop(&self, id: &RecordingId) -> Result<StopReport, RecorderError> {
+        self.stops.fetch_add(1, Ordering::SeqCst);
         if let Some(held) = &self.held_stop {
             let _ = held.lock().unwrap().recv();
         }
         self.set(&self.stopped, true)?;
         Ok(StopReport {
             id: id.clone(),
-            duration_ms: Some(754_000),
+            duration_ms: Some(self.saving.map_or(754_000, |(ms, _)| ms)),
+            capture_interrupted: false,
+            capture_unclosed: false,
             no_speech: false,
         })
     }
@@ -101,6 +114,9 @@ impl RecorderBackend for Recorder {
     fn status(&self) -> Result<RecorderStatus, RecorderError> {
         if self.stopped.load(Ordering::SeqCst) {
             return Ok(RecorderStatus::Idle);
+        }
+        if self.finishing.load(Ordering::SeqCst) {
+            return Ok(RecorderStatus::Finishing(RecordingId::new(PART).unwrap()));
         }
         let made = self.started_part();
         let (id, started_at_ms) = made.map_or((PART, STARTED_MS), |(id, at)| (id, *at));
@@ -161,6 +177,7 @@ fn sample(status: RecordingStatus) -> Face {
         in_captures: false,
         meeting: Some("nub-meeting".into()),
         silent: false,
+        saving_failed: false,
         busy: false,
         stopping: false,
         off: None,
@@ -530,3 +547,289 @@ mod questions;
 mod sharing;
 #[path = "tray_tests.rs"]
 mod tray_menu;
+
+mod blocked_stop {
+    use super::*;
+    use sidenote_recorder::{
+        Chunk, LanguageHint, Source, TranscribeError, Transcriber, Transcript,
+        capture::{AudioSource, FixtureSource, SourceEvent},
+        session::{NativeRecorder, SourcePair},
+    };
+    use std::sync::mpsc;
+
+    const CUT_SHORT: &str = "The recording was cut short. Audio saved up to that point is kept. If the microphone stays on, restart Sidenote.";
+
+    struct Silent;
+
+    impl Transcriber for Silent {
+        fn id(&self) -> &str {
+            "fixture"
+        }
+        fn supports(&self, _: &str) -> bool {
+            true
+        }
+        fn transcribe(
+            &mut self,
+            _: &Chunk<'_>,
+            _: &LanguageHint,
+        ) -> Result<Transcript, TranscribeError> {
+            Ok(Transcript::default())
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Fault {
+        BlockedClose,
+        BlockedCapture,
+        FailedDevice,
+    }
+
+    struct Held {
+        audio: FixtureSource,
+        fault: Fault,
+        arrived: mpsc::Sender<()>,
+        release: mpsc::Receiver<()>,
+    }
+
+    impl Held {
+        fn wait(&self) {
+            let _ = self.arrived.send(());
+            let _ = self.release.recv_timeout(Duration::from_secs(45));
+        }
+    }
+
+    impl AudioSource for Held {
+        fn source(&self) -> Source {
+            Source::Microphone
+        }
+        fn recv(&mut self, timeout: Duration) -> SourceEvent {
+            let event = self.audio.recv(timeout);
+            match self.fault {
+                Fault::BlockedCapture if event == SourceEvent::Ended => self.wait(),
+                Fault::FailedDevice if event == SourceEvent::Ended => {
+                    let _ = self.arrived.send(());
+                    return SourceEvent::Failed("device unplugged".into());
+                }
+                _ => {}
+            }
+            event
+        }
+        fn stop(&mut self) {
+            self.audio.stop();
+        }
+    }
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            if self.fault == Fault::BlockedClose {
+                self.wait();
+            }
+        }
+    }
+
+    fn exercise(fault: Fault, notice: &str) {
+        let mut s = recording(false);
+        let (arrived, waiting) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let mut mic = Some(Held {
+            audio: FixtureSource::new(Source::Microphone, 16_000, &vec![0.2; 32_000], 1600),
+            fault,
+            arrived,
+            release: held,
+        });
+        let recorder = Arc::new(NativeRecorder::with_factories(
+            core::meetings_dir(),
+            Box::new(|| Ok(Box::new(Silent))),
+            Box::new(move |_, _| {
+                Ok(SourcePair {
+                    microphone: mic.take().map(|m| Box::new(m) as Box<dyn AudioSource>),
+                    system: None,
+                })
+            }),
+        ));
+        let id = recorder.start(&StartRequest::default()).unwrap();
+        let folder = core::meetings_dir().join(id.as_str());
+        let meeting = s.live.as_mut().unwrap().session.as_mut().unwrap();
+        meeting.id = "1765262400000-903".into();
+        meeting.parts[0].id = id.as_str().to_owned();
+        s.hex.native_recorder = Some(recorder.clone());
+        waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+        s.hex_record_stop(Some(id.as_str().to_owned()));
+        assert!(s.hex_stop_pending());
+        while s.hex_stop_pending() {
+            let event = s.events_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            s.apply_event(event);
+        }
+        let _ = release.send(());
+        assert_eq!(recorder.status().unwrap(), RecorderStatus::Idle);
+        assert!(!s.hex_stop_pending());
+        assert!(
+            s.live
+                .as_ref()
+                .is_none_or(|live| live.phase != Phase::Recording)
+        );
+        assert_eq!(s.notice.as_deref(), Some(notice));
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(folder.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["status"], "interrupted");
+        assert_eq!(manifest["microphone"]["samples"], 32_000);
+        assert!(
+            std::fs::metadata(folder.join("microphone.wav"))
+                .unwrap()
+                .len()
+                >= 64_000
+        );
+    }
+
+    #[test]
+    fn stop_with_blocked_close_keeps_audio_and_warns() {
+        let _scoped = crate::test_paths::scoped();
+        exercise(Fault::BlockedClose, CUT_SHORT);
+    }
+
+    #[test]
+    fn stop_with_blocked_capture_keeps_audio_and_warns() {
+        let _scoped = crate::test_paths::scoped();
+        exercise(Fault::BlockedCapture, CUT_SHORT);
+    }
+
+    #[test]
+    fn stop_after_a_device_error_says_audio_may_be_missing() {
+        let _scoped = crate::test_paths::scoped();
+        exercise(
+            Fault::FailedDevice,
+            "Part of the recording may be missing. The saved audio is kept.",
+        );
+    }
+
+    fn stop_log() -> Vec<String> {
+        std::fs::read_to_string(core::log_path())
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.split_once("recorder stop "))
+            .map(|(_, event)| event.to_owned())
+            .collect()
+    }
+
+    fn paused_during_an_update() -> State {
+        let mut s = recording(false);
+        s.hex.native_recorder = None;
+        let live = s.live.as_mut().unwrap();
+        live.phase = Phase::Paused;
+        live.session.as_mut().unwrap().phase = SavedPhase::Paused;
+        s.updates.applying = true;
+        s
+    }
+
+    #[test]
+    fn generate_notes_with_nothing_recording_is_not_a_stop() {
+        let _scoped = crate::test_paths::scoped();
+        let mut s = paused_during_an_update();
+        s.meeting_generate_for("nub-meeting");
+        assert_eq!(
+            s.notice.as_deref(),
+            Some("Wait for the update to finish, then try again.")
+        );
+        assert_eq!(stop_log(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_refused_pill_stop_is_logged_even_when_the_meeting_looks_paused() {
+        let _scoped = crate::test_paths::scoped();
+        let mut s = paused_during_an_update();
+        s.meeting_generate_from("nub-meeting", crate::ui::hex::StopSource::Pill);
+        assert_eq!(
+            s.notice.as_deref(),
+            Some("Wait for the update to finish, then try again.")
+        );
+        let refused = [
+            "source=Pill received",
+            "source=Pill refused reason=updating",
+        ];
+        assert_eq!(stop_log(), refused);
+    }
+
+    #[test]
+    fn generate_notes_while_recording_keeps_the_stop_wording() {
+        let _scoped = crate::test_paths::scoped();
+        let mut s = recording(false);
+        s.updates.applying = true;
+        s.meeting_generate_for("nub-meeting");
+        assert_eq!(
+            s.notice.as_deref(),
+            Some("Wait for the update to finish before stopping.")
+        );
+        let refused = [
+            "source=Page received",
+            "source=Page refused reason=updating",
+        ];
+        assert_eq!(stop_log(), refused);
+    }
+
+    #[test]
+    fn generate_notes_during_another_meetings_stop_is_not_a_stop() {
+        let _scoped = crate::test_paths::scoped();
+        let mut s = recording(false);
+        let (release, held) = mpsc::channel();
+        s.hex.native_recorder = Some(Arc::new(Recorder {
+            held_stop: Some(held.into()),
+            ..Default::default()
+        }));
+        s.meeting_generate_for("nub-meeting");
+        assert!(s.hex_stop_pending());
+        let refusals = || {
+            let log = stop_log();
+            log.iter().filter(|line| line.contains("refused")).count()
+        };
+        s.meeting_generate_for("1765262400000-904");
+        assert_eq!(
+            s.notice.as_deref(),
+            Some("Another recording is still stopping. Try again when it finishes.")
+        );
+        assert_eq!(refusals(), 0);
+        s.meeting_generate_for("nub-meeting");
+        assert_eq!(s.notice.as_deref(), Some("Stopping recording…"));
+        assert_eq!(refusals(), 1);
+        release.send(()).unwrap();
+    }
+
+    #[test]
+    fn stop_refusals_log_only_source_and_reason() {
+        let _scoped = crate::test_paths::scoped();
+        let mut s = recording(false);
+        s.hex_record_stop(Some("private-title/path".into()));
+        assert!(s.hex.error.unwrap().contains("changed"));
+        s.hex.native_recorder = Some(Arc::new(Recorder {
+            stopped: true.into(),
+            ..Default::default()
+        }));
+        s.hex_record_stop(None);
+        assert_eq!(s.hex.error, Some("No built-in recording is active."));
+        let (release, held) = mpsc::channel();
+        s.hex.native_recorder = Some(Arc::new(Recorder {
+            held_stop: Some(held.into()),
+            ..Default::default()
+        }));
+        s.hex_record_stop(Some(PART.into()));
+        s.hex_record_stop(Some(PART.into()));
+        release.send(()).unwrap();
+        let log = std::fs::read_to_string(core::log_path()).unwrap();
+        let events: Vec<_> = log
+            .lines()
+            .filter_map(|line| line.split_once("recorder stop ").map(|(_, event)| event))
+            .collect();
+        for reason in ["changed", "inactive", "pending"] {
+            let expected = format!("source=Page refused reason={reason}");
+            assert!(
+                events
+                    .windows(2)
+                    .any(|pair| pair[0] == "source=Page received" && pair[1] == expected)
+            );
+        }
+        assert!(
+            events
+                .iter()
+                .all(|line| !line.contains(PART) && !line.contains("private-title"))
+        );
+    }
+}

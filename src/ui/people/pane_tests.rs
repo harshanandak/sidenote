@@ -355,16 +355,16 @@ fn person_history() {
             rt.set_full_keyboard_access(false);
             rt.set_tab_visits_controls(false);
             tap(&mut rt, "people-search");
-            for key in [
-                Key::Text("Priya".into()),
-                Key::Tab,
-                Key::Tab,
-                Key::Tab,
-                Key::Enter,
-            ] {
+            for key in [Key::Text("Priya".into()), Key::Tab, Key::Tab] {
                 rt.key(key.into());
                 settle(&mut rt);
             }
+            assert!(focused(
+                &rt,
+                &format!("person-open-{}", name.to_lowercase())
+            ));
+            rt.key(Key::Enter.into());
+            settle(&mut rt);
         } else {
             assert!(rt.find("person-more-meetings-4").is_some());
             tap(&mut rt, &format!("person-open-{}", name.to_lowercase()));
@@ -481,16 +481,129 @@ fn person_history() {
     isolated_process::acknowledge_pass();
 }
 
+/// Compares right edges, because the Edit button grows leftwards when it turns into Close.
+#[test]
+fn opening_and_closing_the_team_pane_moves_nothing_on_the_page() {
+    for width in [1536.0, 1320.0] {
+        let mut rt = fixture(width, 900.0);
+        crate::ui::people::tap_menu_item(&mut rt, "people-teams");
+        settle(&mut rt);
+        let place = |rt: &Runtime<State>| {
+            [
+                "team-edit-0",
+                "people-title",
+                "people-meta",
+                "settings-tabs",
+                "people-search",
+                "people-grouping",
+            ]
+            .map(|key| {
+                let [x, y, w, _] = rt
+                    .presented(key)
+                    .unwrap_or_else(|| panic!("missing {key} at {width}"))
+                    .0;
+                [(x + w).round(), y.round()]
+            })
+        };
+        let before = place(&rt);
+        let press = |rt: &mut Runtime<State>, key: &str, step: &str| {
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            for frame in 0..30 {
+                rt.frame(if frame == 0 { 0.0 } else { 1.0 / 30.0 });
+                assert_eq!(place(rt), before, "{step} frame {frame} at {width}");
+            }
+        };
+        press(&mut rt, "team-edit-0", "opening");
+        settle(&mut rt);
+        assert_eq!(place(&rt), before, "open at {width}");
+        let panel = rt.presented("people-panel").unwrap().0;
+        for rect in before {
+            assert!(rect[0] <= panel[0], "{rect:?} under {panel:?}");
+        }
+        press(&mut rt, "people-panel-close", "closing");
+        settle(&mut rt);
+        assert!(rt.presented("people-panel").is_none());
+        assert_eq!(place(&rt), before, "closed at {width}");
+    }
+}
+
+/// The pane opens beside the list from an 820 px window, and with the sidebar open from 780 px of
+/// page. Below that it covers the list.
+#[test]
+fn the_people_header_keeps_its_place_at_medium_widths() {
+    for (page_w, sidebar, beside) in [
+        (819.0, false, false),
+        (820.0, false, true),
+        (1070.0, false, true),
+        (779.0, true, false),
+        (780.0, true, true),
+        (900.0, true, true),
+    ] {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.state.sidebar_open.set(sidebar);
+        let nav_w = ui::nav::width(&rt.state);
+        rt.set_viewport((page_w + nav_w, 900.0), 1.0);
+        settle(&mut rt);
+        assert_eq!(rt.state.app_w.get() - ui::nav::width(&rt.state), page_w);
+        crate::ui::people::tap_menu_item(&mut rt, "people-teams");
+        settle(&mut rt);
+        let place = |rt: &Runtime<State>| {
+            [
+                "people-title",
+                "people-meta",
+                ui::nav::TITLEBAR_NEW_MEETING,
+                "settings-tab-0",
+            ]
+            .map(|key| {
+                let [x, y, ..] = rt
+                    .presented(key)
+                    .unwrap_or_else(|| panic!("missing {key} at {page_w}"))
+                    .0;
+                [x.round(), y.round()]
+            })
+        };
+        let before = place(&rt);
+        tap(&mut rt, "team-edit-0");
+        settle(&mut rt);
+        let panel = rt.presented("people-panel").unwrap().0;
+        assert_eq!(rt.state.people.covering.get(), !beside, "at {page_w}");
+        if beside {
+            assert_eq!(place(&rt), before, "open at {page_w}");
+            let search = rt.presented("people-search").unwrap().0;
+            assert!(
+                search[0] + search[2] <= panel[0],
+                "{search:?} under {panel:?}"
+            );
+        }
+        tap(&mut rt, "people-panel-close");
+        settle(&mut rt);
+        assert!(rt.presented("people-panel").is_none());
+        assert_eq!(place(&rt), before, "closed at {page_w}");
+    }
+}
+
 #[test]
 fn team_editor_advanced_toggle_keeps_name_focus_and_text() {
     let mut rt = fixture(1320.0, 900.0);
-    tap(&mut rt, "people-teams");
+    crate::ui::people::tap_menu_item(&mut rt, "people-teams");
     tap(&mut rt, "team-edit-0");
     rt.update(|s, tx| {
         s.tasks.team_name = TextEdit::new("Draft team");
         tx.focus("team-name", true);
     });
     settle(&mut rt);
+    assert!(focused(&rt, "team-name"));
+    tap(&mut rt, "people-grouping");
+    assert!(rt.find("people-teams").is_some());
+    assert_eq!(rt.state.tasks.team_name.text, "Draft team");
+    rt.key(Key::Escape.into());
+    settle(&mut rt);
+    assert!(rt.find("people-teams").is_none());
+    assert_eq!(rt.state.tasks.team_name.text, "Draft team");
+    tap(&mut rt, "team-name");
     assert!(focused(&rt, "team-name"));
     for advanced in [true, false] {
         rt.update(|s, _| {
@@ -507,7 +620,7 @@ fn team_editor_advanced_toggle_keeps_name_focus_and_text() {
 #[test]
 fn team_editor_footer_buttons_are_natural_width_inside_panel() {
     let mut rt = fixture(1320.0, 900.0);
-    tap(&mut rt, "people-teams");
+    crate::ui::people::tap_menu_item(&mut rt, "people-teams");
     tap(&mut rt, "team-edit-0");
     rt.update(|s, _| {
         if let Some(editor) = &mut s.people.team_editor {
@@ -922,6 +1035,45 @@ fn unsure_fixture(width: f32, height: f32) -> (tempfile::TempDir, Runtime<State>
     rt.on_key = Some(ui::on_key);
     settle(&mut rt);
     (root, rt)
+}
+
+#[test]
+fn chooser_names_the_person_and_full_current_company_at_both_widths() {
+    let (root, mut rt) = unsure_fixture(1320.0, WHOLE_LIST_HEIGHT);
+    open_person(&mut rt, "jamie");
+    let long = "Cedar".repeat(32);
+    for company in [None, Some("Cedar"), Some(long.as_str())] {
+        if let Some(name) = company {
+            let store = core::TaskStore::new(root.path().to_path_buf());
+            store.update_org("cedar", |o| o.name = name.into()).unwrap();
+            rt.update(|s, _| {
+                s.orgs = store.orgs_snapshot().unwrap();
+                s.companies.data = Companies::link(
+                    root.path(),
+                    "Jamie",
+                    core::companies::LinkIntent::Assign("cedar".into()),
+                    None,
+                )
+                .unwrap();
+            });
+        }
+        let expected = format!(
+            "Choose company for Jamie. Current company: {}",
+            company.unwrap_or("No company")
+        );
+        for width in [1320.0, 360.0] {
+            rt.set_viewport((width, 820.0), 1.0);
+            settle(&mut rt);
+            assert_eq!(
+                rt.elements()
+                    .iter()
+                    .find(|el| el.key.as_deref() == Some("person-card-company"))
+                    .and_then(|el| el.label.as_deref()),
+                Some(expected.as_str()),
+                "width {width}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1442,6 +1594,7 @@ fn person_pane_to_close_unseen_wording_opens_memory_without_writing() {
     tap(&mut rt, "person-to-close-accept-other");
     assert!(rt.state.on_memory());
     assert_eq!(rt.state.memory.cursor.as_deref(), Some("other"));
+    ui::memory::wait_for_workers(&mut rt);
     assert_eq!(
         store.load().unwrap().proposals[0].status,
         core::memory::ProposalStatus::Pending
@@ -1469,10 +1622,6 @@ fn person_pane_shows_failed_memory_export_until_one_works() {
     let _ = std::fs::remove_file(&export);
     std::fs::create_dir_all(&export).unwrap();
     tap(&mut rt, "person-to-close-accept-p1");
-    assert_eq!(
-        store.load().unwrap().proposals[0].status,
-        core::memory::ProposalStatus::Accepted
-    );
     assert!(
         rt.state
             .notice
@@ -1485,20 +1634,27 @@ fn person_pane_shows_failed_memory_export_until_one_works() {
 
     ui::memory::wait_for_workers(&mut rt);
     settle(&mut rt);
+    assert_eq!(
+        store.load().unwrap().proposals[0].status,
+        core::memory::ProposalStatus::Accepted
+    );
     rt.update(|s, _| {
         s.memory.notice = None;
         s.memory.comment_for = Some("another-suggestion".into());
     });
     std::fs::remove_dir(&export).unwrap();
     tap(&mut rt, "person-to-close-accept-p2");
-    assert_eq!(
-        store.load().unwrap().proposals[1].status,
-        core::memory::ProposalStatus::Accepted
-    );
     assert!(export.is_file());
     assert_eq!(rt.state.notice, None);
     assert_eq!(rt.state.memory.notice, None);
     assert_eq!(count_visible(&rt, "person-to-close-notice"), 0);
+
+    ui::memory::wait_for_workers(&mut rt);
+    settle(&mut rt);
+    assert_eq!(
+        store.load().unwrap().proposals[1].status,
+        core::memory::ProposalStatus::Accepted
+    );
 }
 
 #[test]
@@ -1612,4 +1768,88 @@ fn person_pane_to_close_follows_knowledge_base_aliases_but_not_shared_ones() {
     assert!(rt.state.on_memory());
     assert_eq!(rt.state.memory.person.as_deref(), Some("Avery Reed"));
     assert!(rt.state.memory.person_matches(&["Avery R".to_owned()]));
+}
+
+#[test]
+fn person_pane_puts_meeting_titles_on_one_line() {
+    ui::list::assert_titles_on_one_line(
+        &[
+            "Supplier catch up",
+            "Open Supplier catch up",
+            "Supplier catch up +1",
+        ],
+        |_| {},
+        |s, _| {
+            let p = ui::theme::palette(true);
+            let meeting = &s.meetings[0];
+            let often = super::recurring_meeting(&[meeting, meeting]).unwrap();
+            rune::col()
+                .child(super::meeting_row(meeting, date(0).date_naive(), p))
+                .child(super::task_row(&s.tasks.all[0], p))
+                .child(ui::roles::META.wrap(often, p.soft))
+        },
+    );
+}
+
+#[test]
+fn roster_reuses_unchanged_inputs_and_tracks_in_place_edits() {
+    use super::super::{cached_roster_with, roster};
+    let mut rt = fixture(1320.0, 820.0);
+    rt.update(|s, _| {
+        seed(
+            s,
+            "Tavi Vale",
+            "Studio",
+            &["Brief"; 5],
+            "tavi@studio.example",
+        );
+        let builds = std::cell::Cell::new(0);
+        let draw = |s: &State| {
+            cached_roster_with(s, |s| {
+                builds.set(builds.get() + 1);
+                roster(s)
+            })
+        };
+        let first = draw(s);
+        assert!(!first.is_empty());
+        draw(s);
+        draw(s);
+        assert_eq!(builds.get(), 1);
+        let change = |s: &mut State, edit: fn(&mut State)| {
+            let before = builds.get();
+            edit(s);
+            let next = draw(s);
+            assert_eq!(builds.get(), before + 1);
+            assert!(std::rc::Rc::ptr_eq(&next, &draw(s)));
+            next
+        };
+        let next = change(s, |s| s.meetings[0].summary.people.push("Miro Venn".into()));
+        assert!(next.iter().any(|p| p.name == "Miro Venn"));
+        change(s, |s| s.meetings[0].id.push('2'));
+        change(s, |s| s.meetings[0].device = Some("other".into()));
+        change(s, |s| s.meetings[0].started = None);
+        change(s, |s| s.tasks.teams.teams[0].name.push('2'));
+        change(s, |s| s.tasks.all[0].done = !s.tasks.all[0].done);
+        change(s, |s| {
+            s.tasks.all.iter_mut().find(|t| !t.done).unwrap().owner = Some("Miro Venn".into())
+        });
+        change(s, |s| s.people.affiliations.your_name.push('Z'));
+        change(s, |s| s.config.team_domains.push("studio.example".into()));
+        change(s, |s| s.companies.data.catalog.people.clear());
+        change(s, |s| {
+            s.people
+                .prefs
+                .people_sides
+                .insert("tavi vale".into(), core::people::Side::External);
+        });
+        change(s, |s| {
+            s.people
+                .prefs
+                .people_existing_meetings
+                .as_mut()
+                .unwrap()
+                .insert("local/3".into());
+        });
+        assert!(change(s, |s| s.people.prefs.people_since_ms = None).is_empty());
+    });
 }

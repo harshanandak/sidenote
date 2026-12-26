@@ -27,6 +27,24 @@ pub fn read(root: &Path, meetings: &[Meeting]) -> BTreeMap<String, Job> {
             .map(|m| m.id.as_str()),
     )
 }
+/// A catalog scan can start before admission reads a newer receipt for the same meeting.
+pub(super) fn reconcile_progress(
+    root: &Path,
+    current: &BTreeMap<String, Job>,
+    scanned: &mut BTreeMap<String, Job>,
+) {
+    for (id, job) in scanned {
+        if job.state == JobState::Queued
+            && current
+                .get(id)
+                .is_some_and(|old| old.state == JobState::Running)
+            && let Some(latest) = core::notes::status_record(root, id)
+        {
+            *job = latest;
+        }
+    }
+}
+
 pub fn is_failure(state: &JobState) -> bool {
     matches!(
         state,
@@ -61,11 +79,12 @@ fn summary_message(job: &Job, selected: Option<Helper>) -> String {
         JobState::NoHelper => "Choose Claude Code in Settings, then press Write summary. Your transcript is saved.".into(),
         JobState::NeedsClick => "Generate notes when you are ready. Your transcript is saved.".into(),
         JobState::Queued if job.waiting_for_transcript() => "Waiting for the transcript before writing the summary.".into(),
-        JobState::Queued => "Waiting for another summary to finish.".into(),
+        JobState::Queued => "Summary queued.".into(),
         JobState::Running => running_message(job.updated_at),
         JobState::HelperUnavailableOnLinux => core::notes::LINUX_HELPER_UNAVAILABLE.into(),
         JobState::HelperMissing => format!("{name} was not found on this PC. Install {name}, then choose it in Settings. Your transcript is saved."),
         JobState::InputBlocked => "Restore the original notes receipt, prepared transcript, or recording state files and give Sidenote read access. Your saved notes are kept.".into(),
+        JobState::BackendError { .. } if job.transcript_unavailable() => job.recording_reason().unwrap_or_default().into(),
         JobState::BackendError { next_try_ms, .. } => {
             let command = match helper { Some(Helper::Claude) => "claude", Some(Helper::Codex) => "codex", Some(Helper::OpenCode) => "opencode", None => "your agent" };
             let retry = next_try_ms.and_then(chrono::DateTime::from_timestamp_millis).map(|t| format!(" Sidenote tries again at {}.", t.with_timezone(&chrono::Local).format("%H:%M"))).unwrap_or_else(|| " Press Try again when you are ready.".into());
@@ -205,10 +224,32 @@ fn before_notes(session: &core::meeting_parts::Meeting) -> bool {
     session.phase != core::meeting_parts::Phase::Ended || session.parts.is_empty()
 }
 
+pub(super) fn pending_sessions(root: &Path) -> Option<std::collections::HashSet<String>> {
+    let (sessions, _) = core::meeting_parts::list_undamaged(root).ok()?;
+    Some(
+        sessions
+            .into_iter()
+            .filter(before_notes)
+            .map(|session| session.id)
+            .collect(),
+    )
+}
+
 pub fn job(s: &State, m: &Meeting) -> Option<Job> {
     if session(s, &m.id).as_ref().is_some_and(before_notes) {
         return None;
     }
+    saved_job(s, m)
+}
+
+pub(super) fn list_job(s: &State, m: &Meeting) -> Option<Job> {
+    if s.pending_sessions.contains(&m.id) {
+        return None;
+    }
+    saved_job(s, m)
+}
+
+fn saved_job(s: &State, m: &Meeting) -> Option<Job> {
     if m.device.is_some() || (!m.has_summary() && !m.draft_raw.is_empty()) {
         return None;
     }
@@ -348,21 +389,13 @@ fn phase_banner(s: &State, id: &str, phase: Phase, p: Palette) -> Option<Meeting
         }
         Phase::Off => Some(
             button("Meeting summary settings", "notes-state-settings", p)
-                .on_press(State::open_ai_notes),
+                .on_press(State::open_ai_notes_from_page),
         ),
         _ if failed => Some(request_button(
             "Try again",
             id,
             Request::TryAgain,
             "notes-state-retry",
-            s,
-            p,
-        )),
-        _ if can_request => Some(request_button(
-            "Generate notes",
-            id,
-            Request::MakeNotes,
-            "notes-state-make",
             s,
             p,
         )),
@@ -382,7 +415,7 @@ fn phase_banner(s: &State, id: &str, phase: Phase, p: Palette) -> Option<Meeting
                     .filter(|_| failed)
                     .map(|error| roles::SMALL.wrap(error, p.warn).role("alert")),
             ),
-        generates: override_short || (phase == Phase::Requested && can_request),
+        generates: override_short || failed,
         error: false,
         progress: false,
     })
@@ -394,6 +427,9 @@ pub(super) fn multipart_banner(
     p: Palette,
 ) -> Option<MeetingBanner> {
     let id = &session.id;
+    if s.notes_blocked_by_parts(id) {
+        return None;
+    }
     let meeting = s.meetings.iter().find(|m| m.id == *id);
     let phase = phase_for(s, id, Some(session), meeting);
     if phase == Phase::Job {
@@ -414,6 +450,12 @@ pub(in crate::ui) fn job_in_progress(s: &State, m: &Meeting) -> bool {
     job(s, m).is_some_and(|job| matches!(job.state, JobState::Queued | JobState::Running))
 }
 
+/// Whether the banner says this meeting is ready for notes, even without a saved transcript export.
+pub(in crate::ui) fn ready_to_generate(s: &State, m: &Meeting) -> bool {
+    matches!(meeting_phase(s, m), Phase::Job | Phase::Idle)
+        && job(s, m).is_some_and(|job| job.state == JobState::NeedsClick)
+}
+
 pub(in crate::ui) fn job_running(s: &State, m: &Meeting) -> bool {
     !s.pending_notes_submissions.contains_key(&m.id)
         && job(s, m).is_some_and(|job| job.state == JobState::Running)
@@ -430,7 +472,7 @@ pub(in crate::ui) struct MeetingBanner {
 
 fn job_banner_generates(job: &Job) -> bool {
     match job.state {
-        JobState::NeedsClick | JobState::TooLong { .. } => true,
+        JobState::TooLong { .. } => true,
         JobState::HelperMissing
         | JobState::BackendError { .. }
         | JobState::HelperAuth { .. }
@@ -446,6 +488,9 @@ fn job_banner_generates(job: &Job) -> bool {
 
 pub(in crate::ui) fn meeting_banner(s: &State, m: &Meeting, p: Palette) -> Option<MeetingBanner> {
     let id = &m.id;
+    if s.notes_blocked_by_parts(id) || super::meeting::transcribe_again::notes_blocked(s, m) {
+        return None;
+    }
     match meeting_phase(s, m) {
         Phase::Job | Phase::Idle => {
             let job = local_job(s, m)?;
@@ -594,20 +639,10 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
                     ButtonRole::Secondary,
                     p,
                 )
-                .on_press(|s: &mut State| s.open_ai_notes()),
+                .on_press(State::open_ai_notes_from_page),
             )
         }
-        JobState::NeedsClick => {
-            has_action = true;
-            buttons = buttons.child(request_button(
-                "Generate notes",
-                id,
-                Request::MakeNotes,
-                "notes-state-make",
-                s,
-                p,
-            ))
-        }
+        JobState::BackendError { .. } if job.transcript_unavailable() => {}
         JobState::HelperMissing
         | JobState::BackendError { .. }
         | JobState::HelperAuth { .. }
@@ -620,7 +655,7 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
                     ButtonRole::Secondary,
                     p,
                 )
-                .on_press(|s: &mut State| s.open_ai_notes()),
+                .on_press(State::open_ai_notes_from_page),
             )
         }
         JobState::BadOutput => {
@@ -1151,6 +1186,52 @@ mod tests {
         assert!(!can_use_codex(&job, &[(Helper::Codex, true)]));
     }
     #[test]
+    fn unavailable_transcript_offers_retry_without_ai_tool_advice() {
+        use sidenote::core::notes::queue::{
+            ABANDONED, INTERRUPTED, MISSING_AUDIO, MISSING_TEXT, SHORT, UNAVAILABLE_TRANSCRIPT,
+        };
+        const ID: &str = "1800000000000-1";
+        fn view(s: &State, _: &mut rune::Cx<State>) -> El {
+            banner_for(
+                s,
+                ID,
+                &s.ai_notes.jobs[ID],
+                super::super::theme::palette(false),
+            )
+            .unwrap()
+        }
+        let _scoped = crate::test_paths::scoped();
+        for (reason, unavailable) in [
+            (ABANDONED, true),
+            (INTERRUPTED, true),
+            (MISSING_AUDIO, true),
+            (MISSING_TEXT, true),
+            (SHORT, true),
+            (UNAVAILABLE_TRANSCRIPT, true),
+            ("backend error", false),
+        ] {
+            let job: Job = serde_json::from_value(serde_json::json!({
+                "state": "backend_error", "request": "make_notes", "message": reason
+            }))
+            .unwrap();
+            assert_eq!(job.transcript_unavailable(), unavailable, "{reason}");
+            assert_eq!(job.retry_request(), Request::MakeNotes);
+            assert_eq!(message(&job, None) == reason, unavailable, "{reason}");
+            let mut state = State::new();
+            state.ai_notes.jobs.insert(ID.into(), job);
+            state.ai_notes.details.insert(ID.into());
+            let mut rt = rune::Runtime::new(state, view, (360.0, 480.0), rune::Env::default());
+            rt.frame(0.0);
+            assert!(rt.find("notes-state-retry").is_some(), "{reason}");
+            assert_eq!(
+                rt.find("notes-state-settings").is_none(),
+                unavailable,
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
     fn the_running_card_names_no_engine_and_no_timer() {
         let started = 1_800_000_000_000;
         for waited in [0, 59_000, 4 * 60_000] {
@@ -1302,6 +1383,33 @@ mod tests {
         }
     }
     #[test]
+    fn a_late_queued_scan_checks_the_current_receipt() {
+        let _scope = crate::test_paths::scoped();
+        let root = core::state_dir();
+        let jobs = root.join("local/notes-jobs");
+        std::fs::create_dir_all(&jobs).unwrap();
+        let id = "1800000000000-2";
+        let current = BTreeMap::from([(
+            id.to_owned(),
+            Job {
+                state: JobState::Running,
+                ..Job::queued()
+            },
+        )]);
+        let claim = std::fs::File::create(jobs.join(format!("{id}.lock"))).unwrap();
+        claim.lock().unwrap();
+        for (record, expected) in [
+            (r#"{"state":"running"}"#, JobState::Running),
+            (r#"{"state":"queued"}"#, JobState::Queued),
+        ] {
+            std::fs::write(jobs.join(format!("{id}.json")), record).unwrap();
+            let mut scanned = BTreeMap::from([(id.to_owned(), Job::queued())]);
+            reconcile_progress(&root, &current, &mut scanned);
+            assert_eq!(scanned[id].state, expected);
+        }
+    }
+
+    #[test]
     fn job_state_ignores_untrusted_message_text() {
         let raw = r#"{"state":"backend_error","next_try_ms":null,"exit":1,"helper":"codex","message":"PRIVATE MEETING TEXT","updated_at":2}"#;
         let job: Job = serde_json::from_str(raw).unwrap();
@@ -1311,6 +1419,7 @@ mod tests {
 
     #[test]
     fn idle_requested_and_needs_click_render_generate_notes_at_normal_width() {
+        let _scope = crate::test_paths::scoped();
         const ID: &str = "1800000000000-2";
         fn assert_generate(rt: &rune::Runtime<State>) {
             let texts: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
@@ -1320,7 +1429,7 @@ mod tests {
             let make = rt
                 .elements()
                 .into_iter()
-                .find(|e| e.key.as_deref() == Some("notes-state-make"))
+                .find(|e| !e.exiting && e.key.as_deref() == Some("meeting-generate"))
                 .unwrap();
             assert_eq!(make.label.as_deref(), Some("Generate notes"));
             assert!(
@@ -1336,19 +1445,24 @@ mod tests {
                 requested_parts: 1,
                 ..Default::default()
             };
-            multipart_banner(s, &session, super::super::theme::palette(false))
-                .unwrap()
-                .element
+            let p = super::super::theme::palette(false);
+            col()
+                .items_start()
+                .child(multipart_banner(s, &session, p).unwrap().element)
+                .children(super::super::live::generate_pill(s, p))
         }
         fn meeting_view(s: &State, _: &mut rune::Cx<State>) -> El {
             let m = s.meetings.iter().find(|m| m.id == ID).unwrap();
-            meeting_banner(s, m, super::super::theme::palette(false))
-                .unwrap()
-                .element
+            let p = super::super::theme::palette(false);
+            col()
+                .items_start()
+                .child(meeting_banner(s, m, p).unwrap().element)
+                .children(super::super::live::generate_pill(s, p))
         }
         let configured = || {
             let mut s = State::new();
             s.meetings.clear();
+            s.selected = Some(ID.into());
             s.ai_notes.settings = Some(core::notes::NotesSettings {
                 helper: Some(Helper::Claude),
                 enabled_at_ms: Some(1),
@@ -1356,8 +1470,17 @@ mod tests {
             });
             s
         };
+        let mut initial = configured();
+        let mut live = super::super::live::Live::scene(super::super::live::Phase::Making, None);
+        live.session = Some(core::meeting_parts::Meeting {
+            id: ID.into(),
+            phase: core::meeting_parts::Phase::Ended,
+            requested_parts: 1,
+            ..Default::default()
+        });
+        initial.live = Some(live);
         let mut rt = rune::Runtime::new(
-            configured(),
+            initial,
             multipart_view,
             (480.0, 240.0),
             rune::Env::default(),
@@ -1369,6 +1492,11 @@ mod tests {
         let folder = temp.path().join(ID);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
+        std::fs::write(
+            folder.join("english-transcript.md"),
+            "[00:00] Them: Northwind",
+        )
+        .unwrap();
         let mut state = configured();
         state.meetings.push(Meeting::load_pending(&folder).unwrap());
         state.ai_notes.jobs.insert(

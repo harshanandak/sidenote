@@ -1,4 +1,4 @@
-use super::{is_local, parse_base_url};
+use super::{LocalRuntime, is_local, parse_base_url};
 use std::{
     io::Read,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -65,6 +65,38 @@ impl Resolver for Loopback {
 pub enum Failure {
     Unreachable,
     Incompatible,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscoveredRuntime {
+    pub runtime: LocalRuntime,
+    pub base_url: &'static str,
+    pub models: Vec<String>,
+}
+
+pub fn discover_local_runtimes() -> Vec<DiscoveredRuntime> {
+    discover_with(&LocalRuntime::ALL, DefaultConnector::default)
+}
+
+fn discover_with<C: Connector>(
+    runtimes: &[LocalRuntime],
+    mut connector: impl FnMut() -> C,
+) -> Vec<DiscoveredRuntime> {
+    let mut found = Vec::new();
+    for &runtime in runtimes {
+        let base_url = runtime.base_url();
+        let Some(endpoint) = Endpoint::local(base_url) else {
+            continue;
+        };
+        if let Ok(models) = probe_with(&endpoint, None, connector()) {
+            found.push(DiscoveredRuntime {
+                runtime,
+                base_url,
+                models,
+            });
+        }
+    }
+    found
 }
 
 pub fn probe(endpoint: &Endpoint, current: Option<&str>) -> Result<Vec<String>, Failure> {
@@ -297,5 +329,129 @@ mod tests {
         }
         expected[63] = "model-064".into();
         assert_eq!(read("model-064"), expected);
+    }
+
+    #[derive(Debug)]
+    struct PortFixture(&'static [(u16, Option<&'static [u8]>)]);
+
+    impl Connector for PortFixture {
+        type Out = FixtureTransport;
+
+        fn connect(
+            &self,
+            details: &ConnectionDetails,
+            _: Option<()>,
+        ) -> Result<Option<Self::Out>, Error> {
+            assert_eq!(details.uri.path(), "/v1/models");
+            assert!(details.addrs.iter().all(|addr| addr.ip().is_loopback()));
+            assert!(!details.addrs.is_empty());
+            assert!(details.config.proxy().is_none());
+            assert_eq!(
+                details.config.timeouts().global,
+                Some(std::time::Duration::from_secs(2))
+            );
+            let port = details.uri.port_u16().unwrap_or(80);
+            let response = self
+                .0
+                .iter()
+                .find_map(|(p, r)| (*p == port).then_some(*r))
+                .flatten()
+                .ok_or(Error::Timeout(details.timeout.reason))?;
+            Ok(Some(FixtureTransport {
+                buffers: LazyBuffers::new(2048, 2048),
+                response,
+            }))
+        }
+    }
+
+    #[test]
+    fn discover_local_runtimes_returns_all_available_loopback_servers() {
+        const ALL_UP: &[(u16, Option<&[u8]>)] = &[
+            (
+                11434,
+                Some(b"HTTP/1.1 200 OK\r\nContent-Length: 28\r\n\r\n{\"data\":[{\"id\":\"llama3.2\"}]}"),
+            ),
+            (
+                1234,
+                Some(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 30\r\n\r\n{\"data\":[{\"id\":\"qwen2.5-7b\"}]}",
+                ),
+            ),
+            (
+                8080,
+                Some(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 30\r\n\r\n{\"data\":[{\"id\":\"gemma-3-4b\"}]}",
+                ),
+            ),
+        ];
+        assert_eq!(
+            discover_with(&LocalRuntime::ALL, || PortFixture(ALL_UP)),
+            vec![
+                DiscoveredRuntime {
+                    runtime: LocalRuntime::Ollama,
+                    base_url: LocalRuntime::Ollama.base_url(),
+                    models: vec!["llama3.2".into()],
+                },
+                DiscoveredRuntime {
+                    runtime: LocalRuntime::LmStudio,
+                    base_url: LocalRuntime::LmStudio.base_url(),
+                    models: vec!["qwen2.5-7b".into()],
+                },
+                DiscoveredRuntime {
+                    runtime: LocalRuntime::LlamaCpp,
+                    base_url: LocalRuntime::LlamaCpp.base_url(),
+                    models: vec!["gemma-3-4b".into()],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn discover_local_runtimes_skips_unreachable_and_incompatible_but_keeps_empty() {
+        const PARTIAL: &[(u16, Option<&[u8]>)] = &[
+            (
+                11434,
+                Some(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"data\":[]}"),
+            ),
+            (1234, None),
+            (
+                8080,
+                Some(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /other\r\nContent-Length: 0\r\n\r\n"),
+            ),
+        ];
+        assert_eq!(
+            discover_with(&LocalRuntime::ALL, || PortFixture(PARTIAL)),
+            vec![DiscoveredRuntime {
+                runtime: LocalRuntime::Ollama,
+                base_url: LocalRuntime::Ollama.base_url(),
+                models: vec![],
+            }]
+        );
+
+        const BAD_JSON: &[(u16, Option<&[u8]>)] = &[
+            (
+                11434,
+                Some(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n"),
+            ),
+            (
+                1234,
+                Some(b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n{\"error\":\"nope\"}"),
+            ),
+            (
+                8080,
+                Some(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 30\r\n\r\n{\"data\":[{\"id\":\"gemma-3-4b\"}]}",
+                ),
+            ),
+        ];
+        assert_eq!(
+            discover_with(&LocalRuntime::ALL, || PortFixture(BAD_JSON)),
+            vec![DiscoveredRuntime {
+                runtime: LocalRuntime::LlamaCpp,
+                base_url: LocalRuntime::LlamaCpp.base_url(),
+                models: vec!["gemma-3-4b".into()],
+            }]
+        );
+        assert_eq!(discover_with(&[], || PortFixture(&[])), vec![]);
     }
 }

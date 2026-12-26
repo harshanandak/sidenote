@@ -1,5 +1,7 @@
 mod orphans;
 pub use orphans::{Availability, Orphan};
+mod wiring;
+pub use wiring::{SweepContext, SweepReport, check_availability};
 
 use super::{
     Clip, Kind,

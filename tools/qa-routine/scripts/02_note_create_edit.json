@@ -2,7 +2,6 @@
   "events": [
     { "t": 0.2, "type": "tap", "key": "nav-meetings" },
     { "t": 0.5, "type": "tap", "key": "meeting-1793678400000-1" },
-    { "t": 0.8, "type": "tap", "key": "notes-inspector-open" },
     { "t": 1.4, "type": "tap", "key": "personal-open" },
     { "t": 1.8, "type": "tap", "key": "personal-input" },
     { "t": 2.0, "paste": "# QA Routine Note\nInitial token: QA_MD_TOKEN_V1" },

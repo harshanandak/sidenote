@@ -43,13 +43,18 @@ fn saved(id: &str) -> Vec<Highlight> {
 fn transcript(s: &State, _: &mut Cx<State>) -> El {
     let live = s.live.as_ref().unwrap();
     let feed = live.feed.lock().unwrap();
-    transcript_rows(live, &feed, palette())
+    rune::col()
+        .w_full()
+        .h_full()
+        .scroll(rune::ScrollSpec { stick_bottom: true })
+        .child(transcript_rows(live, &feed, palette()))
 }
 
 fn say(s: &State, seconds: u64, words: &str) {
     let mut feed = s.live.as_ref().unwrap().feed.lock().unwrap();
     feed.lines.push(LiveLine {
         seconds,
+        subsec_ms: None,
         you: true,
         speaker: None,
         text: words.into(),
