@@ -200,6 +200,28 @@ pub fn recovery_pending(root: &Path) -> io::Result<bool> {
     Ok(!intents.is_subset(&outcomes))
 }
 
+pub(super) struct Publication {
+    pub stamp: String,
+    pub digest: blake3::Hash,
+}
+
+impl Mutation {
+    fn publish(&self, path: &Path) -> io::Result<Option<Publication>> {
+        if self.file == FileKind::Projects && !self.create_only {
+            return store_io::write(path, &self.after).map(|()| None);
+        }
+        let bytes = serde_json::to_vec_pretty(&self.after)?;
+        Ok(
+            store_io::publish_artifact(path, &bytes, !self.create_only, true)?.map(|stamp| {
+                Publication {
+                    stamp,
+                    digest: blake3::hash(&bytes),
+                }
+            }),
+        )
+    }
+}
+
 impl Store {
     pub fn new(root: PathBuf, meetings: PathBuf) -> Self {
         Self { root, meetings }
@@ -403,14 +425,10 @@ impl Store {
             &serde_json::to_vec(&value)?,
         )
     }
-    fn commit(&self, mutation: Mutation, entries: Vec<Entry>) -> io::Result<()> {
+    fn commit(&self, mutation: Mutation, entries: Vec<Entry>) -> io::Result<Option<Publication>> {
         if entries.is_empty() {
             let path = self.source(&mutation.meeting, &mutation.file)?;
-            return if mutation.create_only {
-                store_io::publish(&path, &serde_json::to_vec_pretty(&mutation.after)?)
-            } else {
-                store_io::write(&path, &mutation.after)
-            };
+            return mutation.publish(&path);
         }
         let sequence = self
             .intents()?
@@ -434,7 +452,7 @@ impl Store {
         )?;
         self.land(&intent)
     }
-    fn land(&self, intent: &Intent) -> io::Result<()> {
+    fn land(&self, intent: &Intent) -> io::Result<Option<Publication>> {
         let stores: BTreeSet<_> = intent
             .entries
             .iter()
@@ -450,7 +468,7 @@ impl Store {
         };
         let current = self.read(&path)?;
         if current.as_ref() == Some(&intent.mutation.after) {
-            return self.finish(intent, true);
+            return self.finish(intent, true).map(|()| None);
         }
         if current != intent.mutation.before {
             self.finish(intent, false)?;
@@ -464,20 +482,17 @@ impl Store {
                 ));
             }
         }
-        if intent.mutation.create_only {
-            store_io::publish(&path, &serde_json::to_vec_pretty(&intent.mutation.after)?)?;
-        } else {
-            store_io::write(&path, &intent.mutation.after)?;
-        }
+        let publication = intent.mutation.publish(&path)?;
         sync_state::settle_fence();
-        self.finish(intent, true)
+        self.finish(intent, true)?;
+        Ok(publication)
     }
     fn recover_locked(&self) -> io::Result<usize> {
         let mut recovered = 0;
         for intent in self.intents()? {
             if self.outcome(&intent)?.is_none() {
                 match self.land(&intent) {
-                    Ok(()) => recovered += 1,
+                    Ok(_) => recovered += 1,
                     Err(e) if self.outcome(&intent)?.is_some() => {
                         let _ = e;
                     }
@@ -500,15 +515,24 @@ impl Store {
         summary: &Value,
         create_only: bool,
     ) -> io::Result<()> {
+        self.publish_summary_stamped(meeting, summary, create_only)
+            .map(drop)
+    }
+    pub(super) fn publish_summary_stamped(
+        &self,
+        meeting: &str,
+        summary: &Value,
+        create_only: bool,
+    ) -> io::Result<Option<Publication>> {
         self.publish_summary_inner(meeting, summary, create_only, None, false)
     }
 
-    pub fn publish_replaced_summary(
+    pub(super) fn publish_replaced_summary(
         &self,
         meeting: &str,
         summary: &Value,
         edit_consent: Option<&str>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<Publication>> {
         self.publish_summary_inner(meeting, summary, false, edit_consent, true)
     }
 
@@ -519,7 +543,7 @@ impl Store {
         create_only: bool,
         edit_consent: Option<&str>,
         check_edits: bool,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<Publication>> {
         let _lock = self.lock()?;
         super::DeviceSettings::load_in(&self.root)?;
         self.recover_locked()?;
@@ -679,6 +703,7 @@ impl Store {
             },
             vec![entry],
         )
+        .map(drop)
     }
     fn entries_locked(&self) -> io::Result<Vec<Entry>> {
         let mut out = vec![];
@@ -820,7 +845,8 @@ impl Store {
                 create_only: false,
             },
             vec![undo.clone()],
-        )?;
+        )
+        .map(drop)?;
         Ok(undo)
     }
     pub fn recent(&self) -> io::Result<Vec<Row>> {
