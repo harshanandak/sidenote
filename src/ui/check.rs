@@ -15,7 +15,7 @@ use super::{
     theme::Palette,
     widgets::{
         badge, dot, hairline, heading, label, link, notice_bar, page_notices, pane_edge, pane_open,
-        panel_frame, panel_top, pressable, quiet_button, spaced_caps, split_geometry,
+        panel_frame, panel_top_beside_ask, pressable, quiet_button, spaced_caps, split_geometry,
     },
 };
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate};
@@ -1288,7 +1288,8 @@ fn brief(s: &State, k: &Kit, r: &DailyCheck, p: Palette) -> El {
         );
         if let Some(Some(key)) = targets.get(n) {
             let key = key.clone();
-            line_row = line_row.child(
+            line_row = line_row.child(super::ask::keep_caret(
+                s,
                 pressable(roles::CONTROL.icon_label("Open \u{203a}", p.ink))
                     .key(format!("brief-open-{n}"))
                     .label(format!("Open the finding for line {}", n + 1))
@@ -1298,7 +1299,7 @@ fn brief(s: &State, k: &Kit, r: &DailyCheck, p: Palette) -> El {
                     .radius(crate::ui::kit::tokens::corner(6.0))
                     .hover(p.chip)
                     .on_press(move |s: &mut State| s.open_finding(&key)),
-            );
+            ));
         }
         c = c.child(line_row);
     }
@@ -1463,7 +1464,7 @@ fn finding_row(s: &State, r: &DailyCheck, i: usize, lay: Lay, p: Palette) -> El 
     } else if at_cursor {
         line = line.fill(p.chip).outline(1.0, 0.0, p.line);
     }
-    line
+    super::ask::keep_caret(s, line)
 }
 
 fn group_head(name: &str, n: usize, ink: rune::Color, p: Palette) -> El {
@@ -2602,7 +2603,7 @@ fn finding_panel(
     } else {
         "Diary"
     };
-    let top = panel_top("Finding", back, overlay, |s| s.close_finding(), p);
+    let top = panel_top_beside_ask(s, "Finding", back, overlay, |s| s.close_finding(), p);
     let hint = if overlay {
         el()
     } else {

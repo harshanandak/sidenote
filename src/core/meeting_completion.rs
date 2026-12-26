@@ -142,7 +142,7 @@ pub fn clear_summary(root: &Path, stop: &Stop) -> io::Result<Option<Record>> {
 /// Reopen Stops whose accepted summary request has not been settled yet.
 pub fn pending_summaries(root: &Path) -> io::Result<Vec<Record>> {
     let mut pending = Vec::new();
-    for meeting in meeting_parts::list(root)? {
+    for meeting in meeting_parts::list_undamaged(root)?.0 {
         if meeting.ended_in_hex() || meeting.pending_start_ms.is_some() {
             continue;
         }

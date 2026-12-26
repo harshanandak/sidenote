@@ -386,6 +386,18 @@ fn keep_question_focus(s: &mut State, tx: &mut Tx) {
     tx.focus_when_shown("ask-input", tx.focus_visible());
 }
 
+/// While the question box has the caret, a mouse press on `control` leaves it there.
+pub(super) fn keep_caret(s: &State, control: El) -> El {
+    control.preserve_focus_on_press(s.question.focused)
+}
+
+/// Drops focus, unless the question box still has the caret.
+pub(super) fn blur_other(tx: &mut Tx) {
+    if !tx.focus_within("ask-input") {
+        tx.blur();
+    }
+}
+
 fn submit(s: &mut State, question: &str, tx: &mut Tx) {
     s.send(question);
     keep_question_focus(s, tx);

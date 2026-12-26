@@ -188,6 +188,31 @@ pub fn pause_failed_submission(
 }
 
 pub fn list(root: &Path) -> io::Result<Vec<Meeting>> {
+    list_with(root, Err)
+}
+
+/// [`list`] without the records whose own content is damaged, and whether there were any.
+/// A folder or file that cannot be read now is still an error, so callers can try again.
+/// Never use it to decide that a recording is unowned or safe to delete.
+pub fn list_undamaged(root: &Path) -> io::Result<(Vec<Meeting>, bool)> {
+    let mut damaged = false;
+    let meetings = list_with(root, |error| {
+        if !matches!(
+            error.kind(),
+            io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+        ) {
+            return Err(error);
+        }
+        damaged = true;
+        Ok(())
+    })?;
+    Ok((meetings, damaged))
+}
+
+fn list_with(
+    root: &Path,
+    mut unreadable: impl FnMut(io::Error) -> io::Result<()>,
+) -> io::Result<Vec<Meeting>> {
     let directory = root.join("local/meeting-parts");
     let entries = match file_reads::dir_iter(&directory) {
         Ok(entries) => entries,
@@ -199,8 +224,10 @@ pub fn list(root: &Path) -> io::Result<Vec<Meeting>> {
         let p = entry?.path();
         if p.extension().is_some_and(|e| e == "json") {
             let id = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            if let Some(m) = read(root, id)? {
-                result.push(m);
+            match read(root, id) {
+                Ok(Some(m)) => result.push(m),
+                Ok(None) => {}
+                Err(error) => unreadable(error)?,
             }
         }
     }
