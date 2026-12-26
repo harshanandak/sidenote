@@ -13,7 +13,7 @@ pub(crate) fn startup(message: &str) {
 }
 
 pub(super) fn maintain() {
-    let _ = rotate(&crate::core::state_dir().join("sidenote.log"), LIMIT);
+    let _ = rotate(&crate::core::log_path(), LIMIT);
 }
 
 fn open(path: &Path, append: bool, create: bool) -> io::Result<File> {
@@ -71,6 +71,9 @@ fn replace(file: &mut File, bytes: &[u8]) -> io::Result<()> {
 
 /// Keep the active inode stable for writers already waiting on its lock.
 fn rotate(path: &Path, limit: usize) -> io::Result<()> {
+    if fs::symlink_metadata(path)?.len() <= limit as u64 {
+        return Ok(());
+    }
     let mut current = open(path, false, false)?;
     current.try_lock()?;
     let len = current.metadata()?.len();
