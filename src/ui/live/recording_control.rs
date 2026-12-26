@@ -1455,6 +1455,7 @@ mod tests {
             Env::default(),
             TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
+        rt.frame(0.0);
         rt.settle_all();
         rt.frame(0.0);
         rt
@@ -1613,6 +1614,71 @@ mod tests {
             "empty region was {}",
             region.rect[3]
         );
+    }
+
+    #[test]
+    fn long_live_transcript_builds_a_window_and_follows_only_at_bottom() {
+        let wrapped = "An invented sentence about a blue garden gate. ".repeat(9);
+        let lines = (0..4000)
+            .map(|i| {
+                (
+                    i,
+                    true,
+                    if i % 3 == 0 {
+                        wrapped.as_str()
+                    } else {
+                        "Short."
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut rt = tabbed_live(&lines);
+        rt.update(|_, tx| tx.scroll_into_view("live-view-transcript"));
+        settle_transcript(&mut rt);
+        TRANSCRIPT_BUILDS.set(0);
+        click(&mut rt, "live-view-transcript");
+        let builds = TRANSCRIPT_BUILDS.get();
+        assert!((1..512).contains(&builds), "{builds} row builds");
+        let append = |rt: &mut Runtime<State>| {
+            rt.update(|s, _| {
+                let live = s.live.as_mut().unwrap();
+                let mut feed = live.feed.lock().unwrap();
+                let seconds = feed.lines.len() as u64;
+                feed.lines.push(LiveLine {
+                    seconds,
+                    you: true,
+                    speaker: None,
+                    text: format!("New words at {seconds}"),
+                });
+                feed.version += 1;
+                live.shown_version = feed.version;
+            });
+            settle_transcript(rt);
+        };
+        assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(true));
+        append(&mut rt);
+        assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(true));
+        let last = transcript_element(&rt, "live-line-4000-true-false-0");
+        assert!(last.visible[3] >= last.rect[3] - 0.5 && last.rect[3] > 0.0);
+        rt.update(|_, tx| tx.scroll_to_y(TRANSCRIPT_SCROLL, 2000.0));
+        settle_transcript(&mut rt);
+        assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(false));
+        let anchor = rt
+            .elements()
+            .into_iter()
+            .find(|el| {
+                !el.exiting
+                    && el.visible[3] > 0.0
+                    && el
+                        .key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("live-line-"))
+            })
+            .unwrap();
+        append(&mut rt);
+        assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(false));
+        let after = transcript_element(&rt, anchor.key.as_deref().unwrap());
+        assert!((after.rect[1] - anchor.rect[1]).abs() < 0.5);
     }
 
     #[test]
