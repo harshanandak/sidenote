@@ -1,6 +1,6 @@
 //! The recording seam. Sidenote's UI and listener talk to a [`RecorderBackend`],
-//! never to a concrete engine. The native recorder (`session::NativeRecorder`) and
-//! the opt-in Hex adapter (`src/recorder/hex_backend.rs` in the app) both implement it.
+//! never to a concrete engine. The native recorder
+//! (`session::NativeRecorder`) implements it.
 //!
 //! Frozen during Wave 1 (ADR 0011): changing this file needs the lead.
 

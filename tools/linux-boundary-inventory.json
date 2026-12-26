@@ -559,8 +559,6 @@
 
   "src/recorder.rs": "0860d736e2cf82c8f840f829d16f121df9fdf5c3522b87ab69a3f552a901396d",
 
-  "src/recorder/hex_backend.rs": "239893ac0c1dd0e00325ea605ee219be0ca8cdfc5ec97b526fe4d922116a4804",
-
   "src/response_time.rs": "ffc77eeb615ada46bf5d738cbce5ff86e6cfdeb46b48b31f033fcd1f11a2b311",
 
   "src/screen/attach.rs": "7ba52c5a032d7411e9bc90ef131573947bb7b33b4cfbc9c9e179103f553b5154",

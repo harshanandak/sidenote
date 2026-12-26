@@ -71,8 +71,7 @@ a time (the backend setting picks it; both use the same ID format and folder roo
 - `RecorderBackend` (`src/backend.rs`): `kind, availability, start(&StartRequest) ->
   RecordingId, stop(&RecordingId) -> StopReport, status() -> RecorderStatus,
   levels() -> Option<Levels>`. Implemented by the native recorder
-  (`session::NativeRecorder`, Wave 2) and by the app's Hex adapter
-  (`src/recorder/hex_backend.rs`).
+  (`session::NativeRecorder`, Wave 2). The unused Hex adapter was removed.
 - `Transcriber` (`src/transcriber.rs`): `id, supports(language), transcribe(&Chunk,
   &LanguageHint) -> Transcript`. Implemented by the `sidenote-asr` worker client
   (`asr_client.rs`), the app's ONNX Indic adapter (`src/recorder/onnx_transcriber.rs`,
@@ -137,7 +136,7 @@ and an English chunk to Parakeet in the same meeting.
 | `src/capture/loopback.rs` | W4 |
 | `src/echo.rs` | W5 |
 | `crates/sidenote-asr/src/*` | W6 |
-| `src/asr_client.rs`, app `src/recorder/hex_backend.rs`, `src/recorder/onnx_transcriber.rs` | W7 |
+| `src/asr_client.rs`, app `src/recorder/onnx_transcriber.rs` | W7 |
 | app `src/ui/live/pill.rs`, `src/ui/live/recording_control.rs`, `src/ui/ask.rs` | W8 (sidenote-214 B2) |
 | `src/session.rs`, app `src/ui/hex.rs` backend switch, settings | Wave 2 |
 

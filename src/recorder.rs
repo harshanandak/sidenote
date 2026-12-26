@@ -7,7 +7,6 @@
 
 pub use sidenote_recorder::{BackendKind, RecorderBackend, Transcriber};
 
-pub mod hex_backend;
 #[cfg(feature = "asr-runtime")]
 pub mod onnx_transcriber;
 
