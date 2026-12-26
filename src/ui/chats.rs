@@ -1631,7 +1631,7 @@ impl ScopeItem {
                 .children((!kind.is_empty()).then(|| roles::META.line(kind, p.faint))),
         )
         .key(self.key(s))
-        .role("radio")
+        .role("option")
         .checked(selected)
         .label(label)
         .radius(Radius::ROW)
@@ -1726,7 +1726,7 @@ fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
             .w_full()
             .h(n.min(SCOPE_VISIBLE) as f32 * SCOPE_HEIGHT)
             .key("chat-scope-list")
-            .role("radiogroup")
+            .role("listbox")
             .label("Chat scope")
             .scroll(rune::ScrollSpec {
                 stick_bottom: false,
@@ -2445,6 +2445,138 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         rt
+    }
+
+    #[test]
+    fn scope_menu_reaches_every_project_and_meeting_and_handles_empty_search() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "0");
+        for i in 0..30 {
+            let id = format!("item-{i:02}");
+            let name = format!("Harbour {i:02}");
+            add_scope_project(&mut state, &id, &name);
+            let mut m = meeting(&id);
+            m.title = name;
+            state.meetings.push(m);
+        }
+        state.start_new_chat(ChatScope::AllMeetings);
+        state.chats.scope_picker = true;
+        let mut rt = scope_picker_runtime(state, 1320.0);
+        let items = scope_items(&rt.state);
+        assert_eq!(items.len(), 61);
+        assert_eq!(items[0].scope(&rt.state), ChatScope::AllMeetings);
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("chat-scope-list"));
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("chat-scope-meeting-item-29").is_some());
+        for i in 0..30 {
+            rt.update(|s, _| s.chats.scope_filter = TextEdit::new(&format!("harbour {i:02}")));
+            rt.frame(0.0);
+            let found = scope_items(&rt.state);
+            assert_eq!(found.len(), 2);
+            for (index, kind) in ["proj", "meeting"].iter().enumerate() {
+                let key = format!("chat-scope-{kind}-item-{i:02}");
+                assert_eq!(found[index].key(&rt.state), key);
+                assert!(rt.find(&key).is_some());
+            }
+        }
+        rt.update(|s, _| s.chats.scope_filter = TextEdit::new("no such harbour"));
+        rt.frame(0.0);
+        assert!(rt.find("chat-scope-empty").is_some());
+        assert!(rt.find("chat-scope-list").is_none());
+    }
+
+    #[test]
+    fn scope_keyboard_returns_focus_and_preserves_the_draft() {
+        let _scoped = crate::test_paths::scoped();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "0");
+        add_scope_project(&mut state, "bay", "Bay");
+        state.meetings.push(meeting("pier"));
+        state.start_new_chat(ChatScope::AllMeetings);
+        state.chats.composer = TextEdit::new("Half a question");
+        let mut rt = scope_picker_runtime(state, 1320.0);
+        press(&mut rt, "chat-scope-toggle");
+        rt.key(rune::Key::Escape.into());
+        rt.frame(0.0);
+        assert!(!rt.state.chats.scope_picker);
+        rt.update(|_, tx| assert_eq!(tx.focused(), Some("chat-scope-toggle")));
+        rt.frame(1.0);
+        press(&mut rt, "chat-scope-toggle");
+        for key in [
+            rune::Key::Down,
+            rune::Key::Down,
+            rune::Key::Up,
+            rune::Key::Enter,
+        ] {
+            rt.key(key.into());
+            rt.frame(0.0);
+        }
+        assert_eq!(
+            rt.state.chats.active.as_ref().unwrap().meta.scope,
+            ChatScope::Project("bay".into())
+        );
+        assert_eq!(rt.state.chats.composer.text, "Half a question");
+        assert!(!rt.state.chats.scope_picker);
+    }
+
+    #[test]
+    fn scope_kinds_fit_beside_identical_long_names_in_both_themes() {
+        fn view<const DARK: bool>(s: &State, _: &mut rune::Cx<State>) -> El {
+            let p = theme::palette(DARK);
+            col()
+                .w_full()
+                .child(scope_picker_panel(s, &theme::kit(&p), p))
+        }
+        let _scoped = crate::test_paths::scoped();
+        for width in [360.0, 1320.0] {
+            for dark in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut state = state_in(dir.path(), "0");
+                let name = "Harbour lighthouse navigation workshop and shoreline review";
+                add_scope_project(&mut state, "bay", name);
+                let mut m = meeting("bay");
+                m.title = name.into();
+                state.meetings.push(m);
+                let mut rt = rune::Runtime::with_text(
+                    state,
+                    if dark { view::<true> } else { view::<false> },
+                    (width, 700.0),
+                    rune::Env::default(),
+                    rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+                );
+                rt.frame(0.0);
+                rt.settle_all();
+                rt.frame(0.0);
+                let elements = rt.elements();
+                let panel = elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some("chats-scope-picker"))
+                    .unwrap();
+                assert!(
+                    panel.rect[2] <= SCOPE_WIDTH
+                        && panel.rect[0] >= 0.0
+                        && panel.rect[0] + panel.rect[2] <= width
+                );
+                for kind in ["Project", "Meeting", "All notes"] {
+                    let label = elements
+                        .iter()
+                        .find(|e| e.text.as_deref() == Some(kind))
+                        .unwrap();
+                    assert!(!label.text_cut);
+                    assert!(label.rect[0] + label.rect[2] <= panel.rect[0] + panel.rect[2] + 0.5);
+                }
+                assert_eq!(
+                    elements
+                        .iter()
+                        .filter(|e| e.text.as_deref() == Some(name))
+                        .count(),
+                    2
+                );
+            }
+        }
     }
 
     #[test]
