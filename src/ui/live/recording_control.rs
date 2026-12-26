@@ -1439,6 +1439,14 @@ mod tests {
         rt.frame(0.0);
     }
 
+    /// Plays a second of real frames. `settle_all` sends a list that follows its end back to it,
+    /// so it cannot be used once a reader has scrolled away.
+    fn play_second(rt: &mut Runtime<State>) {
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
     fn tabbed_live(lines: &[(u64, bool, &str)]) -> Runtime<State> {
         crate::test_paths::isolate();
         let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
@@ -1653,10 +1661,10 @@ mod tests {
                 feed.version += 1;
                 live.shown_version = feed.version;
             });
-            settle_transcript(rt);
         };
         assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(true));
         append(&mut rt);
+        settle_transcript(&mut rt);
         assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(true));
         let last = transcript_element(&rt, "live-line-4000-true-false-0");
         assert!(last.visible[3] >= last.rect[3] - 0.5 && last.rect[3] > 0.0);
@@ -1672,7 +1680,7 @@ mod tests {
             } else {
                 rt.key(rune::Key::PageUp.into());
             }
-            settle_transcript(&mut rt);
+            play_second(&mut rt);
             assert_eq!(
                 rt.scroll_pinned(TRANSCRIPT_SCROLL),
                 Some(false),
@@ -1692,6 +1700,7 @@ mod tests {
                 })
                 .unwrap();
             append(&mut rt);
+            play_second(&mut rt);
             assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(false));
             let after = transcript_element(&rt, anchor.key.as_deref().unwrap());
             assert!((after.rect[1] - anchor.rect[1]).abs() < 0.5);
@@ -3352,7 +3361,7 @@ mod tests {
         rt.update(|_, tx| tx.focus(TRANSCRIPT_SCROLL, true));
         settle_transcript(&mut rt);
         rt.key(rune::Key::Home.into());
-        settle_transcript(&mut rt);
+        play_second(&mut rt);
         let paths = |rt: &Runtime<State>| {
             ["First retained line", "Second retained line"].map(|text| {
                 rt.elements()
@@ -3376,7 +3385,7 @@ mod tests {
             );
             feed.version += 1;
         });
-        settle_transcript(&mut rt);
+        play_second(&mut rt);
         assert!(transcript_element(&rt, TRANSCRIPT_SCROLL).focused);
         assert_eq!(paths(&rt), before);
         assert!(
