@@ -507,6 +507,7 @@ mod tests {
                     capture_errors,
                     s.annotations.capture_roots.clone(),
                 )),
+                text_stamps: Default::default(),
                 search_index: None,
                 short_recordings: None,
                 recent_meeting: None,
