@@ -732,6 +732,15 @@ impl State {
             Err(_) => self.companies.org_read_error = true,
         }
     }
+    pub(super) fn company_read_status(&self) -> Option<&'static str> {
+        if self.companies.read_error || self.companies.org_read_error {
+            Some("Could not read companies.")
+        } else if self.companies.reading || self.orgs_unread() || self.companies.migrating {
+            Some("Reading companies...")
+        } else {
+            None
+        }
+    }
     pub(super) fn load_missing_orgs(&mut self) {
         if !self.companies.read_error && self.orgs.orgs.is_empty() {
             self.reload_orgs();
@@ -2506,6 +2515,7 @@ mod tests {
             let mut data = refresh::Data::read(options);
             data.companies = companies;
             s.apply_event(Event::Refreshed(refresh::Result {
+                transcript: None,
                 generation: if stale {
                     generation.wrapping_sub(1)
                 } else {
@@ -2640,6 +2650,7 @@ mod tests {
             let options = s.refresh_options();
             let data = refresh::Data::read(options);
             s.apply_event(Event::Refreshed(refresh::Result {
+                transcript: None,
                 generation: mutation_generation().wrapping_sub(1),
                 options,
                 data: Some(Box::new(data)),
