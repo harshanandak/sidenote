@@ -378,6 +378,7 @@ pub(super) struct Data {
     pub search_index: Option<SearchCandidate>,
     pub short_recordings: Option<Vec<core::recording_guard::ShortRecording>>,
     pub recent_meeting: Option<(i64, core::ask_options::LiveSource)>,
+    pub pending_sessions: Option<std::collections::HashSet<String>>,
     pub notes_jobs: std::collections::BTreeMap<String, super::notes_status::Job>,
     pub retained: Vec<PathBuf>,
     pub temporary: bool,
@@ -579,6 +580,7 @@ impl Data {
             &core::meetings_dir(),
         ));
         let shared = shared.map(|seen| seen || meetings.iter().any(|m| m.device.is_some()));
+        let pending_sessions = super::notes_status::pending_sessions(&core::state_dir());
         let notes_jobs = super::notes_status::read(&core::state_dir(), &meetings);
         let pipeline = core::load_pipeline(&meetings);
         let store = core::TaskStore::default();
@@ -644,6 +646,7 @@ impl Data {
             note_catalog_read,
             search_index: None,
             short_recordings,
+            pending_sessions,
             notes_jobs,
             retained: scope.failed(),
             temporary: reads.temporary,
@@ -1230,6 +1233,7 @@ fn read_caught_with(read: impl FnOnce() -> Data + std::panic::UnwindSafe) -> (Da
                     meetings: vec![],
                     note_catalog_read: None,
                     search_index: None,
+                    pending_sessions: None,
                     notes_jobs: Default::default(),
                     retained: vec![core::meetings_dir(), core::peers_dir()],
                     temporary: false,

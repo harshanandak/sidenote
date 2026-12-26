@@ -510,6 +510,7 @@ mod tests {
                 search_index: None,
                 short_recordings: None,
                 recent_meeting: None,
+                pending_sessions: None,
                 notes_jobs: Default::default(),
                 retained: Vec::new(),
                 temporary: false,

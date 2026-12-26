@@ -98,9 +98,22 @@ pub(super) fn short_title(title: &str) -> String {
 /// Turns the home Ask's citations into Markdown links the thread can press: the short meeting
 /// title, then the time when there is one. An id that is not a known meeting stays plain text.
 pub(super) fn link_citations(answer: &str, meetings: &[Meeting]) -> String {
+    resolve_citations(answer, |id| meetings.iter().find(|m| m.id == id))
+}
+
+fn thread_citations(s: &State, answer: &str) -> String {
+    if s.page() != Page::Meetings || s.selected.is_some() {
+        return link_citations(answer, &s.meetings);
+    }
+    resolve_citations(answer, |id| {
+        s.list_meetings.get(id).and_then(|&i| s.meetings.get(i))
+    })
+}
+
+fn resolve_citations<'a>(answer: &str, lookup: impl Fn(&str) -> Option<&'a Meeting>) -> String {
     CITE.replace_all(answer, |c: &Captures| {
         let id = &c[1];
-        let Some(m) = meetings.iter().find(|m| m.id == id) else {
+        let Some(m) = lookup(id) else {
             return c[0].to_string();
         };
         let title = short_title(&m.title);
@@ -127,7 +140,7 @@ fn message(s: &State, k: &Kit, i: usize, m: &Message, p: Palette) -> El {
         let origin = key.clone();
         let all = s.ask_meeting_id().is_none() && !s.ask_current_live();
         Markdown::new(if all {
-            link_citations(&m.text, &s.meetings)
+            thread_citations(s, &m.text)
         } else {
             linkify(&m.text)
         })
@@ -281,7 +294,7 @@ fn streaming_message(s: &State, k: &Kit, p: Palette, run: &super::AskRun, citati
                 ),
                 || {
                     Markdown::new(if all {
-                        link_citations(head, &s.meetings)
+                        thread_citations(s, head)
                     } else {
                         linkify(head)
                     })
@@ -297,7 +310,7 @@ fn streaming_message(s: &State, k: &Kit, p: Palette, run: &super::AskRun, citati
                 },
             );
             let live = Markdown::new(if all {
-                link_citations(tail, &s.meetings)
+                thread_citations(s, tail)
             } else {
                 linkify(tail)
             })
@@ -313,7 +326,7 @@ fn streaming_message(s: &State, k: &Kit, p: Palette, run: &super::AskRun, citati
             col().w_full().child(done).child(live)
         }
         None => Markdown::new(if all {
-            link_citations(&run.text, &s.meetings)
+            thread_citations(s, &run.text)
         } else {
             linkify(&run.text)
         })
@@ -603,7 +616,7 @@ fn thread_tail(s: &State, k: &Kit, id: &str, p: Palette, citations: u64) -> Vec<
             let key = s.msg_key(s.saved.messages.len());
             let origin = key.clone();
             out.push(
-                Markdown::new(link_citations(&run.text, &s.meetings))
+                Markdown::new(thread_citations(s, &run.text))
                     .style(
                         MarkdownStyle::from_kit(k)
                             .text(p.ink)
@@ -730,7 +743,9 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
     if hidden {
         return Some(panel);
     }
-    let citations = {
+    let citations = if s.page() == Page::Meetings && s.selected.is_none() {
+        s.list_rev
+    } else {
         let mut hash = super::theme::Fnv::new();
         for meeting in &s.meetings {
             hash.text(&meeting.id);
