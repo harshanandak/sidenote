@@ -2906,7 +2906,11 @@ mod type_and_contrast_tests {
 
         let olive = sidebar_palette(false, palette(false));
         assert_eq!(
-            sidebar_marker(project_dot_color(Some("green"), true, olive), false, olive),
+            sidebar_marker(
+                project_dot_color(Some("green"), "alpha", olive),
+                false,
+                olive
+            ),
             hex("#7f9a3c")
         );
         for (_, p) in builtin_palettes() {
@@ -2917,7 +2921,7 @@ mod type_and_contrast_tests {
                 Some("blue"),
                 None,
             ] {
-                let ink = project_dot_color(token, false, p);
+                let ink = project_dot_color(token, "alpha", p);
                 let normal = sidebar_marker(ink, false, p);
                 let selected = sidebar_marker(ink, true, p);
                 assert!(contrast_ratio(normal, p.side) >= 3.0);
