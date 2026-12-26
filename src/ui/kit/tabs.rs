@@ -49,7 +49,11 @@ pub fn tab(
 }
 
 pub fn tabs_row(tabs: impl IntoIterator<Item = El>) -> El {
-    row().gap(Space::X2).items_center().children(tabs)
+    row()
+        .flex_wrap()
+        .gap(Space::X2)
+        .items_center()
+        .children(tabs)
 }
 
 #[cfg(test)]
@@ -98,5 +102,44 @@ mod tests {
         let off = rt.presented("tab-off").expect("tab-off").0;
         let on_rect = rt.presented("tab-on").expect("tab-on").0;
         assert_eq!(off[0] - (on_rect[0] + on_rect[2]), Space::X2);
+    }
+
+    #[test]
+    fn tabs_row_wraps_when_narrow_and_stays_inline_when_wide() {
+        let p = theme::palette(false);
+        let view = |p: &Palette, _: &mut Cx<Palette>| {
+            let p = *p;
+            col().w_full().child(
+                tabs_row([
+                    tab("wrap-demo", "Overview", None::<String>, true, p).key("t-0"),
+                    tab("wrap-demo", "Meetings", Some("12"), false, p).key("t-1"),
+                    tab("wrap-demo", "Tasks", Some("11"), false, p).key("t-2"),
+                    tab("wrap-demo", "Decisions", Some("10"), false, p).key("t-3"),
+                ])
+                .key("tabs"),
+            )
+        };
+        let mut rt = Runtime::with_text(p, view, (328.0, 120.0), Env::default(), text_system());
+        rt.frame(0.0);
+        let warnings = rt.overflow_warnings();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let first = rt.presented("t-0").expect("t-0").0;
+        let last = rt.presented("t-3").expect("t-3").0;
+        assert!(last[1] >= first[1] + Size::CONTROL, "{first:?} {last:?}");
+        for key in ["t-0", "t-1", "t-2", "t-3"] {
+            let rect = rt.presented(key).expect(key).0;
+            assert!(
+                rect[0] >= 0.0 && rect[0] + rect[2] <= 328.5,
+                "{key}: {rect:?}"
+            );
+        }
+
+        rt.set_viewport((480.0, 120.0), 1.0);
+        rt.frame(0.0);
+        let rects = ["t-0", "t-1", "t-2", "t-3"].map(|key| rt.presented(key).expect(key).0);
+        for pair in rects.windows(2) {
+            assert_eq!(pair[0][1], pair[1][1]);
+            assert!((pair[1][0] - (pair[0][0] + pair[0][2]) - Space::X2).abs() <= 0.5);
+        }
     }
 }
