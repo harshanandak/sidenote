@@ -3988,6 +3988,15 @@ mod tests {
                 check(&rt);
                 if audio {
                     press_visible(&mut rt, "meeting-transcribe");
+                    let dialog = "transcribe-dialog";
+                    assert_eq!(
+                        element(&rt, dialog).label.as_deref(),
+                        Some("Transcribe meeting")
+                    );
+                    let copy = text_under(&rt, dialog).join(" ");
+                    assert!(copy.contains("Transcribe meeting"));
+                    assert!(copy.contains("Choose the recording’s language."));
+                    assert!(!copy.contains("restore the current transcript"));
                     assert!(rt.state.transcribe.picker.is_some());
                 }
             }
