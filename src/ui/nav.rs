@@ -995,45 +995,41 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
                     .on_press(move |s: &mut State| s.open_chats(Some(id.clone()))),
                 );
             }
-            let (all_count, all_label) = if total > 0 {
-                (
-                    Some(roles::META.line(total.to_string(), p.faint).a11y_hidden()),
-                    format!("All chats {total}"),
-                )
-            } else {
-                (None, "All chats".to_string())
-            };
-            rows.push(
-                nav_item(
-                    "All chats",
-                    Some(icons::draw(&icons::MESSAGE_SQUARE, ICON_SLOT, p.faint).a11y_hidden()),
-                    all_count,
-                    if page == Page::Chats && s.hub.chat_id.is_none() {
-                        NavItemState::Selected
-                    } else {
-                        NavItemState::Rest
-                    },
-                    true,
-                    p,
-                )
-                .key("nav-all-chats")
-                .label(all_label)
-                .on_press(|s: &mut State| s.open_chats(None)),
-            );
             if total == 0 {
+                let hint = "No chats yet. Ask anything below and the chat is kept here.";
                 rows.push(
-                    col()
+                    col().w_full().h(ROW_H * 4.0 + ROW_GAP * 3.0).child(
+                        pressable(
+                            col()
+                                .w_full()
+                                .px(ROW_PAD)
+                                .py(Space::X6)
+                                .child(roles::SMALL.wrap(hint, p.faint)),
+                        )
                         .key("nav-chats-empty")
-                        .w_full()
-                        .h(ROW_H * 3.0 + ROW_GAP * 2.0)
-                        .px(ROW_PAD)
-                        .pt(Space::X6)
-                        .child(roles::META.wrap(
-                            "No chats yet. Ask anything below and the chat is kept here.",
-                            p.faint,
-                        )),
+                        .label(format!("All chats. {hint}"))
+                        .focus_ring(2.0, -2.0, p.accent)
+                        .on_press(|s: &mut State| s.open_chats(None)),
+                    ),
                 );
             } else {
+                rows.push(
+                    nav_item(
+                        "All chats",
+                        Some(icons::draw(&icons::MESSAGE_SQUARE, ICON_SLOT, p.faint).a11y_hidden()),
+                        Some(roles::META.line(total.to_string(), p.faint).a11y_hidden()),
+                        if page == Page::Chats && s.hub.chat_id.is_none() {
+                            NavItemState::Selected
+                        } else {
+                            NavItemState::Rest
+                        },
+                        true,
+                        p,
+                    )
+                    .key("nav-all-chats")
+                    .label(format!("All chats {total}"))
+                    .on_press(|s: &mut State| s.open_chats(None)),
+                );
                 pad_rows(&mut rows);
             }
         }
@@ -4228,54 +4224,71 @@ mod tests {
 
     #[test]
     fn sidebar_chats_empty_and_full_states() {
-        let mut rt = new_meeting_runtime(1320.0, false);
-        rt.update(|s, _| {
-            s.sidebar_open.set(true);
-            s.config.features.projects = true;
-            s.sidebar_mode = core::SidebarMode::Projects;
-        });
-        settle(&mut rt);
-        let projects_rect = el(&rt, "nav-workspace-switcher").rect;
-
-        rt.update(|s, _| s.set_sidebar_mode(core::SidebarMode::Chats));
-        settle(&mut rt);
-        assert_eq!(count(&rt, "nav-chats-empty"), 1);
-        assert_eq!(count(&rt, "nav-all-chats"), 1);
-        assert_eq!(el(&rt, "nav-all-chats").label.as_deref(), Some("All chats"));
-        assert_eq!(row_texts(&rt, "nav-all-chats"), vec!["All chats"]);
-        assert_eq!(
-            row_texts(&rt, "nav-chats-empty"),
-            vec!["No chats yet. Ask anything below and the chat is kept here."]
-        );
-        let empty_rect = el(&rt, "nav-workspace-switcher").rect;
-        assert_eq!(empty_rect[3], projects_rect[3]);
-        tap(&mut rt, "nav-all-chats");
-        assert!(rt.state.page() == Page::Chats);
-
-        for n in [1usize, 4] {
+        for width in [1320.0, 360.0] {
+            let mut rt = new_meeting_runtime(width, false);
             rt.update(|s, _| {
-                s.chats_index = std::sync::Arc::new(crate::ui::refresh::ChatsIndex {
-                    threads: (0..n)
-                        .map(|i| chat_summary(&format!("chat-{i}"), &format!("Chat {i}")))
-                        .collect(),
-                });
+                s.set_sidebar(true);
+                s.config.features.projects = true;
+                s.sidebar_mode = core::SidebarMode::Projects;
             });
             settle(&mut rt);
-            assert_eq!(count(&rt, "nav-chats-empty"), 0);
-            assert_eq!(count(&rt, "nav-all-chats"), 1);
-            let all = el(&rt, "nav-all-chats");
+            let projects_rect = el(&rt, "nav-workspace-switcher").rect;
+
+            rt.update(|s, _| s.set_sidebar_mode(core::SidebarMode::Chats));
+            settle(&mut rt);
+            assert_eq!(count(&rt, "nav-chats-empty"), 1);
+            assert_eq!(count(&rt, "nav-all-chats"), 0);
+            let hint = "No chats yet. Ask anything below and the chat is kept here.";
+            let empty = el(&rt, "nav-chats-empty");
+            assert!(empty.focusable);
             assert_eq!(
-                all.label.as_deref(),
-                Some(format!("All chats {n}").as_str())
+                empty.label.as_deref(),
+                Some(format!("All chats. {hint}").as_str())
             );
-            assert_eq!(
-                row_texts(&rt, "nav-all-chats"),
-                vec!["All chats".to_string(), n.to_string()]
-            );
-            assert_eq!(el(&rt, "nav-workspace-switcher").rect[3], projects_rect[3]);
+            assert_eq!(row_texts(&rt, "nav-chats-empty"), vec![hint]);
+            let empty_rect = el(&rt, "nav-workspace-switcher").rect;
+            assert_eq!(empty_rect[3], projects_rect[3]);
+            if width == 360.0 {
+                rt.update(|_, tx| tx.focus("nav-chats-empty", true));
+                settle(&mut rt);
+                rt.key(rune::Key::Enter.into());
+                settle(&mut rt);
+            } else {
+                tap(&mut rt, "nav-chats-empty");
+            }
+            assert!(rt.state.page() == Page::Chats);
+
+            for n in [1usize, 4, 23] {
+                rt.update(|s, _| s.set_sidebar(true));
+                rt.update(|s, _| {
+                    s.chats_index = std::sync::Arc::new(crate::ui::refresh::ChatsIndex {
+                        threads: (0..n)
+                            .map(|i| chat_summary(&format!("chat-{i}"), &format!("Chat {i}")))
+                            .collect(),
+                    });
+                });
+                settle(&mut rt);
+                assert_eq!(count(&rt, "nav-chats-empty"), 0);
+                assert_eq!(count(&rt, "nav-all-chats"), 1);
+                for i in 0..n {
+                    assert_eq!(
+                        count(&rt, &format!("nav-chat-chat-{i}")),
+                        usize::from(i < 3)
+                    );
+                }
+                let all = el(&rt, "nav-all-chats");
+                assert_eq!(
+                    all.label.as_deref(),
+                    Some(format!("All chats {n}").as_str())
+                );
+                assert_eq!(
+                    row_texts(&rt, "nav-all-chats"),
+                    vec!["All chats".to_string(), n.to_string()]
+                );
+                assert_eq!(el(&rt, "nav-workspace-switcher").rect[3], projects_rect[3]);
+            }
         }
     }
-
     #[test]
     fn sidebar_rows_share_one_grid_in_wide_mode() {
         let mut rt = new_meeting_runtime(1334.0, false);
