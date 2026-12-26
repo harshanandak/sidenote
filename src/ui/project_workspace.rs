@@ -2373,6 +2373,112 @@ mod tests {
         inner[0] >= outer[0] - 0.5 && inner[0] + inner[2] <= outer[0] + outer[2] + 0.5
     }
 
+    fn assert_context(
+        rt: &rune::Runtime<State>,
+        description: bool,
+        instructions: bool,
+        width: f32,
+    ) {
+        assert_eq!(
+            rt.find("project-context-card").is_some(),
+            description || instructions
+        );
+        let elements = rt.elements();
+        for (text, visible) in [
+            ("Project context", true),
+            ("Edit context", true),
+            ("Launch plan", description),
+            ("Ask & Chat instructions", instructions),
+            ("Cite dates", instructions),
+            ("No description added yet.", false),
+            (
+                "Add instructions here to guide Ask and Chats whenever scoped to this project.",
+                false,
+            ),
+            ("Discard me", false),
+        ] {
+            let line = elements
+                .iter()
+                .find(|e| !e.exiting && e.text.as_deref() == Some(text));
+            assert_eq!(line.is_some(), visible, "{text} at {width}");
+            if let Some(line) = line {
+                assert!(
+                    !line.text_cut && inside_horizontal(line.rect, [0.0, 0.0, width, 900.0]),
+                    "{text} at {width}: {:?}",
+                    line.rect
+                );
+            }
+        }
+    }
+
+    fn save_context_fields(rt: &mut rune::Runtime<State>, description: &str, instructions: &str) {
+        rt.update(|s, _| {
+            s.project_workspace.description_input = TextEdit::new(description);
+            s.project_workspace.instructions_input = TextEdit::new(instructions);
+        });
+        settle(rt);
+        tap(rt, "project-context-save");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while rt.state.project_workspace.pending_save_id.is_some() || rt.state.areas.refresh_pending
+        {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let event = rt
+                .state
+                .events_rx
+                .recv_timeout(remaining)
+                .expect("context save and catalog refresh");
+            rt.update(|s, _| s.apply_event(event));
+        }
+        settle(rt);
+        assert!(!rt.state.project_workspace.editing_context);
+    }
+
+    #[test]
+    fn overview_context_shows_only_saved_fields_and_keeps_edit_accessible() {
+        for mode in [core::ThemeMode::Light, core::ThemeMode::Dark] {
+            for width in [360.0, 1320.0] {
+                let _scoped = crate::test_paths::scoped();
+                let dir = tempfile::tempdir().unwrap();
+                let mut rt =
+                    project_page_fixture(dir.path(), "Apollo", None, (0, 0, 0), width, mode);
+                for (description, instructions, next_desc, next_instr) in [
+                    (false, false, "Launch plan", "  "),
+                    (true, false, "Launch plan", "Cite dates"),
+                    (true, true, "  ", "Cite dates"),
+                    (false, true, " ", " "),
+                ] {
+                    assert_context(&rt, description, instructions, width);
+                    tap(&mut rt, "project-context-edit");
+                    assert!(rt.find("project-context-editor").is_some());
+                    rt.update(|s, _| {
+                        s.project_workspace.description_input = TextEdit::new("Discard me")
+                    });
+                    settle(&mut rt);
+                    tap(&mut rt, "project-context-cancel");
+                    assert_context(&rt, description, instructions, width);
+
+                    rt.update(|_, tx| tx.focus("project-tab-decisions", true));
+                    settle(&mut rt);
+                    for _ in 0..16 {
+                        rt.key(rune::Key::Tab.into());
+                        settle(&mut rt);
+                        let mut focused = false;
+                        rt.update(|_, tx| focused = tx.focused() == Some("project-context-edit"));
+                        if focused {
+                            break;
+                        }
+                    }
+                    rt.update(|_, tx| assert_eq!(tx.focused(), Some("project-context-edit")));
+                    rt.key(rune::Key::Enter.into());
+                    settle(&mut rt);
+                    assert!(rt.find("project-context-editor").is_some());
+                    save_context_fields(&mut rt, next_desc, next_instr);
+                }
+                assert_context(&rt, false, false, width);
+            }
+        }
+    }
+
     #[test]
     fn three_digit_project_stats_fit_one_equal_row() {
         for width in [360.0, 390.0, 1320.0] {
