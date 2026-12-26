@@ -10,6 +10,39 @@ import tempfile
 import threading
 
 
+def stdio_client(process, transcript, remaining=lambda: 30):
+    replies = queue.Queue()
+
+    def stdout_reader():
+        try:
+            for line in process.stdout:
+                replies.put(line)
+        finally:
+            replies.put(None)
+
+    out_thread = threading.Thread(target=stdout_reader, daemon=True)
+    out_thread.start()
+
+    def send(message, reply=True):
+        transcript.append({"sent": message})
+        process.stdin.write(json.dumps(message) + "\n")
+        process.stdin.flush()
+        if not reply:
+            return None
+        line = replies.get(timeout=remaining())
+        if line is None:
+            raise ValueError("Server closed stdout before replying")
+        response = json.loads(line)
+        transcript.append({"received": response})
+        if (not isinstance(response, dict) or response.get("jsonrpc") != "2.0"
+                or type(response.get("id")) is not int or response["id"] != message["id"]
+                or "error" in response or not isinstance(response.get("result"), dict)):
+            raise ValueError(f"Invalid or failed MCP reply to {message['method']}")
+        return response["result"]
+
+    return send, replies, out_thread
+
+
 def main():
     root = Path(__file__).resolve().parents[1]
     binary = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else (
@@ -102,35 +135,14 @@ def main():
             stderr=subprocess.PIPE, text=True, encoding="utf-8", env=environment,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        replies = queue.Queue()
+        send, replies, out_thread = stdio_client(process, transcript)
         diagnostics = []
-
-        def stdout_reader():
-            for line in process.stdout:
-                replies.put(line)
-            replies.put(None)
 
         def stderr_reader():
             diagnostics.append(process.stderr.read())
 
-        out_thread = threading.Thread(target=stdout_reader)
         err_thread = threading.Thread(target=stderr_reader)
-        out_thread.start()
         err_thread.start()
-
-        def send(message, reply=True):
-            transcript.append({"sent": message})
-            process.stdin.write(json.dumps(message) + "\n")
-            process.stdin.flush()
-            if not reply:
-                return None
-            line = replies.get(timeout=30)
-            assert line is not None, "Server closed stdout before replying"
-            response = json.loads(line)
-            transcript.append({"received": response})
-            assert response.get("id") == message["id"], "Unexpected response id"
-            assert "error" not in response, "Protocol request failed"
-            return response["result"]
 
         try:
             initialized = send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
