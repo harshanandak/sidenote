@@ -664,7 +664,7 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 3
 }
 
 pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
-    let people = roster(s);
+    let people = super::cached_roster(s);
     let person = s.people.detail.as_ref().and_then(|id| {
         people
             .iter()
@@ -782,7 +782,9 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
                 rune::memo::layout_with("people-scroll", |rect| rect[3]).unwrap_or_default();
             panel.w_full().h(height).absolute(0.0, 0.0)
         } else {
-            pane_edge(panel, p).w(detail.width).fill(p.card)
+            pane_edge(panel, p, "people-roster")
+                .w(detail.width)
+                .fill(p.card)
         }
     });
     let page = row()

@@ -98,9 +98,22 @@ pub(super) fn short_title(title: &str) -> String {
 /// Turns the home Ask's citations into Markdown links the thread can press: the short meeting
 /// title, then the time when there is one. An id that is not a known meeting stays plain text.
 pub(super) fn link_citations(answer: &str, meetings: &[Meeting]) -> String {
+    resolve_citations(answer, |id| meetings.iter().find(|m| m.id == id))
+}
+
+fn thread_citations(s: &State, answer: &str) -> String {
+    if s.page() != Page::Meetings || s.selected.is_some() {
+        return link_citations(answer, &s.meetings);
+    }
+    resolve_citations(answer, |id| {
+        s.list_meetings.get(id).and_then(|&i| s.meetings.get(i))
+    })
+}
+
+fn resolve_citations<'a>(answer: &str, lookup: impl Fn(&str) -> Option<&'a Meeting>) -> String {
     CITE.replace_all(answer, |c: &Captures| {
         let id = &c[1];
-        let Some(m) = meetings.iter().find(|m| m.id == id) else {
+        let Some(m) = lookup(id) else {
             return c[0].to_string();
         };
         let title = short_title(&m.title);
@@ -127,7 +140,7 @@ fn message(s: &State, k: &Kit, i: usize, m: &Message, p: Palette) -> El {
         let origin = key.clone();
         let all = s.ask_meeting_id().is_none() && !s.ask_current_live();
         Markdown::new(if all {
-            link_citations(&m.text, &s.meetings)
+            thread_citations(s, &m.text)
         } else {
             linkify(&m.text)
         })
@@ -281,7 +294,7 @@ fn streaming_message(s: &State, k: &Kit, p: Palette, run: &super::AskRun, citati
                 ),
                 || {
                     Markdown::new(if all {
-                        link_citations(head, &s.meetings)
+                        thread_citations(s, head)
                     } else {
                         linkify(head)
                     })
@@ -297,7 +310,7 @@ fn streaming_message(s: &State, k: &Kit, p: Palette, run: &super::AskRun, citati
                 },
             );
             let live = Markdown::new(if all {
-                link_citations(tail, &s.meetings)
+                thread_citations(s, tail)
             } else {
                 linkify(tail)
             })
@@ -313,7 +326,7 @@ fn streaming_message(s: &State, k: &Kit, p: Palette, run: &super::AskRun, citati
             col().w_full().child(done).child(live)
         }
         None => Markdown::new(if all {
-            link_citations(&run.text, &s.meetings)
+            thread_citations(s, &run.text)
         } else {
             linkify(&run.text)
         })
@@ -603,7 +616,7 @@ fn thread_tail(s: &State, k: &Kit, id: &str, p: Palette, citations: u64) -> Vec<
             let key = s.msg_key(s.saved.messages.len());
             let origin = key.clone();
             out.push(
-                Markdown::new(link_citations(&run.text, &s.meetings))
+                Markdown::new(thread_citations(s, &run.text))
                     .style(
                         MarkdownStyle::from_kit(k)
                             .text(p.ink)
@@ -730,7 +743,9 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
     if hidden {
         return Some(panel);
     }
-    let citations = {
+    let citations = if s.page() == Page::Meetings && s.selected.is_none() {
+        s.list_rev
+    } else {
         let mut hash = super::theme::Fnv::new();
         for meeting in &s.meetings {
             hash.text(&meeting.id);
@@ -1014,11 +1029,11 @@ impl AskMenu {
 }
 
 fn ask_menu_row(name: impl Into<String>, p: Palette, detail: Option<&str>) -> El {
-    ask_menu_focus(menu_row(name, p, detail, None, None), p)
+    let row = super::kit::menu::choice_item(name.into(), detail, p).focus_highlight(p.chip);
+    ask_menu_focus(row, p)
 }
 
-/// Model row in Ask options: keeps the detail on one truncated line so long ids never
-/// wrap past the row's 42 px height, while exposing the full id to assistive tech and tooltips.
+/// Keep long model IDs on one line and expose the full ID to assistive tech and tooltips.
 fn ask_model_row(name: impl Into<String>, p: Palette, detail: &str) -> El {
     use crate::ui::kit::tokens::{Radius, Size, Space};
     let name = name.into();
@@ -1029,12 +1044,7 @@ fn ask_model_row(name: impl Into<String>, p: Palette, detail: &str) -> El {
         .gap(Space::X1)
         .a11y_hidden()
         .child(roles::NAV.line(name.clone(), p.ink).key("label"))
-        .child(
-            roles::META
-                .line(detail, p.faint)
-                .key("description")
-                .help_when_truncated(detail),
-        );
+        .child(roles::META.choice_name(detail, p.faint).key("description"));
     let entry = row()
         .role("menuitem")
         .label(name)
@@ -1387,9 +1397,7 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
                 scope_choices(s, p, &mut menu);
                 menu.item(ask_menu_separator(p));
             }
-            let model = ask_model_row("More models", p, &picker_label(s))
-                .key("ask-options-model")
-                .h(DOCK_BUTTON);
+            let model = ask_model_row("More models", p, &picker_label(s)).key("ask-options-model");
             let connected = s.ask_settings.connection.settings.enabled;
             menu.item(if connected && s.asks.contains_key(&s.ask_key()) {
                 ask_menu_disabled(model)
@@ -1409,7 +1417,6 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
             menu.item(
                 ask_menu_row("Mode", p, Some("Read only"))
                     .key("ask-options-mode")
-                    .h(DOCK_BUTTON)
                     .on_press(open(Mode, "ask-options-read-only")),
             );
             let first_prompt = prompt_list(s)
@@ -1419,15 +1426,12 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
             menu.item(
                 ask_menu_row("Prompts", p, Some("Saved prompts"))
                     .key("ask-options-prompts")
-                    .h(DOCK_BUTTON)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
                         s.ask_settings.options_section = Some(Prompts);
                         tx.focus_when_shown(first_prompt.clone(), tx.by_keys());
                     }),
             );
-            let history = ask_menu_row("History", p, Some("Past chats"))
-                .key("ask-options-history")
-                .h(DOCK_BUTTON);
+            let history = ask_menu_row("History", p, Some("Past chats")).key("ask-options-history");
             menu.item(if s.saved.messages.is_empty() {
                 ask_menu_disabled(history)
             } else {
@@ -2451,18 +2455,15 @@ pub(super) fn choice_label(s: &State, name: Option<&str>, model: Option<&str>) -
 
 fn picker_choice(name: &str, p: Palette, detail: Option<&str>, checked: bool) -> El {
     // The pointer can still be over a row when the options menu becomes the picker.
-    let row = menu_row_base(name, p, detail, None, None)
-        .hover(p.chip)
-        .focus_within_flat();
+    let row = menu_row_base(name, p, detail, None, None).hover(p.chip);
     ask_menu_checked(ask_menu_focus(row, p), p, checked)
 }
 
 pub(super) fn picker_model_row(label: &str, p: Palette, chosen: bool) -> El {
     // Rune checks truncation on the help element itself. Let the row draw its label.
     let row = roles::NAV
-        .line(label, p.ink)
+        .choice_name(label, p.ink)
         .label(label)
-        .help_when_truncated(label)
         .h(30.0)
         .px(8.0)
         .py(5.0)
@@ -2581,6 +2582,11 @@ fn picker_agents(s: &State, p: Palette, selected: Option<&str>) -> AskMenu {
         choice_label(s, default_runner.as_deref(), default_model.as_deref())
     };
     let auto = picker_choice("Auto", p, Some(&default), !overridden);
+    let auto = if overridden {
+        auto
+    } else {
+        auto.focus_within_flat()
+    };
     let initial = selected.is_none();
     let auto = if initial { auto.autofocus() } else { auto };
     menu.item(
@@ -2649,6 +2655,7 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
             let fill = if selected { p.sel } else { p.button_hover };
             menu.item(
                 picker_choice(level.label(), p, Some(detail), selected)
+                    .focus_within_flat()
                     .hover(fill)
                     .focus_fill(fill)
                     .key(effort_key(level))
@@ -2694,9 +2701,10 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
         for (index, (label, id)) in models.into_iter().enumerate() {
             let chosen = s.ask_runner_name() == Some(runner.as_str()) && current == id;
             #[cfg(test)]
-            let label = dock_tests::FIRST_MODEL_LABEL
+            let label = dock_tests::MODEL_LABELS
                 .get()
-                .filter(|_| index == 0)
+                .get(index)
+                .copied()
                 .map_or(label, str::to_owned);
             let row = picker_model_row(&label, p, chosen);
             let row = if thinks {
@@ -3421,7 +3429,11 @@ fn overlay_at(
                         .on_press(|s: &mut State| s.refresh_ai_notes()),
                 )
         };
-        let pill = raised(pill.child(field), p);
+        let pill = pill
+            .fill(p.card)
+            .border(1.0, p.line)
+            .shadow(2.0, 12.0, p.shadow)
+            .child(field);
         let dock = dock.child(wrap.child(pill));
         return place(s, stack.child(dock), bottom_inset);
     }
@@ -3430,12 +3442,12 @@ fn overlay_at(
     let token_width = (input_room.max(0.0) / 3.0).min(ORDINARY_ASK_WIDTH / 4.0);
     let project = matches!(s.hub.open, Some(super::nav::HubPage::ProjectDetail))
         && matches!(s.active_scoped_ask(), Some(AskScope::Project(_)));
-    let fits = |room: f32| {
-        rune::text::measure_line_metrics(&ask_label, input_style(), Some(room.max(1.0))).len() == 1
+    let fits = |label: &str, room: f32| {
+        rune::text::measure_line_metrics(label, input_style(), Some(room.max(1.0))).len() == 1
     };
     let room = input_room - Space::X12;
-    let (pill, input_token) = if project && (compact || !fits(room - token_width)) {
-        if !fits(room) {
+    let (pill, input_token) = if project && (compact || !fits(&ask_label, room - token_width)) {
+        if !fits(&ask_label, room) {
             ask_label = "Ask about this project".into();
         }
         let token_row = row()
@@ -3448,9 +3460,14 @@ fn overlay_at(
     } else {
         (pill, scope_token(s, p, token_width))
     };
+    let placeholder = if lead.is_some() && s.ask_current_live() && !fits(&ask_label, room) {
+        "Ask here"
+    } else {
+        ask_label.as_str()
+    };
     let input = TextInput::new(&s.question)
         .plain()
-        .placeholder(format!("\u{2009}{ask_label}"))
+        .placeholder(format!("\u{2009}{placeholder}"))
         .label(ask_label)
         .height(DOCK_BUTTON)
         .animate_edit_layout()
