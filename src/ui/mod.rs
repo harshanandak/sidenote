@@ -1788,7 +1788,7 @@ impl State {
         self.live_open = false;
         self.more_menu = None;
         self.meeting_ui.status_open = false;
-        self.meeting_ui.time_open = false;
+        self.dismiss_transcript_time();
         self.project_menu = None;
         self.close_project_form();
         self.back = None;
@@ -2029,7 +2029,7 @@ impl State {
         self.meeting_ui.status_open = false;
         self.transcript_filter = TextEdit::new("");
         self.transcript_jump = TextEdit::new("");
-        self.meeting_ui.time_open = false;
+        self.dismiss_transcript_time();
         self.meeting_tab = meeting::Tab::Summary;
         self.more_menu = None;
         self.highlight = None;
