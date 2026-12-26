@@ -570,6 +570,16 @@ impl Labels {
             Change::Lines(s, _) | Change::ResetLines(s) => Some(s),
             _ => None,
         };
+        if let Some(scope) = t.scope.as_ref() {
+            let Some(row) = table.rows.get(scope.row.index) else {
+                return Err(err.into());
+            };
+            if self.shown_scoped(row.second, &row.part_id, &row.speaker_key(), &row.recorded)
+                != t.shown
+            {
+                return Err(err.into());
+            }
+        }
         let matched: Vec<usize> = table
             .rows
             .iter()
@@ -4582,6 +4592,42 @@ mod tests {
             write_joined((&state, &hex), &m.id, folder, 2, raw.as_bytes(), || Ok(())).unwrap();
             assert_eq!(fs::read_to_string(folder.join(FILE)).unwrap(), saved_v4);
         });
+    }
+
+    #[test]
+    fn stale_pressed_row_does_not_edit_other_row_in_same_scope() {
+        let first = format!("{LEFT}[00:00:05.000] s1 (English): Followup\n");
+        let right = RIGHT.replace("s1", "s2");
+        joined_pair_fixture(
+            &first,
+            &right,
+            &[first.len(), first.len() + right.len()],
+            |m| {
+                let state = super::super::state_dir();
+                let row0 = line_target(m, 0).unwrap();
+                change_target(m, &row0, Change::Everywhere("Ravi".into()), None).unwrap();
+                let stale_m = reload_joined(&state, &m.id);
+                let stale_row0 = line_target(&stale_m, 0).unwrap();
+                assert_eq!(stale_row0.shown, "Ravi");
+                change_target(
+                    &stale_m,
+                    &stale_row0,
+                    Change::Lines(2..=2, "Priya".into()),
+                    None,
+                )
+                .unwrap();
+                let err = change_target(
+                    &stale_m,
+                    &stale_row0,
+                    Change::Everywhere("Meera".into()),
+                    None,
+                );
+                assert!(err.is_err());
+                let after = reload_joined(&state, &m.id);
+                assert_eq!(after.lines[0].who, "Priya");
+                assert_eq!(after.lines[1].who, "Ravi");
+            },
+        );
     }
 
     fn write_part_manifest(hex: &Path, id: &str, name: &str) {
