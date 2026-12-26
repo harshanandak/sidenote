@@ -3096,8 +3096,11 @@ impl State {
                     ..
                 } = *data;
                 let known = refresh::retain_catalog(&self.meetings, &mut meetings, &retained);
-                if !known && let Some(handle) = &self.scan_tx {
-                    handle.invalidate();
+                if !known {
+                    people::hold_detail(self);
+                    if let Some(handle) = &self.scan_tx {
+                        handle.invalidate();
+                    }
                 }
                 self.cancel_missing_summary(known, &meetings, &retained);
                 let mut content_changed = !same_catalog(&self.meetings, &meetings);
@@ -3273,6 +3276,9 @@ impl State {
                     if self.config.features.memory {
                         self.refresh_memory(true);
                     }
+                }
+                if known {
+                    people::close_vanished_detail(self);
                 }
                 if was_preview.is_some() || content_changed {
                     let _snapshot = perf::part(perf::Source::Snapshot);
@@ -3688,7 +3694,15 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
         {
             tx.animated();
         }
+        let person = matches!(event, Event::Refreshed(_))
+            .then(|| s.people.detail.clone())
+            .flatten();
         s.apply_event(event);
+        if let Some(id) = person
+            && s.people.detail.is_none()
+        {
+            people::focus_search_after(s, &id, tx);
+        }
     };
     let visibility = *core::meeting_delete::read_visibility();
     let mut changed = !s.asks.is_empty() && s.cancel_stale_asks(visibility);
@@ -3704,7 +3718,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
         if let Some(snapshot) = s.scan_tx.as_ref().and_then(|h| h.take()) {
             changed |= snapshot.data.is_some();
             let _part = perf::part(perf::Source::Refreshed);
-            s.apply_event(Event::Refreshed(snapshot));
+            apply(s, Event::Refreshed(snapshot), tx);
             recording_timing::observe_ui(s);
         }
         if let Some(relay) = s.scan_tx.as_ref().and_then(|h| h.take_relay()) {

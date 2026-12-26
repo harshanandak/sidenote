@@ -34,9 +34,14 @@ mod pane;
 #[cfg(all(test, feature = "tear-model"))]
 #[path = "people/tear_model_tests.rs"]
 mod tear_model_tests;
+#[cfg(test)]
+mod vanish_tests;
 
 use pane::short_day;
-pub(super) use pane::{close_detail, reveal_search, view as pane};
+pub(super) use pane::{
+    close_detail, close_vanished_detail, focus_search_after, hold_detail, reveal_search,
+    view as pane,
+};
 
 const UNASSIGNED_KEY: &str = "unassigned";
 const UNASSIGNED_LABEL: &str = "Unassigned (no team)";
@@ -102,6 +107,8 @@ pub struct PeopleUi {
     pub notice: Option<String>,
     unsaved_side: Option<String>,
     pub(super) detail: Option<String>,
+    /// The open person as last known, while a refresh could not be trusted to list them.
+    held: Option<Person>,
     pub(super) team_editor_hidden: bool,
     pub(super) team_editor_origin: Option<teams::EditorOrigin>,
     covering: Cell<bool>,
@@ -170,6 +177,7 @@ impl PeopleUi {
             notice,
             unsaved_side: None,
             detail: None,
+            held: None,
             team_editor_hidden: false,
             team_editor_origin: None,
             covering: Cell::new(false),

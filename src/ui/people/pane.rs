@@ -62,6 +62,39 @@ pub(in crate::ui) fn close_detail(s: &mut State, tx: &mut Tx) -> bool {
     true
 }
 
+/// Keeps the open card through a refresh whose list cannot be trusted.
+pub(in crate::ui) fn hold_detail(s: &mut State) {
+    let Some(id) = s.people.detail.as_deref() else {
+        return;
+    };
+    let person = roster(s).into_iter().find(|person| key(&person.name) == id);
+    if person.is_some() {
+        s.people.held = person;
+    }
+}
+
+/// Closes the open card when a trusted list no longer has its person.
+pub(in crate::ui) fn close_vanished_detail(s: &mut State) {
+    s.people.held = None;
+    let Some(id) = s.people.detail.as_deref() else {
+        return;
+    };
+    if !roster(s).iter().any(|person| key(&person.name) == id) {
+        s.people.detail = None;
+    }
+}
+
+/// Moves focus to the search box unless it is somewhere that outlives the person `id`.
+pub(in crate::ui) fn focus_search_after(s: &State, id: &str, tx: &mut Tx) {
+    let kept = tx.focused_path().is_some()
+        && !tx.focus_within("people-panel")
+        && !tx.focus_within(&format!("person-{id}"));
+    if s.page() == nav::Page::People && !kept {
+        tx.focus("people-search", tx.focus_visible());
+        tx.scroll_into_view_in("people-scroll", "people-search");
+    }
+}
+
 fn person_meetings<'a>(
     meetings: &'a [Meeting],
     affiliations: &Affiliations,
@@ -628,11 +661,12 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 3
 
 pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     let people = roster(s);
-    let person = s
-        .people
-        .detail
-        .as_ref()
-        .and_then(|id| people.iter().find(|person| key(&person.name) == *id));
+    let person = s.people.detail.as_ref().and_then(|id| {
+        people
+            .iter()
+            .chain(&s.people.held)
+            .find(|person| key(&person.name) == *id)
+    });
     let mut pages = s.people.history_pages.borrow_mut();
     let selected = person.and(s.people.detail.as_deref());
     if pages.person.as_deref() != selected {
