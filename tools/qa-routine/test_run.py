@@ -237,6 +237,12 @@ class QaRoutineNegativeTests(unittest.TestCase):
             qa.run_platform_checks("", Path("."), {}, 0, coverage, passed.append, failures.append)
         self.assertEqual((passed, failures), ([], []))
         self.assertEqual(coverage["unavailable"], ["15_serve_loopback", "16_desktop_live"])
+        self.assertEqual(
+            qa.suite_summary(True, coverage["unavailable"]),
+            "passed, 2 unavailable on Windows: 15_serve_loopback, 16_desktop_live",
+        )
+        self.assertEqual(qa.suite_summary(True, []), "passed")
+        self.assertTrue(qa.suite_summary(False, coverage["unavailable"]).startswith("failed, 2 unavailable"))
         for name in ("serve", "desktop"):
             self.assertEqual(coverage[name]["status"], "unavailable")
 

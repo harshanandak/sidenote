@@ -1832,6 +1832,13 @@ def run_platform_checks(exe, tmp_root, env, total_deadline_at, coverage, done, r
         record_failure(fail)
 
 
+def suite_summary(ok: bool, unavailable: list[str]) -> str:
+    verdict = "passed" if ok else "failed"
+    if unavailable:
+        return f"{verdict}, {len(unavailable)} unavailable on Windows: {', '.join(unavailable)}"
+    return verdict
+
+
 def run_suite(args: argparse.Namespace) -> dict[str, Any]:
     started = time.monotonic()
     total_deadline_at = started + args.deadline
@@ -3139,6 +3146,7 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
         cleanup_tmp_workspace(tmp_root, ok, args.keep)
         return {
             "ok": ok,
+            "summary": suite_summary(ok, coverage.get("unavailable", [])),
             "steps": len(completed_steps),
             "unavailable": coverage.get("unavailable", []),
             "elapsed_s": elapsed,
