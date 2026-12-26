@@ -3711,8 +3711,7 @@ mod tests {
         let id = header_fixture(1893, false, true, None);
         let folder = core::meetings_dir().join(&id);
         let path = folder.join("manifest.json");
-        let original: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let original = serde_json::json!({"status": "complete"});
         let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
         section_absent(&rt, "meeting-live-only");
         let mut manifest = original.clone();
