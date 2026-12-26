@@ -469,7 +469,8 @@ pub fn width(s: &State) -> f32 {
 // ---- the sidebar ------------------------------------------------------------------------------
 
 use super::kit::nav_item::{
-    ICON_SLOT, ITEM_GAP, NavItemState, ROW_GAP, ROW_H, ROW_PAD, ROW_RADIUS, icon_slot, nav_item,
+    ICON_SLOT, ITEM_GAP, NavItemState, ROW_GAP, ROW_H, ROW_PAD, ROW_RADIUS, icon_slot,
+    styled_nav_item,
 };
 
 const RAIL_ITEM_H: f32 = crate::ui::kit::tokens::Size::CONTROL;
@@ -494,18 +495,51 @@ fn fills(active: bool, p: Palette) -> (Color, Color) {
     }
 }
 
+fn sidebar_count(n: usize, p: Palette) -> El {
+    roles::Role {
+        lh: 20.0,
+        ..roles::CONTROL
+    }
+    .line(n.to_string(), p.faint)
+    .shrink_by(0.0)
+    .a11y_hidden()
+}
+
+fn sidebar_item(
+    label: impl Into<String>,
+    leading: Option<El>,
+    trailing: Option<El>,
+    state: NavItemState,
+    p: Palette,
+) -> El {
+    let ink = if state == NavItemState::Selected {
+        p.ink
+    } else {
+        p.body
+    };
+    styled_nav_item(
+        label,
+        leading,
+        trailing,
+        state,
+        roles::COMPACT_SECTION.regular(),
+        ink,
+        p,
+    )
+}
+
 /// One of the places in the open sidebar: an icon and a name.
 fn main_row(place: Place, icon: El, p: Palette) -> El {
     let trailing = place
         .count
-        .map(|n| roles::META.line(n.to_string(), p.faint).a11y_hidden())
+        .map(|n| sidebar_count(n, p))
         .or_else(|| place.flag.map(signal));
     let state = if place.active {
         NavItemState::Selected
     } else {
         NavItemState::Rest
     };
-    nav_item(place.name, Some(icon), trailing, state, false, p)
+    sidebar_item(place.name, Some(icon), trailing, state, p)
         .key(place.key)
         .label(place.help)
         .help(place.name)
@@ -930,7 +964,7 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
                 );
                 let marker = super::theme::sidebar_marker(dot_color, selected, p);
                 rows.push(
-                    nav_item(
+                    sidebar_item(
                         entry.name.clone(),
                         Some(dot(Space::X6, marker).a11y_hidden()),
                         None,
@@ -939,7 +973,6 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
                         } else {
                             NavItemState::Rest
                         },
-                        true,
                         p,
                     )
                     .key(format!("nav-project-{}", entry.id))
@@ -948,14 +981,14 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
             }
             let (all_count, all_label) = if total > 0 {
                 (
-                    Some(roles::META.line(total.to_string(), p.faint).a11y_hidden()),
+                    Some(sidebar_count(total, p)),
                     format!("All projects {total}"),
                 )
             } else {
                 (None, "All projects".to_string())
             };
             rows.push(
-                nav_item(
+                sidebar_item(
                     "All projects",
                     Some(icons::draw(&icons::FOLDER, ICON_SLOT, p.faint).a11y_hidden()),
                     all_count,
@@ -964,7 +997,6 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
                     } else {
                         NavItemState::Rest
                     },
-                    true,
                     p,
                 )
                 .key("nav-all-projects")
@@ -980,7 +1012,7 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
                 let id = thread.id.clone();
                 let selected = page == Page::Chats && s.hub.chat_id.as_deref() == Some(id.as_str());
                 rows.push(
-                    nav_item(
+                    sidebar_item(
                         thread.title.clone(),
                         Some(icons::draw(&icons::MESSAGE_SQUARE, ICON_SLOT, p.faint).a11y_hidden()),
                         None,
@@ -989,7 +1021,6 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
                         } else {
                             NavItemState::Rest
                         },
-                        true,
                         p,
                     )
                     .key(format!("nav-chat-{}", thread.id))
@@ -1015,16 +1046,15 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
                 );
             } else {
                 rows.push(
-                    nav_item(
+                    sidebar_item(
                         "All chats",
                         Some(icons::draw(&icons::MESSAGE_SQUARE, ICON_SLOT, p.faint).a11y_hidden()),
-                        Some(roles::META.line(total.to_string(), p.faint).a11y_hidden()),
+                        Some(sidebar_count(total, p)),
                         if page == Page::Chats && s.hub.chat_id.is_none() {
                             NavItemState::Selected
                         } else {
                             NavItemState::Rest
                         },
-                        true,
                         p,
                     )
                     .key("nav-all-chats")
@@ -1704,6 +1734,56 @@ mod tests {
     use super::*;
     use crate::ui::kit::tokens::{Radius, Size, Space};
     use rune::{Env, Runtime, text::TextSystem};
+
+    #[test]
+    fn sidebar_label_leaves_room_for_three_digits() {
+        use crate::ui::theme;
+        const NAME: &str = "Moonflower project with an exceptionally long name";
+        for width in [WIDE, f32::from(core::MIN_SIDEBAR_WIDTH)] {
+            let view = |p: &Palette, _: &mut rune::Cx<Palette>| {
+                col().w_full().px(SIDEBAR_PAD).child(
+                    sidebar_item(
+                        NAME,
+                        Some(dot(6.0, p.body)),
+                        Some(sidebar_count(123, *p)),
+                        NavItemState::Selected,
+                        *p,
+                    )
+                    .key("project"),
+                )
+            };
+            let mut rt = Runtime::with_text(
+                theme::palette(false),
+                view,
+                (width, 80.0),
+                Env::default(),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+            );
+            rt.frame(0.0);
+            let row = rt.presented("project").expect("project").0;
+            let elements = rt.elements();
+            let find = |name: &str| {
+                elements
+                    .iter()
+                    .find(|e| !e.exiting && e.text.as_deref() == Some(name))
+                    .expect("sidebar text")
+            };
+            let label = find(NAME);
+            let count = find("123");
+            for (element, size, weight) in [(label, 13.0, 600.0), (count, 12.0, 400.0)] {
+                let style = element.text_style.as_ref().expect("text style");
+                assert_eq!(
+                    (style.size, style.weight, style.line_height),
+                    (size, weight, 20.0)
+                );
+            }
+            assert_eq!(row[3], 32.0);
+            assert_eq!(label.rect[0] - row[0], 36.0);
+            assert!(label.rect[0] + label.rect[2] + ITEM_GAP <= count.rect[0] + 0.5);
+            assert!(count.rect[2] >= 18.0);
+            assert!(count.rect[0] + count.rect[2] <= row[0] + row[2] - ROW_PAD + 0.5);
+        }
+    }
 
     fn new_meeting_runtime(width: f32, listener_preparing: bool) -> rune::Runtime<State> {
         use crate::ui::theme;
