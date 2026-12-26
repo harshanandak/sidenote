@@ -291,7 +291,7 @@ pub(in crate::ui) fn missing_reason(s: &State, m: &Meeting) -> Option<&'static s
 }
 
 pub(super) fn missing_notice(s: &State, m: &Meeting, message: &'static str, p: Palette) -> El {
-    let mut notice = col().gap(crate::ui::kit::tokens::Space::X8).child(
+    let mut notice = col().items_start().pt(Space::X16).gap(Space::X8).child(
         roles::SMALL
             .wrap(message, p.ink)
             .key("meeting-missing-transcript"),
