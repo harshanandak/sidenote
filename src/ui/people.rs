@@ -638,13 +638,21 @@ pub fn person_row(
             None => {}
         }
     }
-    let size = if on_people_page { 24.0 } else { 34.0 };
+    let avatar = if on_people_page {
+        avatar_sized(
+            person.name.split_whitespace().next().unwrap_or_default(),
+            24.0,
+            p,
+        )
+    } else {
+        avatar_sized(&person.name, 34.0, p)
+    };
     let identity = row()
         .min_w(if compact { 190.0 } else { PERSON_MIN })
         .grow(1.0)
         .gap(Space::X12)
         .items_center()
-        .child(avatar_sized(&person.name, size, p))
+        .child(avatar)
         .child(name);
     let date = person
         .last_seen
@@ -1629,7 +1637,7 @@ fn section<'a>(
                             .px(Space::X6)
                             .radius(Radius::ROW)
                             .hover(p.chip)
-                            .child(roles::CONTROL.line(label.clone(), p.soft)),
+                            .child(roles::CONTROL.line(label.clone(), p.link.unwrap_or(p.ink))),
                     )
                     .key(&button_key)
                     .label(label)
@@ -3219,6 +3227,10 @@ mod tests {
             .find(|e| e.path.starts_with(&prefix) && e.rect[2] == 24.0 && e.rect[3] == 24.0)
             .expect("first avatar");
         assert_eq!(avatar.rect[0], title_x);
+        let avatar_prefix = format!("{}/", avatar.path);
+        assert!(elements.iter().any(|e| {
+            !e.exiting && e.path.starts_with(&avatar_prefix) && e.text.as_deref() == Some("D")
+        }));
         let first = rect("person-delivery person 00");
         let second = rect("person-delivery person 01");
         assert_eq!(first[3], 36.0);
@@ -3402,6 +3414,18 @@ mod tests {
                 .unwrap();
             assert_eq!(button.role, "button");
             assert_eq!(button.label.as_deref(), Some(label));
+            let dark = rt
+                .state
+                .theme_mode
+                .is_dark(rune::Env::default().system_dark);
+            let p = crate::ui::page_palette(&rt.state, dark);
+            let prefix = format!("{}/", button.path);
+            assert!(rt.elements().iter().any(|e| {
+                !e.exiting
+                    && e.path.starts_with(&prefix)
+                    && e.text.as_deref() == Some(label)
+                    && e.text_color == Some(p.link.unwrap_or(p.ink))
+            }));
             assert_eq!(button.rect[3], 30.0);
             assert!(button.rect[2] < Size::SEARCH_W);
         };
