@@ -155,7 +155,8 @@ fn stop_midway(f: &Fixture, meeting: &Meeting, words: &str) {
     next.parts[0].live = Some(words.into());
     next.parts.push(nowhere.clone());
     current.parts.insert(0, nowhere);
-    assert!(target.replace(&current, &next, "failed").is_err());
+    let labels = speaker_labels::lock(f.root.path(), &target.id).unwrap();
+    assert!(target.replace(&current, &next, "failed", &labels).is_err());
     drop(target);
     let swapping = meeting.folder.join(SWAPPING);
     let mut saved: Saved = serde_json::from_str(&text(swapping.clone())).unwrap();
@@ -224,7 +225,12 @@ fn a_failed_swap_keeps_a_waiting_notes_retry() {
         live: Some("no folder to put this in".into()),
         ..PartFiles::default()
     });
-    assert!(target.replace(&current, &broken, "failed").is_err());
+    let labels = speaker_labels::lock(f.root.path(), &target.id).unwrap();
+    assert!(
+        target
+            .replace(&current, &broken, "failed", &labels)
+            .is_err()
+    );
     drop(target);
     let after: serde_json::Value = serde_json::from_str(&text(job.clone())).unwrap();
     assert_eq!(after["state"], "backend_error");
@@ -431,8 +437,9 @@ fn a_failed_save_over_an_empty_interrupted_transcript_is_undone() {
             live: Some("no folder to put this in".into()),
             ..PartFiles::default()
         });
+        let labels = speaker_labels::lock(f.root.path(), &target.id).unwrap();
         assert_eq!(
-            target.replace(&current, &broken, "failed"),
+            target.replace(&current, &broken, "failed", &labels),
             Err("failed".into())
         );
         drop(target);
@@ -857,8 +864,9 @@ fn a_failed_swap_keeps_both_transcripts() {
         live: Some("no folder to put this in".into()),
         ..PartFiles::default()
     });
+    let labels = speaker_labels::lock(f.root.path(), &target.id).unwrap();
     assert_eq!(
-        target.replace(&current, &broken, "failed"),
+        target.replace(&current, &broken, "failed", &labels),
         Err("failed".into())
     );
     drop(target);
@@ -1176,7 +1184,8 @@ fn rerun_as(f: &Fixture, meeting: &Meeting, spoken: &[Spoken]) -> Result<(), Fai
         parts,
         ..Saved::default()
     };
-    target.replace(&current, &next, SAVE_FAILED)
+    let labels = speaker_labels::lock(f.root.path(), &target.id).unwrap();
+    target.replace(&current, &next, SAVE_FAILED, &labels)
 }
 
 /// Everything a swap changes for the reader.
@@ -1436,4 +1445,73 @@ fn replacement_saves_its_own_warnings_and_restore_brings_them_back() {
     assert!(read_manifest(folder).unwrap().get(WARNINGS).is_none());
     f.restore(&meeting).unwrap();
     assert_eq!(read_manifest(folder).unwrap()[WARNINGS], warnings);
+}
+
+#[test]
+fn multi_part_retranscribe_with_labels_succeeds_undoes_and_recovers() {
+    let f = Fixture::new();
+    let parts = [f.part("100-1"), f.part("200-2")];
+    let manifest = serde_json::json!({
+        "status": "complete",
+        "duration_ms": 20_000
+    });
+    fs::write(parts[1].join("manifest.json"), manifest.to_string()).unwrap();
+    let first_live = text(parts[0].join(LIVE));
+    fs::write(parts[1].join(LIVE), &first_live).unwrap();
+    let mut session = meeting_parts::Meeting {
+        id: "100-1".into(),
+        parts: ["100-1", "200-2"]
+            .map(|id| Part {
+                id: id.into(),
+                started_ms: 100,
+                duration_ms: 20_000,
+            })
+            .into(),
+        phase: Phase::Ended,
+        ..Default::default()
+    };
+    session.save(f.root.path()).unwrap();
+    let view = session
+        .prepare_notes(f.root.path(), &f.recordings())
+        .unwrap();
+    fs::write(view.join("english-summary.json"), "{}").unwrap();
+    let label_bytes = r#"{"schema":2,"names":{"Them":"Old"},"lines":{}}"#;
+    fs::write(view.join(speaker_labels::FILE), label_bytes).unwrap();
+    let meeting = Meeting::load(&view).unwrap();
+    let before_view = text(view.join(READABLE));
+
+    let recordings = f.recordings();
+    let target = Target::open(f.root.path(), &recordings, &meeting)
+        .ok()
+        .unwrap();
+    let current = target.read().unwrap();
+    let mut broken = current.clone();
+    broken.parts.push(PartFiles {
+        id: "100-1/manifest.json".into(),
+        live: Some("unwritable".into()),
+        ..PartFiles::default()
+    });
+    let labels = speaker_labels::lock(f.root.path(), &target.id).unwrap();
+    assert_eq!(
+        target.replace(&current, &broken, "failed", &labels),
+        Err("failed".into())
+    );
+    drop(labels);
+    drop(target);
+    assert_eq!(text(parts[0].join(LIVE)), first_live);
+    assert_eq!(text(view.join(READABLE)), before_view);
+    assert_eq!(text(view.join(speaker_labels::FILE)), label_bytes);
+    assert!(!swap_pending(&view));
+
+    assert_eq!(f.run(&meeting, "naye shabd"), Ok(true));
+    assert!(text(parts[0].join(LIVE)).contains("naye shabd"));
+    let after: Value = serde_json::from_str(&text(view.join(speaker_labels::FILE))).unwrap();
+    assert_eq!(after["names"]["Them"], "Old");
+
+    fs::rename(view.join(PREVIOUS), view.join(SWAPPING)).unwrap();
+    f.restore(&meeting).unwrap();
+    assert!(!swap_pending(&view));
+    assert_eq!(text(parts[0].join(LIVE)), first_live);
+    assert_eq!(text(view.join(READABLE)), before_view);
+    assert_eq!(text(view.join(speaker_labels::FILE)), label_bytes);
 }

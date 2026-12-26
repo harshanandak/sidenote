@@ -500,7 +500,7 @@ impl<'a> Target<'a> {
 
     /// With numbered voices on either side, the user's names are off the disk until everything
     /// else is in place, so a stop in between shows no name on another voice.
-    fn put(&self, saved: &Saved) -> io::Result<()> {
+    fn put(&self, saved: &Saved, labels_lock: &store_io::LockGuard) -> io::Result<()> {
         let labels = self.folder.join(speaker_labels::FILE);
         let on_disk = |part: &PartFiles| {
             read_manifest(&self.recordings.join(&part.id))
@@ -528,7 +528,7 @@ impl<'a> Target<'a> {
             )?;
         }
         if let Some(mut session) = self.session.clone() {
-            session.prepare_retranscribed(self.state, self.recordings)?;
+            session.prepare_retranscribed_locked(self.state, self.recordings, labels_lock)?;
         }
         if let Some(text) = &saved.joined {
             put_text(&self.folder.join(READABLE), Some(text))?;
@@ -555,15 +555,15 @@ impl<'a> Target<'a> {
     }
 
     /// Doing this twice, or after a stop partway through, ends the same.
-    fn undo(&self, before: &Saved) -> io::Result<()> {
-        self.put(before)?;
+    fn undo(&self, before: &Saved, labels_lock: &store_io::LockGuard) -> io::Result<()> {
+        self.put(before, labels_lock)?;
         self.put_back_notes(before, false)?;
         put_text(&self.folder.join(SWAPPING), None)
     }
 
     /// Undoes a swap that stopped halfway. The previous transcript stays the one from before it.
     /// False when there is none. The caller holds the speaker names.
-    fn settle(&self, failed: &str) -> Result<bool, Failure> {
+    fn settle(&self, failed: &str, labels_lock: &store_io::LockGuard) -> Result<bool, Failure> {
         let swapping = self.folder.join(SWAPPING);
         if !swapping.is_file() {
             return Ok(false);
@@ -571,14 +571,20 @@ impl<'a> Target<'a> {
         let _notes =
             notes::queue::try_job_claim(self.state, &self.id).map_err(|_| Failure::from(BUSY))?;
         let before = self.kept(&swapping).ok_or(failed)?;
-        self.undo(&before).map_err(|_| failed)?;
+        self.undo(&before, labels_lock).map_err(|_| failed)?;
         Ok(true)
     }
 
     /// Puts `next` in place of `current` and keeps `current` as the previous transcript. On
     /// failure everything is as it was, and the user is told `failed`. The meeting stays in the
     /// list and its notes are not remade, either way.
-    fn replace(&self, current: &Saved, next: &Saved, failed: &str) -> Result<(), Failure> {
+    fn replace(
+        &self,
+        current: &Saved,
+        next: &Saved,
+        failed: &str,
+        labels_lock: &store_io::LockGuard,
+    ) -> Result<(), Failure> {
         let _notes =
             notes::queue::try_job_claim(self.state, &self.id).map_err(|_| Failure::from(BUSY))?;
         self.check_idle()?;
@@ -607,12 +613,12 @@ impl<'a> Target<'a> {
                 failed
             })?;
         let swapped = put_text(&job, None)
-            .and_then(|()| self.put(next))
+            .and_then(|()| self.put(next, labels_lock))
             .and_then(|()| self.put_back_notes(&before, true))
             .and_then(|()| self.check_restorable())
             .and_then(|()| promote(&swapping, &previous));
         swapped.map_err(|error| {
-            let undone = self.undo(&before);
+            let undone = self.undo(&before, labels_lock);
             crate::listener::log(&format!(
                 "retranscribe publish failed kind={:?} restored={}",
                 error.kind(),
@@ -796,7 +802,7 @@ fn run_in(
     let target = Target::open(state, recordings, meeting)?;
     {
         let _labels = speaker_labels::lock(state, &target.id).map_err(|_| SAVE_FAILED)?;
-        target.settle(SAVE_FAILED)?;
+        target.settle(SAVE_FAILED, &_labels)?;
     }
     let count = target.parts.len();
     let mut lines = Vec::with_capacity(count);
@@ -874,7 +880,7 @@ fn run_in(
     if !handle.start_saving() {
         return Err(Failure::Cancelled);
     }
-    target.replace(&current, &next, SAVE_FAILED)?;
+    target.replace(&current, &next, SAVE_FAILED, &_labels)?;
     Ok(complete)
 }
 
@@ -1025,12 +1031,12 @@ fn restore_in(state: &Path, recordings: &Path, meeting: &Meeting) -> Result<(), 
     let _run = exclusive(state)?;
     let target = Target::open(state, recordings, meeting)?;
     let _labels = speaker_labels::lock(state, &target.id).map_err(|_| FAILED)?;
-    if target.settle(FAILED)? {
+    if target.settle(FAILED, &_labels)? {
         return Ok(());
     }
     let previous = target.kept(&target.folder.join(PREVIOUS)).ok_or(FAILED)?;
     let current = target.read().map_err(|_| FAILED)?;
-    target.replace(&current, &previous, FAILED)
+    target.replace(&current, &previous, FAILED, &_labels)
 }
 
 #[cfg(test)]

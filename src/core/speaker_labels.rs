@@ -1470,7 +1470,15 @@ pub(crate) fn guard_first_join(
         return Ok(());
     }
     let _lock = lock(state, id)?;
-    if !folder.join(FILE).try_exists()? {
+    guard_first_join_locked(&_lock, folder, part_count)
+}
+/// Same guard when the caller already holds [`lock`].
+pub(crate) fn guard_first_join_locked(
+    _guard: &store_io::LockGuard,
+    folder: &Path,
+    part_count: usize,
+) -> io::Result<()> {
+    if part_count <= 1 || !folder.join(FILE).try_exists()? {
         return Ok(());
     }
     let current = Labels::read(folder)?;

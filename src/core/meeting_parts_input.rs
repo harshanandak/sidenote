@@ -173,10 +173,20 @@ impl Meeting {
             } else {
                 PartPolicy::Complete
             },
+            None,
         )
     }
     pub(crate) fn prepare_retranscribed(&mut self, root: &Path, hex: &Path) -> io::Result<()> {
-        self.prepare_with_policy(root, hex, PartPolicy::Retranscribed)
+        self.prepare_with_policy(root, hex, PartPolicy::Retranscribed, None)
+            .map(drop)
+    }
+    pub(crate) fn prepare_retranscribed_locked(
+        &mut self,
+        root: &Path,
+        hex: &Path,
+        labels_lock: &store_io::LockGuard,
+    ) -> io::Result<()> {
+        self.prepare_with_policy(root, hex, PartPolicy::Retranscribed, Some(labels_lock))
             .map(drop)
     }
     /// Rebuild missing or mismatched prepared inputs for a queued job owned by the notes worker.
@@ -211,6 +221,7 @@ impl Meeting {
             &record,
             PartPolicy::QueuedReprepare,
             &mut Vec::new(),
+            None,
         )?;
         commit(&folder)?;
         *self = saved;
@@ -221,6 +232,7 @@ impl Meeting {
         root: &Path,
         hex: &Path,
         policy: PartPolicy,
+        labels_lock: Option<&store_io::LockGuard>,
     ) -> io::Result<PreparedNotes> {
         let _claim = self.claim(root)?;
         let record = path(root, &self.id)?;
@@ -231,12 +243,12 @@ impl Meeting {
             return Err(store_io::invalid("The saved recording changed"));
         }
         if saved.terminal_reason.is_none() && self.terminal_reason.is_none() {
-            return self.prepare_locked(root, hex, &record, policy);
+            return self.prepare_locked(root, hex, &record, policy, labels_lock);
         }
         if !saved.ended_in_hex() || !self.ended_in_hex() {
             return Err(store_io::invalid("The saved recording changed"));
         }
-        let prepared = saved.prepare_locked(root, hex, &record, policy)?;
+        let prepared = saved.prepare_locked(root, hex, &record, policy, labels_lock)?;
         *self = saved;
         Ok(prepared)
     }
@@ -246,9 +258,10 @@ impl Meeting {
         hex: &Path,
         record: &Path,
         policy: PartPolicy,
+        labels_lock: Option<&store_io::LockGuard>,
     ) -> io::Result<PreparedNotes> {
         let mut left_out = Vec::new();
-        let folder = self.prepare_inner(root, hex, record, policy, &mut left_out)?;
+        let folder = self.prepare_inner(root, hex, record, policy, &mut left_out, labels_lock)?;
         Ok(PreparedNotes { folder, left_out })
     }
     fn prepare_inner(
@@ -258,6 +271,7 @@ impl Meeting {
         record: &Path,
         policy: PartPolicy,
         left_out: &mut Vec<LeftOut>,
+        labels_lock: Option<&store_io::LockGuard>,
     ) -> io::Result<PathBuf> {
         if self.parts.is_empty() {
             return Err(store_io::invalid("No recording part yet"));
@@ -472,13 +486,28 @@ impl Meeting {
         }
         manifest["notes_requested_at_ms"] = chrono::Utc::now().timestamp_millis().into();
         if !external {
-            self.publish_prepared(root, &folder, &manifest, &transcript, record)?;
+            self.publish_prepared_with_lock(
+                root,
+                &folder,
+                &manifest,
+                &transcript,
+                record,
+                labels_lock,
+            )?;
             return Ok(folder);
         }
         let sidecar = folder.join(PART_BASELINES);
         let previous = snapshot.baselines()?;
-        let result = store_io::atomic_write(&sidecar, &baselines)
-            .and_then(|()| self.publish_prepared(root, &folder, &manifest, &transcript, record));
+        let result = store_io::atomic_write(&sidecar, &baselines).and_then(|()| {
+            self.publish_prepared_with_lock(
+                root,
+                &folder,
+                &manifest,
+                &transcript,
+                record,
+                labels_lock,
+            )
+        });
         if result.is_err() {
             if let Some(previous) = previous {
                 store_io::atomic_write(&sidecar, &previous)?;
@@ -490,6 +519,7 @@ impl Meeting {
         Ok(folder)
     }
 
+    #[cfg(test)]
     fn publish_prepared(
         &mut self,
         root: &Path,
@@ -498,7 +528,35 @@ impl Meeting {
         transcript: &str,
         record: &Path,
     ) -> io::Result<()> {
-        crate::core::speaker_labels::guard_first_join(root, &self.id, folder, self.parts.len())?;
+        self.publish_prepared_with_lock(root, folder, manifest, transcript, record, None)
+    }
+
+    fn publish_prepared_with_lock(
+        &mut self,
+        root: &Path,
+        folder: &Path,
+        manifest: &Value,
+        transcript: &str,
+        record: &Path,
+        labels_lock: Option<&store_io::LockGuard>,
+    ) -> io::Result<()> {
+        match labels_lock {
+            Some(guard) => {
+                crate::core::speaker_labels::guard_first_join_locked(
+                    guard,
+                    folder,
+                    self.parts.len(),
+                )?;
+            }
+            None => {
+                crate::core::speaker_labels::guard_first_join(
+                    root,
+                    &self.id,
+                    folder,
+                    self.parts.len(),
+                )?;
+            }
+        }
         store_io::atomic_write(&folder.join("transcript.ndjson"), transcript.as_bytes())?;
         store_io::write(&folder.join("manifest.json"), manifest)?;
         store_io::write(&folder.join("sidenote-parts.json"), &self.parts)?;
