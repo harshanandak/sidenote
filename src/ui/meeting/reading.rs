@@ -3813,6 +3813,7 @@ mod tests {
                     options,
                     data: Some(Box::new(crate::ui::refresh::Data::read(options))),
                 }));
+                s.refresh_transcript_status();
             });
             settle_reading(rt);
         };
