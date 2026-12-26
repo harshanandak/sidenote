@@ -48,12 +48,15 @@ struct Run {
 pub(in crate::ui) struct TranscribeUi {
     pub(super) picker: Option<Picker>,
     pub(in crate::ui) status: Option<(String, retranscribe::TranscriptStatus)>,
+    input_generation: u64,
+    input: Option<(String, Option<&'static str>)>,
     run: Option<Run>,
     restoring: bool,
     finished: VecDeque<String>,
 }
 
 pub enum Msg {
+    Input(u64, String, Option<&'static str>),
     Languages(Result<Vec<Language>, NoLanguages>),
     Finished(Result<bool, Failure>),
     Restored(Result<(), Failure>),
@@ -65,6 +68,22 @@ impl State {
             .current()
             .filter(|m| m.device.is_none())
             .map(|m| (m.id.clone(), retranscribe::transcript_status(&m.id)));
+        self.transcribe.input_generation += 1;
+        let generation = self.transcribe.input_generation;
+        if let Some(m) = self.current().filter(|m| needs_check(m)) {
+            let id = m.id.clone();
+            if !self.transcribe_work(move || {
+                let reason = retranscribe::interrupted_reason(&id);
+                Msg::Input(generation, id, reason)
+            }) {
+                self.transcribe.input = self
+                    .selected
+                    .clone()
+                    .map(|id| (id, Some("Could not check the recording.")));
+            }
+        } else {
+            self.transcribe.input = None;
+        }
     }
 
     fn transcribe_work(&self, work: impl FnOnce() -> Msg + Send + 'static) -> bool {
@@ -169,6 +188,12 @@ impl State {
 
     pub(in crate::ui) fn transcribe_message(&mut self, message: Msg) {
         let words = match message {
+            Msg::Input(generation, id, reason) => {
+                if generation == self.transcribe.input_generation {
+                    self.transcribe.input = Some((id, reason));
+                }
+                return;
+            }
             Msg::Languages(languages) => {
                 if let Some(picker) = &mut self.transcribe.picker {
                     picker.languages = Some(languages);
@@ -266,6 +291,38 @@ fn chosen(picker: &Picker, shown: &[Language]) -> Option<Language> {
     })
 }
 
+fn needs_check(m: &Meeting) -> bool {
+    m.device.is_none() && m.interrupted && m.lines.is_empty()
+}
+
+pub(in crate::ui) fn missing_reason(s: &State, m: &Meeting) -> Option<&'static str> {
+    if !needs_check(m) || s.selected.as_ref() != Some(&m.id) {
+        return None;
+    }
+    match &s.transcribe.input {
+        Some((id, reason)) if id == &m.id => *reason,
+        _ => Some("Checking the recording…"),
+    }
+}
+
+pub(super) fn missing_notice(s: &State, m: &Meeting, message: &'static str, p: Palette) -> El {
+    let mut notice = col().gap(crate::ui::kit::tokens::Space::X8).child(
+        roles::SMALL
+            .wrap(message, p.ink)
+            .key("meeting-missing-transcript"),
+    );
+    if message == core::notes::queue::MISSING_TEXT {
+        let id = m.id.clone();
+        notice = notice.child(
+            button("Transcribe meeting", ButtonVariant::Neutral, p)
+                .key("meeting-transcribe")
+                .disabled(s.transcribe_busy().is_some())
+                .on_press(move |s: &mut State| s.pick_language(&id, "meeting-transcribe")),
+        );
+    }
+    notice
+}
+
 pub(super) fn menu_rows(s: &State, m: &Meeting, p: Palette) -> Vec<El> {
     let busy = s.transcribe_busy();
     let entry = |name: &str, key: &str| {
@@ -277,7 +334,8 @@ pub(super) fn menu_rows(s: &State, m: &Meeting, p: Palette) -> Vec<El> {
         }
     };
     let mut rows = Vec::new();
-    if retranscribe::has_audio(m) {
+    if missing_reason(s, m) != Some(core::notes::queue::MISSING_AUDIO) && retranscribe::has_audio(m)
+    {
         let (id, trigger) = (m.id.clone(), format!("more-meeting-{}-button", m.id));
         rows.push(
             entry("Transcribe in another language", "transcribe-again")

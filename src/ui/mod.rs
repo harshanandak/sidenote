@@ -3073,8 +3073,8 @@ impl State {
                     }
                     return;
                 }
-                self.refresh_transcript_status();
                 let Some(data) = result.data else {
+                    self.refresh_transcript_status();
                     return;
                 };
                 let refresh::Data {
@@ -3190,6 +3190,7 @@ impl State {
                     &self.ai_notes.jobs,
                     &mut notes_jobs,
                 );
+                self.refresh_transcript_status();
                 self.ai_notes.jobs = notes_jobs;
                 self.scan_errors = errors;
                 if result.options.people {
@@ -3630,6 +3631,7 @@ fn same_catalog(a: &[Meeting], b: &[Meeting]) -> bool {
                 && x.minutes == y.minutes
                 && x.summary_raw == y.summary_raw
                 && x.draft_raw == y.draft_raw
+                && x.interrupted == y.interrupted
                 && x.transcript_raw == y.transcript_raw
                 && x.routed_revision == y.routed_revision
                 && x.notes == y.notes

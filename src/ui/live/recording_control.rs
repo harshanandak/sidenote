@@ -217,7 +217,11 @@ fn generate_control_blocked(s: &State, control: &meeting_state::Control) -> bool
     let meeting_state::Control::Generate(id) = control else {
         return false;
     };
-    if s.notes_blocked_by_parts(id) {
+    if s.notes_blocked_by_parts(id)
+        || s.current().is_some_and(|m| {
+            &m.id == id && crate::ui::meeting::transcribe_again::missing_reason(s, m).is_some()
+        })
+    {
         return true;
     }
     if let Some(saved) = s.meetings.iter().find(|m| &m.id == id)

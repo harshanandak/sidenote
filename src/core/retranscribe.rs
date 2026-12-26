@@ -878,6 +878,19 @@ fn run_in(
     Ok(complete)
 }
 
+/// Check the same recording and raw words as a manual notes request, even without an export.
+pub fn interrupted_reason(id: &str) -> Option<&'static str> {
+    let parts = local_parts(id);
+    let [part] = parts.as_slice() else {
+        return None;
+    };
+    let folder = super::meetings_dir().join(part);
+    let manifest = read_manifest(&folder).ok()?;
+    notes::queue::notes_input(&folder, &manifest, true)
+        .err()
+        .and_then(|error| notes::queue::interruption_error(&error))
+}
+
 fn local_parts(id: &str) -> Vec<String> {
     meeting_parts::read(&super::state_dir(), id)
         .ok()
