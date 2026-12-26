@@ -141,3 +141,86 @@ fn cached_saved_parts_reuses_arc_until_lines_snapshot_or_id_changes() {
     let other = ui.cached_saved_parts("1800000000999-2", &lines_b);
     assert!(!Arc::ptr_eq(&reloaded, &other));
 }
+
+#[test]
+fn filter_keystrokes_reuse_structural_grouping_and_haystacks_on_long_transcript() {
+    let lines: Arc<[Line]> = (0..3_000usize)
+        .map(|i| Line {
+            at: format!("{}:{:02}", (i * 2) / 60, (i * 2) % 60),
+            seconds: Some((i * 2) as u64),
+            who: if i % 4 < 2 { "Maya" } else { "Arjun" }.into(),
+            language: "English".into(),
+            text: if i % 50 == 7 {
+                format!("Quarterly budget milestone {i} and हिंदी review")
+            } else {
+                format!("Fragment {i} covering deployment checklist items")
+            },
+        })
+        .collect::<Vec<_>>()
+        .into();
+
+    let queries = [
+        "b",
+        "bu",
+        "bud",
+        "budg",
+        "budge",
+        "budget",
+        "budget ",
+        "budget m",
+        "हिंदी",
+        "maya",
+        "",
+    ];
+
+    let before_alloc = crate::bench_alloc::allocated_bytes();
+    let before_start = std::time::Instant::now();
+    let mut expected_masks = Vec::with_capacity(queries.len());
+    for _ in 0..5 {
+        expected_masks.clear();
+        for &q in &queries {
+            let mut fresh = ParagraphCache::default();
+            let mut req = input(&lines, &[]);
+            req.filter = q.into();
+            let prepared = fresh.prepare(None, req);
+            expected_masks.push(
+                prepared
+                    .paragraphs
+                    .iter()
+                    .map(|p| p.matches_filter)
+                    .collect::<Vec<_>>(),
+            );
+        }
+    }
+    let before_ms = before_start.elapsed().as_secs_f64() * 1000.0;
+    let before_kb = (crate::bench_alloc::allocated_bytes() - before_alloc) as f64 / 1024.0;
+
+    let mut cache = ParagraphCache::default();
+    let _seed = cache.prepare(None, input(&lines, &[]));
+
+    let after_alloc = crate::bench_alloc::allocated_bytes();
+    let after_start = std::time::Instant::now();
+    let mut actual_masks = Vec::with_capacity(queries.len());
+    for _ in 0..5 {
+        actual_masks.clear();
+        for &q in &queries {
+            let mut req = input(&lines, &[]);
+            req.filter = q.into();
+            let prepared = cache.prepare(None, req);
+            actual_masks.push(
+                prepared
+                    .paragraphs
+                    .iter()
+                    .map(|p| p.matches_filter)
+                    .collect::<Vec<_>>(),
+            );
+        }
+    }
+    let after_ms = after_start.elapsed().as_secs_f64() * 1000.0;
+    let after_kb = (crate::bench_alloc::allocated_bytes() - after_alloc) as f64 / 1024.0;
+
+    assert_eq!(actual_masks, expected_masks);
+    eprintln!(
+        "10WH transcript_filter_cache 5x11 keystrokes (3000 lines): before={before_ms:.2}ms ({before_kb:.0} KB) after={after_ms:.2}ms ({after_kb:.0} KB)"
+    );
+}
