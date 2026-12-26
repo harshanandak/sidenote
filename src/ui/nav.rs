@@ -1608,8 +1608,13 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
             )
             .child(menu_separator(p));
         if update_ready {
+            let label = if s.updates.has_install_problem() {
+                s.updates.refusal_heading()
+            } else {
+                "Update ready".into()
+            };
             menu = menu.child(profile_item(
-                "Update ready",
+                &label,
                 "profile-update",
                 &super::icons::UPDATES,
                 p,
@@ -1618,6 +1623,14 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
                     super::updates::settings_scene(s);
                 },
             ));
+            if let Some((text, color, role)) = super::updates::problem_text(s, p) {
+                menu = menu.child(
+                    col()
+                        .w_full()
+                        .px(SIDEBAR_PAD)
+                        .child(roles::SMALL.wrap(text, color).role(role)),
+                );
+            }
         }
         if attention && !update_ready {
             let recorder = hex::recorder_state(s);

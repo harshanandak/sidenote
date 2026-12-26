@@ -149,6 +149,8 @@ mod tests {
         "updates-checking",
         "updates-ready",
         "updates-error",
+        "updates-waiting",
+        "updates-install-error",
         "button-sheet",
         "row-state-sheet",
         "settings-kb-empty",

@@ -164,3 +164,125 @@ fn keyboard_focus_and_terminal_error_try_again() {
         Some("alert")
     ));
 }
+
+fn narrow_menu_rt() -> rune::Runtime<State> {
+    crate::test_paths::isolate();
+    let detect = hex::SKIP_INSTALL_DETECT.replace(true);
+    let mut state = State::new();
+    hex::SKIP_INSTALL_DETECT.set(detect);
+    state.updates.channel = Channel::Dev;
+    state.updates.status.phase = Phase::Ready;
+    state.updates.status.version = "0.2.0".into();
+    state.updates.status.channel = Some("dev".into());
+    state.nav.profile_menu = true;
+    let view = |s: &State, _: &mut rune::Cx<State>| {
+        let mut layer = Vec::new();
+        let page = crate::ui::theme::palette(false);
+        let side = crate::ui::theme::sidebar_palette(false, page);
+        let bar = crate::ui::nav::sidebar(s, side, page, true, &mut layer);
+        col().child(bar).children(layer)
+    };
+    let mut rt = rune::Runtime::new(state, view, (360.0, 800.0), rune::Env::default());
+    rt.frame(0.0);
+    rt
+}
+
+#[test]
+fn profile_menu_reaches_waiting_and_error_reason_at_narrow_width() {
+    for (refusal, heading, role) in [
+        (
+            InstallRefusal::Activity("Waiting for Ask in Sidenote (8 s).".into()),
+            "Waiting to install 0.2.0",
+            "status",
+        ),
+        (
+            InstallRefusal::ApplyFailed,
+            "Could not install 0.2.0",
+            "alert",
+        ),
+    ] {
+        let text = refusal.message().to_string();
+        let mut rt = narrow_menu_rt();
+        rt.update(|s, _| {
+            s.updates.status.error = Some(text.clone());
+            s.updates.refusal = Some(InstallProblem {
+                channel: Channel::Dev,
+                version: "0.2.0".into(),
+                refusal,
+            });
+        });
+        rt.frame(0.0);
+        assert!(has_text(&rt, heading, None));
+        assert!(has_text(&rt, &text, Some(role)));
+        let (x, y) = rt.find("profile-update").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.settle_all();
+        assert!(!rt.state.nav.profile_menu);
+        assert!(rt.state.on_hex());
+        assert_eq!(rt.state.hex.section, hex::Section::Updates);
+    }
+}
+
+#[test]
+fn long_multiple_job_reason_stays_visible_at_narrow_width() {
+    let reason = "Waiting for Notes catch-up in the listener (meeting scan, 12 s); Notes worker in the notes helper (enqueue, 45 s); Ask in Sidenote (2 min); and 3 more.";
+    let mut rt = narrow_menu_rt();
+    rt.update(|s, _| {
+        s.updates.status.error = Some(reason.into());
+        s.updates.refusal = Some(InstallProblem {
+            channel: Channel::Dev,
+            version: "0.2.0".into(),
+            refusal: InstallRefusal::Activity(reason.into()),
+        });
+    });
+    rt.frame(0.0);
+    assert!(has_text(&rt, reason, Some("status")));
+    let mut settings = ready_rt();
+    settings.update(|s, _| {
+        s.app_w.set(360.0);
+        s.narrow.set(true);
+    });
+    queue_result(&mut settings, Err(InstallRefusal::Activity(reason.into())));
+    press_and_finish(&mut settings, "update-install");
+    assert!(has_text(&settings, reason, Some("status")));
+    assert!(settings.find("update-retry").is_some());
+}
+
+#[test]
+fn review_scenes_show_reasons_without_starting_updater() {
+    for (refusal, heading, role) in [
+        (
+            InstallRefusal::Activity(
+                "Waiting for Notes catch-up in the listener (meeting scan, 12 s).".into(),
+            ),
+            "Waiting to install 0.2.0",
+            "status",
+        ),
+        (
+            InstallRefusal::ApplyFailed,
+            "Could not install 0.2.0",
+            "alert",
+        ),
+    ] {
+        let expected = refusal.message().to_string();
+        let mut rt = ready_card();
+        rt.update(|s, _| {
+            while s.events_rx.try_recv().is_ok() {}
+            refusal_scene(s, refusal);
+        });
+        rt.frame(0.0);
+        assert!(rt.state.updates.scene);
+        assert!(!rt.state.updates.applying);
+        assert!(has_text(&rt, heading, Some("status")));
+        assert!(has_text(&rt, &expected, Some(role)));
+        let (x, y) = rt.find("update-retry").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.settle_all();
+        assert!(!rt.state.updates.applying);
+        assert!(rt.state.events_rx.try_recv().is_err());
+    }
+}

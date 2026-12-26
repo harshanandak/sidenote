@@ -186,6 +186,9 @@ impl Updates {
                 || (self.status.version.is_empty() && self.status.phase == Phase::Checking)))
             .then_some(&saved.refusal)
     }
+    pub(super) fn has_install_problem(&self) -> bool {
+        !self.dismissed && self.active_refusal().is_some()
+    }
     pub(super) fn refusal_heading(&self) -> String {
         let prefix = if self
             .active_refusal()
@@ -1056,7 +1059,7 @@ pub fn source(s: &State, p: Palette) -> El {
 }
 pub fn footer(s: &State, p: Palette, wide: bool) -> Option<El> {
     let u = &s.updates;
-    if u.dismissed || u.status.phase != Phase::Ready {
+    if u.dismissed || (u.status.phase != Phase::Ready && u.active_refusal().is_none()) {
         return None;
     }
     if !wide {
@@ -1082,6 +1085,16 @@ pub fn footer(s: &State, p: Palette, wide: bool) -> Option<El> {
                     .help(blocker.unwrap_or("Restart to install the update.")),
             ),
     )
+}
+pub fn refusal_scene(s: &mut State, refusal: updates::InstallRefusal) {
+    scene(s, Phase::Ready);
+    s.updates.notes_open = false;
+    s.updates.status.error = Some(refusal.message().into());
+    s.updates.refusal = Some(InstallProblem {
+        channel: s.updates.channel,
+        version: s.updates.status.version.clone(),
+        refusal,
+    });
 }
 pub fn scene(s: &mut State, phase: Phase) {
     s.open_updates();

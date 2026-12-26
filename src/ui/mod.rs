@@ -6027,6 +6027,17 @@ fn core_spec() -> AppSpec<State> {
             ("updates-error", |s| {
                 updates::scene(s, sidenote::updates::Phase::Error)
             }),
+            ("updates-waiting", |s| {
+                updates::refusal_scene(
+                    s,
+                    sidenote::updates::InstallRefusal::Activity(
+                        "Waiting for Notes catch-up in the listener (meeting scan, 12 s).".into(),
+                    ),
+                )
+            }),
+            ("updates-install-error", |s| {
+                updates::refusal_scene(s, sidenote::updates::InstallRefusal::ApplyFailed)
+            }),
             ("button-sheet", |s| s.button_sheet = true),
             ("row-state-sheet", |s| s.row_sheet = true),
             ("settings-kb-empty", |s| {
