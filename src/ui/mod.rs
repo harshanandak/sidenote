@@ -2485,8 +2485,6 @@ impl State {
             && let Some(id) = &self.companies.selected
         {
             let data = companies::org_query(self, id, visible, visible_tasks);
-            let mut context =
-                data.ask_context(visible_tasks, &self.tasks.pipeline, &self.tasks.projects);
             if let Some(org) = self.orgs.orgs.get(&self.orgs.resolve_org_id(id).0) {
                 let org = &org.data;
                 let mut scope = format!(
@@ -2506,9 +2504,19 @@ impl State {
                         ));
                     }
                 }
-                context.text.insert_str(0, &scope);
+                let budget = core::ask_all::CONTEXT_CAP.saturating_sub(scope.chars().count());
+                let mut context = data.ask_context_with_budget(
+                    visible_tasks,
+                    &self.tasks.pipeline,
+                    &self.tasks.projects,
+                    budget,
+                );
+                if budget > 0 {
+                    context.text.insert_str(0, &scope);
+                }
+                return context;
             }
-            return context;
+            return data.ask_context(visible_tasks, &self.tasks.pipeline, &self.tasks.projects);
         }
         let memory = self.on_memory().then(|| {
             let records: Vec<_> = self

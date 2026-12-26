@@ -56,7 +56,7 @@ fn source_name(source: SearchSource) -> &'static str {
     match source {
         SearchSource::Title => "Title",
         SearchSource::Summary => "Summary",
-        SearchSource::Notes => "Typed notes",
+        SearchSource::Notes => "Your notes",
         SearchSource::Transcript => "Transcript",
     }
 }
@@ -6338,7 +6338,7 @@ mod tests {
             ),
             (
                 "  spring   workshop  ",
-                "Typed notes: Agreed to move the spring workshop to the larger hall.",
+                "Your notes: Agreed to move the spring workshop to the larger hall.",
                 "Agreed to move the spring workshop to the larger hall.",
                 "spring workshop",
                 true,

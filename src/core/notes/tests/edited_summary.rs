@@ -5,6 +5,8 @@ use crate::core::summary_edits::{Field, Store};
 fn regeneration_keeps_edits_and_sends_corrections_to_notes() {
     let root = Temp::new();
     let folder = meeting(&root.0, PRIVATE);
+    let personal = "  Northwind café\r\n\r\n";
+    fs::write(folder.join("notes.md"), personal).unwrap();
     let path = folder.join("english-summary.json");
     let mut old: serde_json::Value = serde_json::from_str(&summary()).unwrap();
     old["context"] = serde_json::json!(["Old context"]);
@@ -29,6 +31,10 @@ fn regeneration_keeps_edits_and_sends_corrections_to_notes() {
         fake.calls.len(),
         2,
         "confirmed TryAgain must run notes and tasks"
+    );
+    assert_eq!(
+        fs::read(folder.join("notes.md")).unwrap(),
+        personal.as_bytes()
     );
     let prompt = &fake.calls[0].0;
     assert!(prompt.contains(r#""Plan the delivery" -> "Correct title""#));
