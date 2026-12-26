@@ -20,6 +20,7 @@ enum Prompt {
     None,
     Clear,
     Discard,
+    Revert,
     Quit,
 }
 
@@ -235,6 +236,10 @@ impl Editor {
 }
 
 fn discard(s: &mut State, tx: &mut rune::Tx) {
+    if s.personal.prompt == Prompt::Revert {
+        summary::open(s, true);
+        return;
+    }
     let quit = s.personal.asking_to_quit();
     s.personal = Editor::default();
     if quit {
@@ -328,6 +333,25 @@ pub(in crate::ui) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
         }
         if let Some(error) = &e.error {
             items.push(roles::READ.wrap(error.clone(), p.warn));
+        }
+        if let Some(draft) = &e.summary
+            && !draft.revert
+            && s.current()
+                .is_some_and(|m| m.id == draft.id && m.summary.edited_raw.is_some())
+        {
+            items.push(
+                row().child(
+                    button("Revert to original", Ghost, p)
+                        .key("summary-revert")
+                        .on_press(|s: &mut State| {
+                            if s.personal.dirty() {
+                                s.personal.prompt = Prompt::Revert;
+                            } else {
+                                summary::open(s, true);
+                            }
+                        }),
+                ),
+            );
         }
         let mut actions = row().gap(Space::X8).child(
             button("Cancel", Ghost, p)

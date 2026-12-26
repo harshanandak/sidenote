@@ -246,7 +246,7 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
         ] {
             assert!(rt.find(key).is_none(), "unexpected {key}");
         }
-        assert!(rt.find("transcript-time-toggle").is_none());
+        assert!(rt.find("transcript-time-toggle").is_some());
         assert!(element(&rt, "transcript-counts").rect[3] <= 28.0);
         for key in [
             "transcript-top-rule",
@@ -660,7 +660,7 @@ fn meeting_ask_timestamp_returns_to_the_answer() {
 }
 
 #[test]
-fn transcript_time_menu_requires_times_and_returns_focus() {
+fn transcript_time_button_requires_times_and_returns_focus() {
     if isolated() {
         return;
     }
@@ -670,6 +670,7 @@ fn transcript_time_menu_requires_times_and_returns_focus() {
         for width in [360.0, 1320.0] {
             let size = (width, 820.0);
             let mut untimed = page(vec![line(None, "Guide", "Ready.")], size, dark);
+            assert!(untimed.find(item).is_none());
             press(&mut untimed, &trigger);
             assert!(element(&untimed, &format!("more-meeting-{ID}-menu")).visible[3] > 0.0);
             assert!(untimed.find(item).is_none());
@@ -678,7 +679,8 @@ fn transcript_time_menu_requires_times_and_returns_focus() {
                 assert_fully_visible(&element(&rt, "transcript-counts"), "counts");
                 for cancel in [true, false] {
                     assert!(rt.find("transcript-jump").is_none());
-                    for key in [trigger.as_str(), item] {
+                    {
+                        let key = item;
                         assert_fully_visible(&element(&rt, key), key);
                         if keyboard {
                             rt.update(|_, tx| tx.focus(key, true));
@@ -720,7 +722,7 @@ fn transcript_time_menu_requires_times_and_returns_focus() {
                     settle(&mut rt);
                     assert_eq!(rt.state.highlight, (!cancel).then_some(0));
                     assert!(rt.find("transcript-jump").is_none());
-                    assert!(element(&rt, &trigger).focused);
+                    assert!(element(&rt, item).focused);
                 }
             }
         }

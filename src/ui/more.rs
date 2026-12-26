@@ -191,8 +191,7 @@ pub(super) fn trigger(
     menu_trigger(trigger, open, p, move |s| {
         let same = s.more_menu.as_deref() == Some(toggle.as_str());
         if !same && is_meeting {
-            s.meeting_ui
-                .refresh_summary_template(&s.store.root, &meeting_id);
+            s.check_transcribe_actions(&meeting_id);
         }
         s.more_menu = (!same).then(|| toggle.clone());
     })

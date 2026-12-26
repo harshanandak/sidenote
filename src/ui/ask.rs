@@ -1196,9 +1196,23 @@ pub(super) fn mount_ask_menus(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El
     }
 }
 
+const EMAIL_PROMPT: &str = "Follow-up email";
+
+fn choose_prompt(s: &mut State, prompt: &str, tx: &mut Tx) {
+    if prompt == EMAIL_PROMPT && s.selected.is_some() {
+        s.question = rune::TextEdit::new(
+            "Draft a short email about this meeting. Use only what was discussed and keep it ready to copy.",
+        );
+        keep_question_focus(s, tx);
+    } else {
+        submit(s, prompt, tx);
+    }
+}
+
 fn prompt_list(s: &State) -> Vec<&'static str> {
     let (prompt, more) = prompts(s);
     std::iter::once(prompt)
+        .chain(s.selected.is_some().then_some(EMAIL_PROMPT))
         .chain(more.iter().copied().filter(|p| *p != prompt))
         .collect()
 }
@@ -1552,7 +1566,7 @@ fn slash_query(text: &str) -> Option<&str> {
 }
 
 const SLASH_PROMPTS: [&str; 4] = [
-    "Follow-up email",
+    EMAIL_PROMPT,
     "My tasks",
     "What did we decide?",
     "Prep my next meeting",
@@ -1560,7 +1574,7 @@ const SLASH_PROMPTS: [&str; 4] = [
 
 fn slash_icon(prompt: &str) -> &'static rune::Icon {
     match prompt {
-        "Follow-up email" => &icons::ANNOTATIONS,
+        EMAIL_PROMPT => &icons::ANNOTATIONS,
         "My tasks" => &icons::LIST_TODO,
         "What did we decide?" => &icons::MESSAGE_SQUARE,
         "Prep my next meeting" => &icons::CALENDAR_CHECK,
@@ -1633,7 +1647,7 @@ fn mount_slash_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
                 idx == selected,
                 p,
                 move |s: &mut State, tx: &mut Tx| {
-                    submit(s, prompt, tx);
+                    choose_prompt(s, prompt, tx);
                 },
             ));
         }
@@ -1934,7 +1948,7 @@ fn prompt_choices(s: &State, p: Palette, menu: &mut AskMenu) {
                 .key(format!("{OPTIONS_KEY}-prompt-{prompt}"))
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     s.ask_settings.scope_open = false;
-                    submit(s, prompt, tx);
+                    choose_prompt(s, prompt, tx);
                 }),
         );
     }
@@ -3549,7 +3563,7 @@ fn overlay_at(
                     if action == InputMenuAction::Pick {
                         let selected = s.ask_scroll.slash_index.get().min(total - 1);
                         if selected < matches.len() {
-                            submit(s, matches[selected], tx);
+                            choose_prompt(s, matches[selected], tx);
                         } else {
                             s.question.clear();
                             open_prompt_library(s, tx);

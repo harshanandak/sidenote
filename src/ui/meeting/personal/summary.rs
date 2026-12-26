@@ -37,7 +37,10 @@ pub(in crate::ui::meeting) fn actions(s: &State, m: &Meeting, p: Palette) -> Vec
         return vec![];
     }
     let mut rows = vec![];
-    if !m.summary.context.is_empty() || !m.summary.topics.is_empty() || !m.summary.verify.is_empty()
+    if m.summary.edited_raw.is_some()
+        || !m.summary.context.is_empty()
+        || !m.summary.topics.is_empty()
+        || !m.summary.verify.is_empty()
     {
         rows.push(
             menu_row("Edit summary", p, None, None, None)
@@ -45,17 +48,10 @@ pub(in crate::ui::meeting) fn actions(s: &State, m: &Meeting, p: Palette) -> Vec
                 .on_press(|s: &mut State| open(s, false)),
         );
     }
-    if m.summary.edited_raw.is_some() {
-        rows.push(
-            menu_row("Revert to original", p, None, None, None)
-                .key("summary-revert")
-                .on_press(|s: &mut State| open(s, true)),
-        );
-    }
     rows
 }
 
-fn open(s: &mut State, revert: bool) {
+pub(super) fn open(s: &mut State, revert: bool) {
     s.more_menu = None;
     let Some(m) = s.current().filter(|m| available(s, m)) else {
         return;
@@ -105,7 +101,7 @@ fn open(s: &mut State, revert: bool) {
     for i in 0..m.summary.verify.len() {
         add(Field::Verify(i), format!("Check {}", i + 1));
     }
-    if entries.is_empty() {
+    if entries.is_empty() && (revert || m.summary.edited_raw.is_none()) {
         return;
     }
     s.personal = Editor {

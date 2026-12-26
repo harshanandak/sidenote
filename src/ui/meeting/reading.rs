@@ -72,62 +72,25 @@ pub fn return_key(origin: &str) -> String {
 pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
     let id = m.id.clone();
     let has_transcript = !m.lines.is_empty();
-    let template = if s.meeting_ui.instructions_pending {
-        if s.ai_notes.pending.is_some() {
-            "Loading..."
-        } else {
-            "Unavailable"
-        }
-    } else if s.meeting_ui.summary_template_is_standard(&m.id) {
-        "Standard"
-    } else {
-        "Your instructions"
-    };
     let move_row = (super::main_tab(s, m) == super::Tab::Steps)
         .then(|| {
             let trigger = format!("more-meeting-{}-button", m.id);
             crate::ui::annotations::move_note_meeting_row(s, &m.id, &trigger, p)
         })
         .flatten();
-    menu.children(personal::summary::actions(s, m, p)).children(move_row)
-    .children(m.timed().then(|| {
-        widgets::menu_row("Go to time", p, None, None, None)
-            .key("transcript-time-toggle")
-            .on_press(|s: &mut State, tx: &mut rune::Tx| {
-                s.more_menu = None;
-                if s.meeting_tab != Tab::Transcript {
-                    s.set_meeting_tab(Tab::Transcript);
-                }
-                s.meeting_ui.time_open = true;
-                tx.focus("transcript-jump", true);
-            })
-    }))
-    .children(crate::ui::screen_recording::entry(s, Some(&m.id), p))
-    .child(
+    let mut actions = personal::summary::actions(s, m, p);
+    actions.extend(super::transcribe_again::menu_rows(s, m, p));
+    actions.extend(move_row);
+    menu.child(
         widgets::menu_row("Copy transcript", p, None, None, None)
             .disabled(!has_transcript)
             .focusable(has_transcript)
             .layer_opacity(if has_transcript { 1.0 } else { 0.5 })
             .on_press(move |s: &mut State, tx: &mut rune::Tx| s.copy_transcript(&id, tx)),
     )
-    .child(widgets::menu_row("Write an email", p, None, None, None).on_press(|s: &mut State| {
-        s.more_menu = None;
-        s.question = TextEdit::new(
-            "Draft a short email about this meeting. Use only what was discussed and keep it ready to copy.",
-        );
-        s.question.focused = true;
-    }))
+    .children((!actions.is_empty()).then(|| widgets::menu_separator(p)))
+    .children(actions)
     .child(widgets::menu_separator(p))
-    .child(
-        widgets::menu_row("Summary template", p, Some(template), None, None)
-            .key("meeting-menu-summary-template")
-            .on_press(|s: &mut State| {
-                s.more_menu = None;
-                s.open_hex();
-                crate::ui::prompt_library::show(s, "meeting-summary");
-            }),
-    )
-    .children(super::transcribe_again::menu_rows(s, m, p))
 }
 
 fn explicit_phase(root: &std::path::Path, id: &str) -> Option<Option<core::meeting_parts::Phase>> {
@@ -4334,7 +4297,6 @@ mod tests {
                 assert_eq!((x, w), (header_x + head_gutter, header_w - head_gutter));
                 assert!(!wide || x + w <= element(&rt, rail).rect[0]);
                 press_visible(&mut rt, "meeting-transcript");
-                press_visible(&mut rt, &format!("more-meeting-{id}-button"));
                 press_visible(&mut rt, "transcript-time-toggle");
                 press_visible(&mut rt, "transcript-jump");
                 assert!(rt.state.transcript_jump.focused);
@@ -4503,6 +4465,7 @@ mod tests {
             });
             settle_reading(&mut rt);
             press_visible(&mut rt, "summary-edit");
+            section_absent(&rt, "summary-revert");
             for key in [
                 "summary-input-context-0",
                 "personal-cancel",
@@ -4539,7 +4502,19 @@ mod tests {
             );
             assert_eq!(std::fs::read(&path).unwrap(), original);
             press_visible(&mut rt, &menu);
+            press_visible(&mut rt, "summary-edit");
+            change(&mut rt, "Fabrikam");
             press_visible(&mut rt, "summary-revert");
+            press_visible(&mut rt, "personal-keep");
+            assert!(rt.state.personal.dirty());
+            section_focus(&mut rt, "summary-revert");
+            section_key(&mut rt, Key::Enter);
+            press_visible(&mut rt, "personal-discard");
+            assert!(
+                text_under(&rt, "personal-dialog")
+                    .iter()
+                    .any(|t| t == "Replace your edits with the original AI summary?")
+            );
             assert_eq!(
                 Meeting::load(&folder).unwrap().summary.context[0],
                 "Northwind"
@@ -5596,7 +5571,6 @@ mod tests {
         rt.update(|s, _| s.toggle_transcript());
         rt.settle_all();
         rt.frame(0.0);
-        press_visible(&mut rt, &format!("more-meeting-{ID}-button"));
         let [x, y, w, h] = element(&rt, "transcript-time-toggle").rect;
         rt.pointer_down(x + w / 2.0, y + h / 2.0);
         rt.pointer_up(x + w / 2.0, y + h / 2.0);
@@ -5778,7 +5752,7 @@ mod tests {
         section_absent(&rt, "transcript-ask-hint");
         let language = element(&rt, "transcript-language-view");
         assert_eq!(language.visible, language.rect);
-        section_absent(&rt, "transcript-time-toggle");
+        element(&rt, "transcript-time-toggle");
         let menu = element(&rt, &format!("more-meeting-{id}-button"));
         assert_eq!(menu.visible, menu.rect);
         assert!(menu.rect[1] + menu.rect[3] <= language.rect[1]);
@@ -6471,15 +6445,11 @@ mod tests {
 
         rt.update(|s, _| {
             s.ai_notes.jobs.remove(&ready);
-            s.meeting_ui.custom = false;
+            s.ai_notes.editors[0].base = None;
         });
         press_visible(&mut rt, &format!("more-meeting-{ready}-button"));
-        assert!(
-            text_under(&rt, "meeting-menu-summary-template")
-                .iter()
-                .any(|t| t == "Standard")
-        );
-        press_visible(&mut rt, "meeting-menu-summary-template");
+        assert_template(&rt, None, false);
+        open_summary_settings(&mut rt);
         assert!(rt.state.hex_open);
         assert_eq!(rt.state.hex.section, crate::ui::hex::Section::PromptLibrary);
 
@@ -6504,9 +6474,37 @@ mod tests {
         isolated_process::acknowledge_pass();
     }
 
+    fn assert_template(rt: &Runtime<State>, choice: Option<&str>, custom: bool) {
+        section_absent(rt, "meeting-menu-summary-template");
+        let prefs = core::UiPrefs::load(&rt.state.store.root);
+        assert_eq!(
+            prefs
+                .meeting_summary_templates
+                .get(&rt.state.current().unwrap().id)
+                .map(String::as_str),
+            choice
+        );
+        assert_eq!(rt.state.ai_notes.editors[0].base.is_some(), custom);
+    }
+
+    fn open_summary_settings(rt: &mut Runtime<State>) {
+        use crate::ui::hex::settings::{Page, navigate};
+        section_absent(rt, "meeting-menu-summary-template");
+        let settings = core::notes::settings().unwrap();
+        rt.update(|s, _| {
+            s.more_menu = None;
+            s.open_hex();
+            s.ai_notes.settings = Some(settings);
+            navigate(s, Page::Meetings, 0);
+        });
+        settle_reading(rt);
+        press_visible(rt, "summary-template-edit");
+        settle_reading(rt);
+    }
+
     #[test]
-    fn summary_template_label_respects_per_meeting_override() {
-        if reading_test_in_parent("summary_template_label_respects_per_meeting_override") {
+    fn short_menu_preserves_per_meeting_template_override() {
+        if reading_test_in_parent("short_menu_preserves_per_meeting_template_override") {
             return;
         }
         let overridden = header_fixture(985, false, true, Some("routed"));
@@ -6528,37 +6526,25 @@ mod tests {
             &[&overridden, &plain, &unknown],
             None,
         );
-        rt.update(|s, _| s.meeting_ui.custom = true);
+        rt.update(|s, _| s.ai_notes.editors[0].base = Some("List next steps.".into()));
 
         press_visible(&mut rt, &format!("meeting-{overridden}"));
         press_visible(&mut rt, &format!("more-meeting-{overridden}-button"));
-        assert!(
-            text_under(&rt, "meeting-menu-summary-template")
-                .iter()
-                .any(|t| t == "Standard")
-        );
+        assert_template(&rt, Some("standard"), true);
         rt.update(|s, _| s.more_menu = None);
         settle_reading(&mut rt);
 
         press_visible(&mut rt, "meeting-back");
         press_visible(&mut rt, &format!("meeting-{plain}"));
         press_visible(&mut rt, &format!("more-meeting-{plain}-button"));
-        assert!(
-            text_under(&rt, "meeting-menu-summary-template")
-                .iter()
-                .any(|t| t == "Your instructions")
-        );
+        assert_template(&rt, None, true);
         rt.update(|s, _| s.more_menu = None);
         settle_reading(&mut rt);
 
         press_visible(&mut rt, "meeting-back");
         press_visible(&mut rt, &format!("meeting-{unknown}"));
         press_visible(&mut rt, &format!("more-meeting-{unknown}-button"));
-        assert!(
-            text_under(&rt, "meeting-menu-summary-template")
-                .iter()
-                .any(|t| t == "Your instructions")
-        );
+        assert_template(&rt, Some("unexpected"), true);
         rt.update(|s, _| s.more_menu = None);
         settle_reading(&mut rt);
 
@@ -6568,11 +6554,7 @@ mod tests {
             .insert(unknown.clone(), "standard".into());
         prefs.save(&rt.state.store.root).unwrap();
         press_visible(&mut rt, &format!("more-meeting-{unknown}-button"));
-        assert!(
-            text_under(&rt, "meeting-menu-summary-template")
-                .iter()
-                .any(|t| t == "Standard")
-        );
+        assert_template(&rt, Some("standard"), true);
         rt.update(|s, _| s.more_menu = None);
         settle_reading(&mut rt);
 
@@ -6580,11 +6562,7 @@ mod tests {
         prefs.meeting_summary_templates.remove(&unknown);
         prefs.save(&rt.state.store.root).unwrap();
         press_visible(&mut rt, &format!("more-meeting-{unknown}-button"));
-        assert!(
-            text_under(&rt, "meeting-menu-summary-template")
-                .iter()
-                .any(|t| t == "Your instructions")
-        );
+        assert_template(&rt, None, true);
         isolated_process::acknowledge_pass();
     }
 
@@ -7160,7 +7138,7 @@ mod tests {
     }
 
     #[test]
-    fn summary_template_menu_row_selects_meeting_summary_on_wide_and_narrow_layouts() {
+    fn summary_settings_select_meeting_summary_on_wide_and_narrow_layouts() {
         let _scoped = crate::test_paths::scoped();
         let id = header_fixture(998, false, true, Some("routed"));
         let catalog = core::prompt_library::catalog();
@@ -7185,7 +7163,7 @@ mod tests {
             assert_eq!(rt.state.ai_notes.library.selected, Some(other_index));
 
             press_visible(&mut rt, &format!("more-meeting-{id}-button"));
-            press_visible(&mut rt, "meeting-menu-summary-template");
+            open_summary_settings(&mut rt);
             settle_reading(&mut rt);
 
             assert!(rt.state.hex_open);

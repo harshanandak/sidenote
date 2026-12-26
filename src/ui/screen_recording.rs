@@ -171,25 +171,11 @@ impl Slot {
     }
 }
 
-pub(super) fn entry(s: &State, id: Option<&str>, p: Palette) -> Option<El> {
+pub(super) fn entry(s: &State, p: Palette) -> Option<El> {
     let (stamp, view) = s.screen_recording.current()?;
     if !matches!(view.state, Phase::Idle) {
         return None;
     }
-    let (note, trigger) = match id {
-        Some(id) => {
-            let note = if id
-                .parse::<sidenote::core::personal_notes::PersonalNoteId>()
-                .is_ok()
-            {
-                Destination::Note(id.into())
-            } else {
-                Destination::Meeting(id.into())
-            };
-            (note, format!("more-meeting-{id}-button"))
-        }
-        None => (Destination::NewNote, "meetings-title-more".into()),
-    };
     Some(
         widgets::menu_row("Record the screen", p, None, None, None)
             .key("screen-choose")
@@ -199,10 +185,10 @@ pub(super) fn entry(s: &State, id: Option<&str>, p: Palette) -> Option<El> {
                     return;
                 }
                 s.more_menu = None;
-                slot.trigger.clone_from(&trigger);
+                slot.trigger = "meetings-title-more".into();
                 slot.choice = None;
                 slot.mic = false;
-                if slot.send(stamp, Press::Choose(note.clone())) {
+                if slot.send(stamp, Press::Choose(Destination::NewNote)) {
                     slot.generation += 1;
                 }
             }),

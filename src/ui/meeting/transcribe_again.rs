@@ -27,6 +27,8 @@ const STOPPED_EARLY: &str =
     "Sidenote could not finish transcribing. The transcript has not changed.";
 
 pub(super) struct Picker {
+    restore: bool,
+    restore_only: bool,
     meeting: String,
     trigger: String,
     /// `None` until the downloaded models have been looked up.
@@ -49,12 +51,15 @@ struct Run {
 pub(in crate::ui) struct TranscribeUi {
     pub(super) picker: Option<Picker>,
     pub(in crate::ui) status: Option<(String, retranscribe::TranscriptStatus)>,
+    actions: Option<(String, bool, bool)>,
+    request: u64,
     run: Option<Run>,
     restoring: bool,
     finished: VecDeque<String>,
 }
 
 pub enum Msg {
+    Actions(u64, String, bool, bool),
     Languages(Result<Vec<Language>, NoLanguages>),
     Finished(Result<bool, Failure>),
     Restored(Result<(), Failure>),
@@ -95,11 +100,31 @@ impl State {
         }
     }
 
-    fn pick_language(&mut self, id: &str, trigger: &str) {
+    pub(in crate::ui) fn check_transcribe_actions(&mut self, id: &str) {
+        self.transcribe.actions = None;
+        self.transcribe.request += 1;
+        let request = self.transcribe.request;
+        let Some(m) = self
+            .current()
+            .filter(|m| m.id == id && m.device.is_none())
+            .cloned()
+        else {
+            return;
+        };
+        self.transcribe_work(move || {
+            let audio = retranscribe::has_audio(&m);
+            let previous = retranscribe::has_previous(&m);
+            Msg::Actions(request, m.id, audio, previous)
+        });
+    }
+
+    fn pick_language(&mut self, id: &str, trigger: &str, restore: bool, restore_only: bool) {
         self.more_menu = None;
         let mut search = TextEdit::new("");
         search.focused = true;
         self.transcribe.picker = Some(Picker {
+            restore,
+            restore_only,
             meeting: id.into(),
             trigger: trigger.into(),
             languages: None,
@@ -107,7 +132,9 @@ impl State {
             chosen: None,
             more: false,
         });
-        if !self.transcribe_work(|| Msg::Languages(retranscribe::available_languages())) {
+        if !restore_only
+            && !self.transcribe_work(|| Msg::Languages(retranscribe::available_languages()))
+        {
             self.transcribe_message(Msg::Languages(Err(NoLanguages::Unknown)));
         }
     }
@@ -178,6 +205,12 @@ impl State {
 
     pub(in crate::ui) fn transcribe_message(&mut self, message: Msg) {
         let words = match message {
+            Msg::Actions(request, id, audio, previous) => {
+                if request == self.transcribe.request {
+                    self.transcribe.actions = Some((id, audio, previous));
+                }
+                return;
+            }
             Msg::Languages(languages) => {
                 if let Some(picker) = &mut self.transcribe.picker {
                     picker.languages = Some(languages);
@@ -324,38 +357,33 @@ pub(super) fn missing_notice(s: &State, m: &Meeting, message: &'static str, p: P
             button("Transcribe meeting", ButtonVariant::Neutral, p)
                 .key("meeting-transcribe")
                 .disabled(s.transcribe_busy().is_some())
-                .on_press(move |s: &mut State| s.pick_language(&id, "meeting-transcribe")),
+                .on_press(move |s: &mut State| {
+                    s.pick_language(&id, "meeting-transcribe", false, false)
+                }),
         );
     }
     notice
 }
 
 pub(super) fn menu_rows(s: &State, m: &Meeting, p: Palette) -> Vec<El> {
-    let busy = s.transcribe_busy();
-    let entry = |name: &str, key: &str| {
-        let entry = menu_row(name, p, busy, None, None).key(key);
-        if busy.is_some() {
-            entry.disabled(true).focusable(false).layer_opacity(0.5)
-        } else {
-            entry
-        }
+    let Some((id, audio, previous)) = &s.transcribe.actions else {
+        return vec![];
     };
-    let mut rows = Vec::new();
-    if missing_reason(s, m).is_none() && retranscribe::has_audio(m) {
-        let (id, trigger) = (m.id.clone(), format!("more-meeting-{}-button", m.id));
-        rows.push(
-            entry("Transcribe in another language", "transcribe-again")
-                .on_press(move |s: &mut State| s.pick_language(&id, &trigger)),
-        );
+    let restore_only = !audio || missing_reason(s, m).is_some();
+    if id != &m.id || (restore_only && !previous) {
+        return vec![];
     }
-    if retranscribe::has_previous(m) {
-        let id = m.id.clone();
-        rows.push(
-            entry("Restore previous transcript", "transcribe-restore")
-                .on_press(move |s: &mut State| s.restore_transcript(&id)),
-        );
+    let previous = *previous;
+    let busy = s.transcribe_busy();
+    let mut entry =
+        menu_row("Transcribe in another language", p, busy, None, None).key("transcribe-again");
+    if busy.is_some() {
+        entry = entry.disabled(true).focusable(false).layer_opacity(0.5);
     }
-    rows
+    let (id, trigger) = (m.id.clone(), format!("more-meeting-{}-button", m.id));
+    vec![
+        entry.on_press(move |s: &mut State| s.pick_language(&id, &trigger, previous, restore_only)),
+    ]
 }
 
 /// The running job on its meeting's page.
@@ -413,6 +441,35 @@ pub(in crate::ui) fn overlay(s: &State, k: &DialogKit, p: Palette, layer: &mut V
     let Some(picker) = &s.transcribe.picker else {
         return;
     };
+    let restore = picker.restore.then(|| {
+        let id = picker.meeting.clone();
+        row().child(
+            button("Restore previous transcript", ButtonVariant::Ghost, p)
+                .key("transcribe-restore")
+                .disabled(s.transcribe_busy().is_some())
+                .on_press(move |s: &mut State| {
+                    close(s);
+                    s.restore_transcript(&id);
+                }),
+        )
+    });
+    let cancel = button("Cancel", ButtonVariant::Ghost, p)
+        .key("transcribe-close")
+        .on_press(close);
+    if picker.restore_only {
+        let title = "Transcribe in another language";
+        dialog(
+            ("transcribe-dialog", title, &picker.trigger),
+            [roles::SECTION.wrap(title, p.ink)]
+                .into_iter()
+                .chain(restore)
+                .chain([row().justify_end().child(cancel)]),
+            close,
+            p,
+            layer,
+        );
+        return;
+    }
     let (shown, waiting) = listed(picker);
     let chosen = chosen(picker, &shown);
     let rows: Vec<_> = shown
@@ -514,18 +571,10 @@ pub(in crate::ui) fn overlay(s: &State, k: &DialogKit, p: Palette, layer: &mut V
         ),
         list,
     ];
-    let actions = row()
-        .gap(Space::X8)
-        .justify_end()
-        .child(
-            button("Cancel", ButtonVariant::Ghost, p)
-                .key("transcribe-close")
-                .on_press(close),
-        )
-        .child(go);
+    let actions = row().gap(Space::X8).justify_end().child(cancel).child(go);
     dialog(
         ("transcribe-dialog", title, &picker.trigger),
-        top.into_iter().chain(more).chain([actions]),
+        top.into_iter().chain(more).chain(restore).chain([actions]),
         close,
         p,
         layer,
@@ -559,6 +608,8 @@ pub(in crate::ui) fn scene(s: &mut State, running: bool) {
     ]
     .map(|(code, name)| Language { code, name });
     s.transcribe.picker = Some(Picker {
+        restore: false,
+        restore_only: false,
         trigger: format!("more-meeting-{id}-button"),
         meeting: id,
         languages: Some(Ok(languages.into())),

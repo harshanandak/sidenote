@@ -40,16 +40,14 @@ fn saved_more_orders_its_actions_and_keeps_gated_delete_visible() {
         s.meetings[0].lines = core::parse_transcript("A synthetic transcript line").into();
     });
     open_more(&mut rt, &id);
-    let mut expected = [
+    let expected = [
         "Copy summary",
         "Copy transcript",
-        "Write an email",
-        "Summary template",
         "Export as Markdown",
         "Open meeting folder",
-        "Delete meeting",
+        "Delete",
     ];
-    let mut labels: Vec<_> = rt
+    let labels: Vec<_> = rt
         .elements()
         .into_iter()
         .filter(|e| e.role == "menuitem" && !e.exiting)
@@ -60,11 +58,6 @@ fn saved_more_orders_its_actions_and_keeps_gated_delete_visible() {
             .iter()
             .all(|label| label != "Copy decisions" && label != "Copy tasks")
     );
-    // The rail lane removes the legacy actions and changes the order of its two rows.
-    if labels.iter().any(|label| label == "Ask model and effort") {
-        labels.retain(|label| expected.contains(&label.as_str()));
-        expected.swap(1, 2);
-    }
     assert_eq!(labels, expected);
     if !rt.state.delete_available() {
         let (_, node) = rt
@@ -77,7 +70,7 @@ fn saved_more_orders_its_actions_and_keeps_gated_delete_visible() {
         let row = rt
             .elements()
             .into_iter()
-            .find(|e| e.key.as_deref() == Some("delete-meeting"))
+            .find(|e| !e.exiting && e.key.as_deref() == Some("delete-meeting"))
             .unwrap();
         assert!(!row.focusable);
     }

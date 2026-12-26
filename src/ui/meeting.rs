@@ -37,9 +37,6 @@ struct CachedSavedParts {
 }
 
 pub struct ReadingUi {
-    pub custom: bool,
-    pub instructions_pending: bool,
-    summary_template_standard: Option<(String, bool)>,
     pub tabs: bool,
     pub(super) side_panel_open: bool,
     pub time_open: bool,
@@ -58,25 +55,11 @@ pub struct ReadingUi {
 }
 impl ReadingUi {
     pub fn new(root: &std::path::Path) -> Self {
-        let custom = sidenote::core::agent_instructions::load(root)
-            .ok()
-            .is_some_and(|s| {
-                s.get(sidenote::core::agent_instructions::Agent::Notes)
-                    .is_some()
-            });
-        let side_panel_open = core::UiPrefs::load(root).meeting_side_panel_open;
-        Self {
-            custom,
-            instructions_pending: false,
-            ..Self::preview(side_panel_open)
-        }
+        Self::preview(core::UiPrefs::load(root).meeting_side_panel_open)
     }
 
     pub(super) fn preview(side_panel_open: bool) -> Self {
         Self {
-            custom: false,
-            instructions_pending: true,
-            summary_template_standard: None,
             tabs: false,
             side_panel_open,
             time_open: false,
@@ -99,27 +82,6 @@ impl ReadingUi {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(in crate::ui) fn highlights_changed(&self) {
         self.transcript_window.replace(None);
-    }
-
-    pub(in crate::ui) fn refresh_summary_template(
-        &mut self,
-        root: &std::path::Path,
-        meeting_id: &str,
-    ) {
-        let standard = core::UiPrefs::load(root)
-            .meeting_summary_templates
-            .get(meeting_id)
-            .is_some_and(|choice| choice == "standard");
-        self.summary_template_standard = Some((meeting_id.to_owned(), standard));
-    }
-
-    pub(super) fn summary_template_is_standard(&self, meeting_id: &str) -> bool {
-        if let Some((cached_id, standard)) = &self.summary_template_standard
-            && cached_id == meeting_id
-        {
-            return *standard || !self.custom;
-        }
-        !self.custom
     }
 
     fn cached_saved_parts(
@@ -530,9 +492,7 @@ impl State {
     fn close_transcript_time(&mut self, tx: &mut Tx) {
         if self.meeting_ui.time_open {
             self.dismiss_transcript_time();
-            if let Some(id) = &self.selected {
-                tx.focus(format!("more-meeting-{id}-button"), true);
-            }
+            tx.focus("transcript-time-toggle", true);
         }
     }
 
@@ -1492,6 +1452,16 @@ fn transcript_panel(s: &State, k: &Kit, m: &Meeting, overlay: bool, p: Palette) 
     if tabs {
         tools = tools.w_full().pb(8.0).child(search.min_w(124.0));
     }
+    if window.has_time {
+        tools = tools.child(
+            quiet_button("Go to time", "transcript-time-toggle", p).on_press(
+                |s: &mut State, tx: &mut Tx| {
+                    s.meeting_ui.time_open = true;
+                    tx.focus("transcript-jump", true);
+                },
+            ),
+        );
+    }
     if m.routed.is_some() {
         tools = tools.child(
             quiet_button(
@@ -1511,7 +1481,7 @@ fn transcript_panel(s: &State, k: &Kit, m: &Meeting, overlay: bool, p: Palette) 
             }),
         );
     }
-    if window.has_time && (s.meeting_ui.tabs || s.meeting_ui.time_open) {
+    if window.has_time && s.meeting_ui.time_open {
         tools = tools.child(
             TextInput::new(&s.transcript_jump)
                 .plain()
@@ -2409,10 +2379,6 @@ mod tests {
 
     fn goto_submit(rt: &mut Runtime<State>, stamp: &str) {
         if !rt.state.meeting_ui.time_open {
-            let id = rt.state.selected.clone().unwrap();
-            let menu = format!("more-meeting-{id}");
-            goto_press(rt, &format!("{menu}-button"));
-            assert_eq!(rt.state.more_menu.as_deref(), Some(menu.as_str()));
             goto_press(rt, "transcript-time-toggle");
             assert!(rt.state.transcript_jump.focused);
         }

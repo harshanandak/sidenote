@@ -1345,7 +1345,7 @@ fn title_more(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     if open {
         let mut menu = col()
             .children(mark_screen_row(s, p))
-            .children(super::screen_recording::entry(s, None, p));
+            .children(super::screen_recording::entry(s, p));
         // The delete gate stays, as with the old button; hidden without the capability.
         if s.delete_available() {
             menu = menu.child(title_menu_row(

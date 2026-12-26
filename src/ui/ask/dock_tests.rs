@@ -195,6 +195,15 @@ fn reading_ask_focus_layer_has_prompt_and_history_actions() {
     assert_eq!(rt.state.question.text, "Draft");
     press(&mut rt, Key::Escape);
     assert!(!rt.state.ask_open && !rt.state.question.focused);
+    focus_question(&mut rt);
+    click(&mut rt, "ask-options");
+    click(&mut rt, "ask-options-prompts");
+    click(&mut rt, "ask-options-prompt-Follow-up email");
+    assert_eq!(
+        rt.state.question.text,
+        "Draft a short email about this meeting. Use only what was discussed and keep it ready to copy."
+    );
+    assert!(rt.state.question.focused);
     isolated_process::acknowledge_pass();
 }
 

@@ -836,7 +836,7 @@ pub(super) fn saved_menu_row(s: &State, id: &str, trigger: &str, p: Palette) -> 
         Some("Deleting meetings is unavailable on this device")
     };
     let p = Palette { ink: p.danger, ..p };
-    let row = widgets::menu_row("Delete meeting", p, detail, None, None).key("delete-meeting");
+    let row = widgets::menu_row("Delete", p, detail, None, None).key("delete-meeting");
     if detail.is_some() {
         row.disabled(true).focusable(false).layer_opacity(0.5)
     } else {

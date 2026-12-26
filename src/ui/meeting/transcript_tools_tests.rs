@@ -82,6 +82,84 @@ fn settle(rt: &mut Runtime<State>) {
     rt.frame(0.0);
 }
 
+fn open_more(rt: &mut Runtime<State>) {
+    tap(rt, &format!("more-meeting-{ID}-button"));
+    await_actions(rt);
+}
+
+fn await_actions(rt: &mut Runtime<State>) {
+    loop {
+        if let crate::ui::Event::TranscribeAgain(msg @ transcribe_again::Msg::Actions(..)) = rt
+            .state
+            .events_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+        {
+            rt.update(|s, _| s.transcribe_message(msg));
+            settle(rt);
+            return;
+        }
+    }
+}
+
+#[test]
+fn finished_meeting_menu_supports_keyboard_navigation() {
+    if isolated() {
+        return;
+    }
+    let mut rt = page(true);
+    let trigger = format!("more-meeting-{ID}-button");
+    rt.update(|s, tx| {
+        s.meetings[0].summary_raw = r#"{"context":["Northwind"]}"#.into();
+        s.meetings[0].summary.context = vec!["Northwind".into()];
+        tx.focus(trigger.as_str(), true);
+    });
+    settle(&mut rt);
+    rt.key(Key::Enter.into());
+    settle(&mut rt);
+    await_actions(&mut rt);
+    let labels: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.role == "menuitem")
+        .filter_map(|e| e.label)
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Copy summary",
+            "Copy transcript",
+            "Edit summary",
+            "Transcribe in another language",
+            "Export as Markdown",
+            "Open meeting folder",
+            "Delete"
+        ]
+    );
+    rt.key(Key::Tab.into());
+    settle(&mut rt);
+    for _ in 0..labels.len() {
+        if rt
+            .elements()
+            .iter()
+            .any(|e| !e.exiting && e.focused && e.key.as_deref() == Some("transcribe-again"))
+        {
+            break;
+        }
+        rt.key(Key::Down.into());
+        settle(&mut rt);
+    }
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.focused && e.key.as_deref() == Some("transcribe-again"))
+    );
+    rt.key(Key::Enter.into());
+    settle(&mut rt);
+    assert!(rt.find("transcribe-dialog").is_some());
+    isolated_process::acknowledge_pass();
+}
+
 fn tap(rt: &mut Runtime<State>, key: &str) {
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
     rt.pointer_move(x, y);
@@ -122,7 +200,7 @@ fn offer(rt: &mut Runtime<State>, languages: &[(&'static str, &'static str)]) {
 /// The open picker with these languages in it.
 fn picker(languages: &[(&'static str, &'static str)]) -> Runtime<State> {
     let mut rt = page(true);
-    tap(&mut rt, &format!("more-meeting-{ID}-button"));
+    open_more(&mut rt);
     tap(&mut rt, "transcribe-again");
     offer(&mut rt, languages);
     rt
@@ -385,13 +463,12 @@ fn the_language_picker_needs_a_choice_and_narrows_as_you_type() {
         return;
     }
     let mut rt = page(true);
-    let more = format!("more-meeting-{ID}-button");
-    tap(&mut rt, &more);
+    open_more(&mut rt);
+    tap(&mut rt, "transcribe-again");
     assert!(
         rt.find("transcribe-restore").is_none(),
         "nothing to restore"
     );
-    tap(&mut rt, "transcribe-again");
     assert!(rt.find("transcribe-dialog").is_some());
     offer(
         &mut rt,
@@ -491,7 +568,7 @@ fn the_language_picker_says_why_it_is_empty() {
         return;
     }
     let mut rt = page(true);
-    tap(&mut rt, &format!("more-meeting-{ID}-button"));
+    open_more(&mut rt);
     tap(&mut rt, "transcribe-again");
     let found = loop {
         let wait = std::time::Duration::from_secs(30);
@@ -527,9 +604,16 @@ fn a_meeting_without_its_recording_can_only_restore() {
         .join(ID)
         .join("previous-transcript.json");
     std::fs::write(previous, "{}").unwrap();
-    tap(&mut rt, &format!("more-meeting-{ID}-button"));
-    assert!(rt.find("transcribe-again").is_none());
+    open_more(&mut rt);
+    assert!(rt.find("transcribe-restore").is_none());
+    tap(&mut rt, "transcribe-again");
+    assert!(rt.find("transcribe-start").is_none());
     assert!(rt.find("transcribe-restore").is_some());
+    rt.update(|_, tx| tx.focus("transcribe-restore", true));
+    settle(&mut rt);
+    rt.key(Key::Enter.into());
+    settle(&mut rt);
+    assert!(rt.find("transcribe-dialog").is_none());
     isolated_process::acknowledge_pass();
 }
 

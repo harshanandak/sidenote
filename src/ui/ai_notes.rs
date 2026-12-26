@@ -494,7 +494,6 @@ impl State {
             Ok(Completion::Loaded(snapshot)) => {
                 let s = &mut self.ai_notes;
                 s.error = instructions_warning(&snapshot.store);
-                let degraded = s.error.is_some();
                 s.fallback = snapshot
                     .settings
                     .helper
@@ -521,7 +520,6 @@ impl State {
                         false,
                     );
                 }
-                self.meeting_ui.instructions_pending = degraded;
             }
             Ok(Completion::Settings(config)) => {
                 let keep_draft = self.ai_notes.helper_save
@@ -620,10 +618,6 @@ impl State {
         reset: bool,
         own: bool,
     ) {
-        if index == 0 {
-            self.meeting_ui.instructions_pending = false;
-            self.meeting_ui.custom = entry.is_some();
-        }
         let editor = &mut self.ai_notes.editors[index];
         if own {
             editor.stored(agent(index), entry, reset);
@@ -1418,8 +1412,8 @@ mod tests {
             rune::Env::default(),
         );
         rt.frame(0.0);
-        assert!(!rt.state.meeting_ui.custom);
-        assert!(rt.state.meeting_ui.instructions_pending);
+        assert!(rt.state.ai_notes.editors[0].base.is_none());
+        assert!(rt.state.ai_notes.pending.is_some());
         let snapshot = Snapshot {
             settings: NotesSettings::default(),
             found: Vec::new(),
@@ -1427,8 +1421,11 @@ mod tests {
         };
         rt.state
             .notes_finished(0, Ok(Completion::Loaded(Box::new(snapshot))));
-        assert!(rt.state.meeting_ui.custom);
-        assert!(!rt.state.meeting_ui.instructions_pending);
+        assert_eq!(
+            rt.state.ai_notes.editors[0].base.as_deref(),
+            Some("List next steps.")
+        );
+        assert!(rt.state.ai_notes.pending.is_none());
     }
 
     #[test]
@@ -1444,7 +1441,7 @@ mod tests {
             state.ai_notes.error.as_deref(),
             Some(INSTRUCTIONS_LOAD_ERROR)
         );
-        assert!(state.meeting_ui.instructions_pending);
+        assert!(state.ai_notes.editors[0].base.is_none());
     }
 
     #[test]
