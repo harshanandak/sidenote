@@ -320,6 +320,8 @@ fn live_orgs(orgs: &OrgsSnapshot) -> Vec<(&str, &Organization)> {
     out.sort_by_key(|(_, o)| o.name.to_lowercase());
     out
 }
+/// Forms such as PT and OOO are listed because they come first: "PT Contoso" and "IBM India" look
+/// alike, so only this list tells a legal form from a company's own abbreviation.
 fn is_company_suffix(part: &str) -> bool {
     let trimmed = part.trim();
     if trimmed.is_empty()
@@ -401,6 +403,14 @@ fn is_company_suffix(part: &str) -> bool {
             | "co ltd"
             | "coltd"
             | "sdn bhd"
+            | "pt"
+            | "cv"
+            | "ooo"
+            | "oao"
+            | "zao"
+            | "pao"
+            | "too"
+            | "uab"
     )
 }
 
@@ -4954,6 +4964,39 @@ mod tests {
     }
 
     #[test]
+    fn a_legal_form_in_front_of_the_name_stays_with_its_alias() {
+        for (name, input, expected) in [
+            (
+                "PT Contoso",
+                "Contoso Jakarta, P.T.",
+                &["Contoso Jakarta, P.T."][..],
+            ),
+            (
+                "CV Fabrikam",
+                "Fabrikam Bandung, C.V.",
+                &["Fabrikam Bandung, C.V."][..],
+            ),
+            (
+                "OOO Contoso",
+                "Contoso Moscow, O.O.O.",
+                &["Contoso Moscow, O.O.O."][..],
+            ),
+            (
+                "Contoso",
+                "PT Contoso Indonesia, Contoso Jakarta, P.T.",
+                &["PT Contoso Indonesia", "Contoso Jakarta, P.T."][..],
+            ),
+        ] {
+            assert_eq!(parse_aliases(input, name, &[]), expected, "{name}");
+        }
+        let stored = ["Contoso Jakarta, P.T.".to_string()];
+        assert_eq!(
+            parse_aliases("Contoso Jakarta, P.T., Contoso Bali", "PT Contoso", &stored),
+            ["Contoso Jakarta, P.T.", "Contoso Bali"]
+        );
+    }
+
+    #[test]
     fn stored_dotted_alias_stays_separate_when_other_aliases_change() {
         let stored = ["Fabrikam Spain", "F.I.T.", "S.L."].map(String::from);
         assert_eq!(
@@ -4987,6 +5030,9 @@ mod tests {
             );
             rt.state.companies.new_company_id.clone().unwrap()
         };
+
+        save_new(&mut rt, "PT Contoso", "Contoso Jakarta, P.T.");
+        save_new(&mut rt, "PT Fabrikam", "Fabrikam Jakarta, P.T.");
 
         let mut saved = Vec::new();
         for (name, alias) in [
