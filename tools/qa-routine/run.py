@@ -73,13 +73,13 @@ SETTINGS_PAGE_NAMES = (
 
 SETTINGS_PAGE_CONTENT = {
     "General": ("notes-identity", "feature-Tasks", "feature-People", "feature-Projects", "feature-Memory"),
-    "Meetings": ("recorder-microphone-row",),
+    "Meetings": ("notes-options",),
     "Prompt library": ("prompt-list",),
     "Experimental features": ("feature-Annotations and pictures",),
     "Tasks": ("work-tasks-layout",),
     "Models and agents": ("ask-agent-row",),
     "Connected apps": ("mcp-connect",),
-    "Recording": ("recorder-microphone-row",),
+    "Recording": ("recorder-native-note",),
     "Appearance and startup": ("sidenote-theme-mode",),
     "Sync": ("this-pc-name",),
     "Privacy and data": ("notes-privacy",),
@@ -88,9 +88,9 @@ SETTINGS_PAGE_CONTENT = {
 }
 
 SETTINGS_TAB_CONTENT = {
-    ("Meetings", 1): ("notes-options",),
-    ("Meetings", 2): ("feature-Daily check",),
-    ("Meetings", 3): ("meeting-engine",),
+    ("Meetings", 0): ("notes-options",),
+    ("Meetings", 1): ("feature-Daily check",),
+    ("Recording", 0): ("meeting-engine",),
     ("Models and agents", 1): ("speech-models",),
 }
 
@@ -1796,6 +1796,49 @@ def desktop_validation_failures(desktop_result: dict[str, Any], tmp_root: Path) 
     return failures
 
 
+def run_platform_checks(exe, tmp_root, env, total_deadline_at, coverage, done, record_failure):
+    if sys.platform == "win32":
+        for name, step, reason in (
+            ("serve", "15_serve_loopback", "MCP HTTP loopback is Linux-only"),
+            ("desktop", "16_desktop_live", "live desktop requires X11, xdotool and scrot"),
+        ):
+            coverage[name] = {"status": "unavailable", "reason": reason}
+            coverage.setdefault("unavailable", []).append(step)
+            print(f"{step}: not available here ({reason})", file=sys.stderr)
+        return
+
+    try:
+        serve_remaining = total_deadline_at - time.monotonic()
+        if serve_remaining <= 0:
+            raise QaFailure("15_serve_loopback", "total deadline exceeded before serve loopback check", code=124)
+        coverage["serve"] = check_serve(exe, tmp_root, env, deadline=min(12.0, serve_remaining))
+        if coverage["serve"]["status"] == "failed":
+            raise QaFailure("15_serve_loopback", coverage["serve"].get("reason", "serve loopback check failed"), artifacts={"log": coverage["serve"].get("log", "")})
+        done("15_serve_loopback")
+    except QaFailure as fail:
+        record_failure(fail)
+
+    try:
+        if time.monotonic() >= total_deadline_at:
+            raise QaFailure("16_desktop_live", "total deadline exceeded before live desktop pass", code=124)
+        coverage["desktop"] = run_desktop_pass(exe, tmp_root, env, total_deadline_at)
+        failed_attempts = coverage["desktop"].get("failed_attempts", [])
+        if failed_attempts:
+            for failure in desktop_validation_failures(coverage["desktop"], tmp_root):
+                record_failure(failure)
+        else:
+            done("16_desktop_live")
+    except QaFailure as fail:
+        record_failure(fail)
+
+
+def suite_summary(ok: bool, unavailable: list[str]) -> str:
+    verdict = "passed" if ok else "failed"
+    if unavailable:
+        return f"{verdict}, {len(unavailable)} unavailable on Windows: {', '.join(unavailable)}"
+    return verdict
+
+
 def run_suite(args: argparse.Namespace) -> dict[str, Any]:
     started = time.monotonic()
     total_deadline_at = started + args.deadline
@@ -2869,13 +2912,13 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                 if any(item == f"12_settings_{slug}" for item in completed_steps):
                     coverage["settings_pages"].append(page)
             for page, tab, slug in (
-                ("Meetings", 1, "summaries"),
-                ("Meetings", 2, "daily-check"),
-                ("Meetings", 3, "engine"),
+                ("Meetings", 0, "summaries"),
+                ("Meetings", 1, "daily-check"),
+                ("Recording", 0, "engine"),
                 ("Models and agents", 1, "speech"),
             ):
                 page_key = f"settings-page-{page}"
-                if page in coverage["settings_pages"] or page == "Meetings":
+                if page in coverage["settings_pages"] or page in ("Meetings", "Recording"):
                     tab_step = f"12_settings_{slug}_tab"
                     dynamic_step(
                         tab_step,
@@ -3085,29 +3128,7 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                     coverage["fixture_scene_renders"] += 1
                     done(step)
 
-            try:
-                serve_remaining = total_deadline_at - time.monotonic()
-                if serve_remaining <= 0:
-                    raise QaFailure("15_serve_loopback", "total deadline exceeded before serve loopback check", code=124)
-                coverage["serve"] = check_serve(args.exe, tmp_root, env, deadline=min(12.0, serve_remaining))
-                if coverage["serve"]["status"] == "failed":
-                    raise QaFailure("15_serve_loopback", coverage["serve"].get("reason", "serve loopback check failed"), artifacts={"log": coverage["serve"].get("log", "")})
-                done("15_serve_loopback")
-            except QaFailure as fail:
-                record_failure(fail)
-
-            try:
-                if time.monotonic() >= total_deadline_at:
-                    raise QaFailure("16_desktop_live", "total deadline exceeded before live desktop pass", code=124)
-                coverage["desktop"] = run_desktop_pass(args.exe, tmp_root, env, total_deadline_at)
-                failed_attempts = coverage["desktop"].get("failed_attempts", [])
-                if failed_attempts:
-                    for failure in desktop_validation_failures(coverage["desktop"], tmp_root):
-                        record_failure(failure)
-                else:
-                    done("16_desktop_live")
-            except QaFailure as fail:
-                record_failure(fail)
+            run_platform_checks(args.exe, tmp_root, env, total_deadline_at, coverage, done, record_failure)
 
         elapsed = round(time.monotonic() - started, 3)
         gallery_count = 0
@@ -3125,7 +3146,9 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
         cleanup_tmp_workspace(tmp_root, ok, args.keep)
         return {
             "ok": ok,
+            "summary": suite_summary(ok, coverage.get("unavailable", [])),
             "steps": len(completed_steps),
+            "unavailable": coverage.get("unavailable", []),
             "elapsed_s": elapsed,
             "checks": CHECKS_META,
             "coverage": coverage,
@@ -3191,6 +3214,8 @@ def main() -> int:
     parser.add_argument("--keep", action="store_true", help="Keep temp directory on success")
     args = parser.parse_args()
 
+    if args.mode == "full" and sys.platform == "win32":
+        print("Windows full QA excludes Linux MCP loopback and X11 desktop checks.", file=sys.stderr)
     result = run_suite(args)
     code = result.pop("_exit_code", 0 if result.get("ok") else 1)
     print(json.dumps(result, separators=(",", ":")))
