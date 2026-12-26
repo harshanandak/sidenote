@@ -2333,10 +2333,31 @@ mod left_out_tests {
         let mut state = transcript_state();
         state.parts_sync();
         let before = revisions(&state);
+        let feed_ptr = state
+            .live
+            .as_ref()
+            .unwrap()
+            .feed
+            .lock()
+            .unwrap()
+            .lines
+            .as_ptr();
         let lines = state.meetings[0].lines.clone();
         assert_eq!(lines.len(), 2);
         state.parts_sync();
         assert_eq!(before, revisions(&state));
+        assert_eq!(
+            feed_ptr,
+            state
+                .live
+                .as_ref()
+                .unwrap()
+                .feed
+                .lock()
+                .unwrap()
+                .lines
+                .as_ptr()
+        );
         assert!(Arc::ptr_eq(&lines, &state.meetings[0].lines));
         let folder = core::meetings_dir().join(SECOND);
         std::fs::write(

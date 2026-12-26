@@ -54,6 +54,7 @@ fn say(s: &State, seconds: u64, words: &str) {
     let mut feed = s.live.as_ref().unwrap().feed.lock().unwrap();
     feed.lines.push(LiveLine {
         seconds,
+        subsec_ms: None,
         you: true,
         speaker: None,
         text: words.into(),

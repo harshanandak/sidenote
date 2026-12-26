@@ -377,6 +377,9 @@ enum CitationOrigin {
     Page(nav::Page),
     Meeting { id: String, all: bool },
     Live { recording_id: u64, all: bool },
+    Annotations { notebook: Option<String> },
+    Diary(Box<check::CitationView>),
+    Memory(memory::CitationView),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1295,6 +1298,14 @@ impl State {
     }
 
     fn load_saved(&mut self) {
+        if let Some(id) = self
+            .current()
+            .filter(|m| meeting::transcribe_again::needs_check(m))
+            .map(|m| m.id.clone())
+        {
+            self.begin_meeting_switch(&id);
+            return;
+        }
         self.meeting_switch.cancel();
         if let Some(handle) = &self.scan_tx {
             handle.invalidate_transcript();
@@ -2204,7 +2215,7 @@ impl State {
                 all: self.ask_settings.live_all,
             }
         } else {
-            CitationOrigin::Page(self.page())
+            self.capture_page_origin()
         };
         let mut returns = std::mem::take(&mut self.citation_returns);
         self.select(id, tx);
@@ -2214,6 +2225,17 @@ impl State {
         self.back = Some(origin.clone());
         returns.push((origin, page));
         self.citation_returns = returns;
+    }
+
+    fn capture_page_origin(&self) -> CitationOrigin {
+        match self.page() {
+            nav::Page::Annotations => CitationOrigin::Annotations {
+                notebook: self.annotations.selected_notebook().map(str::to_owned),
+            },
+            nav::Page::Check => CitationOrigin::Diary(Box::new(self.check_citation_view())),
+            nav::Page::Memory => CitationOrigin::Memory(self.memory_citation_view()),
+            page => CitationOrigin::Page(page),
+        }
     }
 
     /// Returns to the page an Ask answer was asked on after opening its citation, with the
@@ -2262,7 +2284,18 @@ impl State {
         });
     }
 
+    fn returns_to_summary(&self) -> bool {
+        self.meeting_tab == meeting::Tab::Transcript
+            && self
+                .back
+                .as_deref()
+                .is_some_and(|key| key.starts_with("pt-") || key.starts_with("todo-"))
+    }
+
     fn returns_to_answer(&self) -> bool {
+        if self.returns_to_summary() {
+            return false;
+        }
         !self.citation_returns.is_empty()
             || self
                 .back
@@ -2285,12 +2318,28 @@ impl State {
             });
             return;
         }
-        if let Some((key, origin)) = self.citation_returns.pop() {
+        if self.returns_to_answer()
+            && let Some((key, origin)) = self.citation_returns.pop()
+        {
             let returns = std::mem::take(&mut self.citation_returns);
             self.reset_navigation();
             let live_id = self.live.as_ref().map(|live| live.recording_id);
             match origin {
                 CitationOrigin::Page(page) => self.restore_citation_origin(page),
+                CitationOrigin::Annotations { notebook } => {
+                    self.open_annotations();
+                    if self.annotations.restore_notebook(notebook) {
+                        self.load_book_images();
+                    }
+                }
+                CitationOrigin::Diary(view) => {
+                    self.open_check_with(Some(*view));
+                    self.nav_done();
+                }
+                CitationOrigin::Memory(view) => {
+                    self.open_memory_with(Some(view));
+                    self.nav_done();
+                }
                 CitationOrigin::Meeting { id, all } if self.meetings.iter().any(|m| m.id == id) => {
                     self.select(&id, tx);
                     self.set_ask_scope(all);
@@ -2314,13 +2363,13 @@ impl State {
             self.return_to_answer(key);
             return;
         }
+        let summary = self.returns_to_summary();
         let Some(origin) = self.back.take() else {
             return;
         };
-        if self.meeting_tab == meeting::Tab::Transcript
-            && (origin.starts_with("pt-") || origin.starts_with("todo-"))
-        {
+        if summary {
             self.meeting_tab = meeting::Tab::Summary;
+            self.back = self.citation_returns.last().map(|(key, _)| key.clone());
         }
         if !self.meeting_ui.tabs {
             tx.scroll_key_to(meeting::reading::return_key(&origin), self.jump_offset());

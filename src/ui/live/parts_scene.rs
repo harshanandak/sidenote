@@ -85,12 +85,14 @@ pub(in crate::ui) fn scene(s: &mut State, state: &str) {
         let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
         feed.lines.push(LiveLine {
             seconds: 724,
+            subsec_ms: None,
             you: false,
             speaker: None,
             text: "Recording resumed".into(),
         });
         feed.lines.push(LiveLine {
             seconds: 730,
+            subsec_ms: None,
             you: true,
             speaker: None,
             text: "The volume is confirmed for Friday.".into(),
