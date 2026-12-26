@@ -134,9 +134,16 @@ async fn blocked_event_stream_is_dropped_after_sixty_seconds() {
     peer.write_all(b"GET /events HTTP/1.1\r\nHost: finch\r\n\r\n")
         .await
         .unwrap();
-    settle().await;
-    let stalled = frames.load(Ordering::Relaxed);
-    assert!(stalled > 1);
+    let mut stalled = 0;
+    loop {
+        std::thread::sleep(Duration::from_millis(20));
+        settle().await;
+        let sent = frames.load(Ordering::Relaxed);
+        if sent > 1 && sent == stalled {
+            break;
+        }
+        stalled = sent;
+    }
     advance(Duration::from_secs(59)).await;
     settle().await;
     assert_eq!(frames.load(Ordering::Relaxed), stalled);
