@@ -734,14 +734,8 @@ fn language_column(s: &State, k: &Kit, p: Palette) -> El {
             .w_full(),
     );
     for &(id, name) in LANGUAGES {
-        if !name.to_lowercase().contains(
-            s.hex
-                .shell
-                .language_query
-                .text
-                .trim()
-                .to_lowercase()
-                .as_str(),
+        if !sidenote::core::normalize_search_text(name).contains(
+            &sidenote::core::normalize_search_text(&s.hex.shell.language_query.text),
         ) {
             continue;
         }
@@ -869,11 +863,9 @@ fn catalog_view(s: &State, p: Palette, routing: El, advanced: bool) -> El {
             if m.role == model_catalog::Role::LanguageId && !cpu_language {
                 return false;
             }
-            if !m
-                .name
-                .to_lowercase()
-                .contains(s.hex.shell.model_query.text.trim().to_lowercase().as_str())
-            {
+            if !sidenote::core::normalize_search_text(m.name).contains(
+                &sidenote::core::normalize_search_text(&s.hex.shell.model_query.text),
+            ) {
                 return false;
             }
             if s.hex.shell.model_recommended
