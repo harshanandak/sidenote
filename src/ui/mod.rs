@@ -6058,6 +6058,28 @@ fn core_spec() -> AppSpec<State> {
             ("screen-saved", |s| screen_recording::scene(s, 7)),
             ("screen-failed", |s| screen_recording::scene(s, 3)),
             ("perf-home", scene_perf_home),
+            ("home-quiet", |s| {
+                scene_screens_home(s);
+                s.go_home();
+                s.config.features.tasks = true;
+                let tomorrow = chrono::Local::now().date_naive().succ_opt().unwrap();
+                let start = tomorrow
+                    .and_hms_opt(9, 30, 0)
+                    .unwrap()
+                    .and_local_timezone(chrono::Local)
+                    .unwrap();
+                let title = "Clinic kickoff planning";
+                s.meetings = vec![perf_meeting(
+                    "clinic".into(),
+                    title.into(),
+                    start,
+                    core::Summary {
+                        title: title.into(),
+                        people: vec!["Priya".into(), "Hana".into()],
+                        ..Default::default()
+                    },
+                )];
+            }),
             ("perf-ask", scene_perf_ask),
             ("perf-meeting", scene_perf_meeting),
             // The same meeting while it records, and after a pause.
