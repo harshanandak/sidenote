@@ -555,6 +555,33 @@ fn day_head(d: &Day, today: NaiveDate, p: Palette, compact: bool) -> El {
     })
 }
 
+fn quiet(s: &State, d: &Day) -> bool {
+    d.date < s.check.today
+        && d.check
+        && d.meetings.is_empty()
+        && d.created.is_empty()
+        && d.done.is_empty()
+        && d.memories.is_empty()
+        && d.proposals == 0
+        && d.decisions.is_empty()
+        && !s.check.diary_read_error
+        && s.check.errors.is_empty()
+        && s.check.snooze_error.is_none()
+        && matches!(s.check.totals.get(&d.date), Some((0, None | Some(0))))
+        && summary(s, d).trim().is_empty()
+}
+
+fn quiet_groups<'a, 'b>(
+    s: &'a State,
+    entries: &'a [Day<'b>],
+) -> impl Iterator<Item = &'a [Day<'b>]> {
+    entries.chunk_by(move |a, b| a.date.pred_opt() == Some(b.date) && quiet(s, a) && quiet(s, b))
+}
+
+fn foldable(s: &State, group: &[Day]) -> bool {
+    group.len() > 1 && !group.iter().any(|d| Some(d.date) == s.check.diary_selected)
+}
+
 fn entry(s: &State, _k: &Kit, d: &Day, _newest_check: bool, p: Palette) -> El {
     let mut out = col()
         .key(format!("diary-{}", d.date))
@@ -1494,14 +1521,35 @@ pub fn feed(s: &State, k: &Kit, p: Palette, narrow: bool, _layer: &mut Vec<El>) 
                 );
         }
         let newest_check = s.check.report.as_ref().map(|r| r.date);
-        for (n, &date) in all.iter().take(s.check.shown).enumerate() {
-            timeline = timeline.child(
-                entry(s, k, &day(s, date), newest_check == Some(date), p).mt(if n == 0 {
-                    24.0
-                } else {
-                    roles::SECTION_TOP + 8.0
-                }),
-            );
+        let entries: Vec<_> = all
+            .iter()
+            .take(s.check.shown)
+            .map(|&date| day(s, date))
+            .collect();
+        let mut margin = 24.0;
+        for group in quiet_groups(s, &entries) {
+            if foldable(s, group) {
+                let newest = group[0].date;
+                let oldest = group[group.len() - 1].date;
+                let key = format!("quiet-{newest}");
+                let open = s.check.open_parts.contains(&key);
+                let label = format!(
+                    "{} to {} · {} check-ins",
+                    oldest.format("%b %-d, %Y"),
+                    newest.format("%b %-d, %Y"),
+                    group.len()
+                );
+                timeline = timeline.child(disclosure(key, &label, open, p).mt(margin));
+                margin = roles::SECTION_TOP + 8.0;
+                if !open {
+                    continue;
+                }
+            }
+            for d in group {
+                timeline =
+                    timeline.child(entry(s, k, d, newest_check == Some(d.date), p).mt(margin));
+                margin = roles::SECTION_TOP + 8.0;
+            }
         }
         let undated: Vec<_> = s.meetings.iter().filter(|m| m.started.is_none()).collect();
         if !undated.is_empty() {
@@ -1625,6 +1673,35 @@ fn rail_key(_s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quiet_ranges_stop_at_gaps_content_and_today_and_reveal_selection() {
+        let _scoped = crate::test_paths::scoped();
+        let mut s = State::new();
+        s.config.features.daily_check = true;
+        let today = s.check.today;
+        s.check.dates = [0, 1, 2, 4].map(|n| today - Duration::days(n)).to_vec();
+        for &date in &s.check.dates {
+            s.check.totals.insert(date, (0, None));
+        }
+        s.check.diary_selected = None;
+        let entries: Vec<_> = s.check.dates.iter().map(|&date| day(&s, date)).collect();
+        assert_eq!(
+            quiet_groups(&s, &entries)
+                .map(|g| g.len())
+                .collect::<Vec<_>>(),
+            [1, 2, 1]
+        );
+        assert!(foldable(&s, &entries[1..3]));
+        drop(entries);
+        let linked = s.check.dates[2];
+        s.check.diary_selected = Some(linked);
+        assert!(!foldable(&s, &[day(&s, s.check.dates[1]), day(&s, linked)]));
+        s.check
+            .day_summaries
+            .insert(linked, "Plan the launch".into());
+        assert!(!quiet(&s, &day(&s, linked)));
+    }
 
     #[test]
     fn future_recording_does_not_lead_the_diary() {
@@ -2403,5 +2480,52 @@ mod tests {
                     .child(follow_up(SourceText::Evidence, "evidence"))
             },
         );
+    }
+
+    #[test]
+    fn quiet_days_open_by_click_and_enter_and_selected_days_stay_visible() {
+        let _scoped = crate::test_paths::scoped();
+        let mut s = State::new();
+        let today = NaiveDate::from_ymd_opt(2026, 4, 10).unwrap();
+        s.check.today = today;
+        s.check.diary_selected = None;
+        s.config.features.daily_check = true;
+        s.check.shown = 10;
+        s.check.dates = (0..3).map(|n| today - Duration::days(n)).collect();
+        for &date in &s.check.dates {
+            s.check.totals.insert(date, (0, None));
+        }
+        let mut rt = rune::Runtime::new(
+            s,
+            |s: &State, _| {
+                let p = crate::ui::theme::palette(false);
+                feed(s, &crate::ui::theme::kit(&p), p, false, &mut Vec::new())
+            },
+            (900.0, 900.0),
+            rune::Env::default(),
+        );
+        let fold = "diary-fold-quiet-2026-04-09";
+        let day = "diary-2026-04-08";
+        rt.frame(0.0);
+        assert!(rt.find("diary-2026-04-10").is_some());
+        assert!(rt.find(day).is_none());
+        rt.click(fold);
+        rt.frame(0.0);
+        assert!(rt.find(day).is_some());
+        rt.click(fold);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find(day).is_none());
+        rt.update(|_, tx| tx.focus(fold, true));
+        rt.frame(0.0);
+        rt.key(Key::Enter.into());
+        rt.frame(0.0);
+        assert!(rt.find(day).is_some());
+        rt.update(|s, _| {
+            s.check.open_parts.clear();
+            s.check.diary_selected = Some(s.check.dates[2]);
+        });
+        rt.frame(0.0);
+        assert!(rt.find(day).is_some());
     }
 }

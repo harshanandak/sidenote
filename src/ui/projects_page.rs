@@ -358,6 +358,10 @@ fn create_card(s: &State, k: &Kit, p: Palette) -> El {
         .child(actions)
 }
 
+fn description_line(text: &str, p: Palette) -> Option<El> {
+    (!text.trim().is_empty()).then(|| roles::SMALL.wrap(text.to_owned(), p.soft))
+}
+
 fn project_card(entry: &ProjectEntry, p: Palette) -> El {
     let open_id = entry.id.clone();
     let pin_id = entry.id.clone();
@@ -388,11 +392,6 @@ fn project_card(entry: &ProjectEntry, p: Palette) -> El {
         stats.push(format!("{} overdue", entry.overdue_tasks));
     }
     let stats_line = stats.join(" \u{b7} ");
-    let subtitle = if entry.description.is_empty() {
-        "No description yet".to_string()
-    } else {
-        entry.description.clone()
-    };
     let pin_btn = button(
         if entry.pinned { "Pinned" } else { "Pin" },
         if entry.pinned {
@@ -414,21 +413,18 @@ fn project_card(entry: &ProjectEntry, p: Palette) -> El {
         .child(chip(status_label, ChipVariant::Quiet, p))
         .child(pin_btn);
 
-    let open_row = pressable(
-        col()
-            .w_full()
-            .gap(Space::X6)
-            .child(header)
-            .child(roles::SMALL.wrap(subtitle, p.soft))
-            .child(roles::META.line(
-                stats_line,
-                if entry.overdue_tasks > 0 {
-                    p.warn
-                } else {
-                    p.faint
-                },
-            )),
-    )
+    let mut body = col().w_full().gap(Space::X6).child(header);
+    if let Some(line) = description_line(&entry.description, p) {
+        body = body.child(line);
+    }
+    let open_row = pressable(body.child(roles::META.line(
+        stats_line,
+        if entry.overdue_tasks > 0 {
+            p.warn
+        } else {
+            p.faint
+        },
+    )))
     .key(format!("project-card-{}", entry.id))
     .label(format!("Open project {}", entry.name))
     .px(Space::X16)
@@ -1009,5 +1005,44 @@ mod tests {
         tap(&mut rt, "projects-create-cancel");
         assert_eq!(rt.state.notice.as_deref(), Some(other));
         assert!(shows(&rt, other));
+    }
+
+    #[test]
+    fn cards_only_render_supplied_descriptions() {
+        let _scoped = crate::test_paths::scoped();
+        for description in ["", "Plan the orchard"] {
+            let mut state = State::new();
+            state.projects_page.new_name.text = description.into();
+            let mut rt = rune::Runtime::new(
+                state,
+                |s: &State, _| {
+                    let entry = ProjectEntry {
+                        id: "grove".into(),
+                        name: "Grove".into(),
+                        area_name: None,
+                        description: s.projects_page.new_name.text.clone(),
+                        color_token: None,
+                        pinned: false,
+                        pin_order: 0,
+                        active: true,
+                        meetings: 0,
+                        open_tasks: 0,
+                        overdue_tasks: 0,
+                    };
+                    project_card(&entry, crate::ui::theme::palette(false))
+                },
+                (800.0, 400.0),
+                rune::Env::default(),
+            );
+            rt.frame(0.0);
+            let has = |text: &str| {
+                rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some(text))
+            };
+            assert!(has("Grove"));
+            assert!(!has("No description yet"));
+            assert_eq!(has("Plan the orchard"), !description.is_empty());
+        }
     }
 }
