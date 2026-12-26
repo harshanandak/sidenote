@@ -494,6 +494,7 @@ impl State {
             Ok(Completion::Loaded(snapshot)) => {
                 let s = &mut self.ai_notes;
                 s.error = instructions_warning(&snapshot.store);
+                let degraded = s.error.is_some();
                 s.fallback = snapshot
                     .settings
                     .helper
@@ -520,6 +521,7 @@ impl State {
                         false,
                     );
                 }
+                self.meeting_ui.instructions_pending = degraded;
             }
             Ok(Completion::Settings(config)) => {
                 let keep_draft = self.ai_notes.helper_save
@@ -619,6 +621,7 @@ impl State {
         own: bool,
     ) {
         if index == 0 {
+            self.meeting_ui.instructions_pending = false;
             self.meeting_ui.custom = entry.is_some();
         }
         let editor = &mut self.ai_notes.editors[index];
@@ -1396,6 +1399,53 @@ pub fn setup_card(s: &State, p: Palette) -> Option<El> {
 mod tests {
     use super::*;
     use crate::ui::isolated_process;
+
+    #[test]
+    fn preview_draws_before_saved_instructions_arrive() {
+        let _paths = crate::test_paths::scoped();
+        let root = sidenote::core::state_dir();
+        instructions::save(&root, Agent::Notes, "List next steps.").unwrap();
+        let mut state = State::new_in_preview(
+            None,
+            true,
+            Some(sidenote::core::launch_snapshot::Snapshot::empty()),
+        );
+        state.ai_notes.pending = Some("Loading Meeting summary...");
+        let mut rt = rune::Runtime::new(
+            state,
+            crate::ui::view,
+            crate::ui::DEFAULT_SIZE,
+            rune::Env::default(),
+        );
+        rt.frame(0.0);
+        assert!(!rt.state.meeting_ui.custom);
+        assert!(rt.state.meeting_ui.instructions_pending);
+        let snapshot = Snapshot {
+            settings: NotesSettings::default(),
+            found: Vec::new(),
+            store: instructions::load(&root).unwrap(),
+        };
+        rt.state
+            .notes_finished(0, Ok(Completion::Loaded(Box::new(snapshot))));
+        assert!(rt.state.meeting_ui.custom);
+        assert!(!rt.state.meeting_ui.instructions_pending);
+    }
+
+    #[test]
+    fn failed_preview_instructions_remain_unavailable_with_an_error() {
+        let _paths = crate::test_paths::scoped();
+        let mut state = State::new_in_preview(
+            None,
+            true,
+            Some(sidenote::core::launch_snapshot::Snapshot::empty()),
+        );
+        state.notes_finished(0, Err(INSTRUCTIONS_LOAD_ERROR.into()));
+        assert_eq!(
+            state.ai_notes.error.as_deref(),
+            Some(INSTRUCTIONS_LOAD_ERROR)
+        );
+        assert!(state.meeting_ui.instructions_pending);
+    }
 
     #[test]
     fn summary_switch_and_privacy_report_the_same_saved_setting() {

@@ -3357,6 +3357,14 @@ fn the_bar_is_centered(name: &str, size: (f32, f32)) {
         rect("meeting-bottom-bar"),
         rect("ask-pill"),
     );
+    let resting_shadow = |rt: &Runtime<State>| {
+        let pose = rt.presented_pose("ask-pill").unwrap();
+        let [layer] = pose.shadows() else {
+            panic!("expected a single resting pill shadow");
+        };
+        (layer.y, layer.blur, layer.color)
+    };
+    let normal_shadow = resting_shadow(&rt);
     let width = if size == DEFAULT_SIZE { 640.0 } else { 358.0 };
     assert_eq!(pill[2], width);
     let notes = rect("sec-context");
@@ -3388,6 +3396,7 @@ fn the_bar_is_centered(name: &str, size: (f32, f32)) {
     rt.frame(0.0);
     assert_eq!(rect_of(&rt, "ask-pill")[3], 48.0);
     assert_eq!(rect_of(&rt, "ask-recheck")[3], 32.0);
+    assert_eq!(resting_shadow(&rt), normal_shadow);
     assert!(rt.find("ask-input").is_none());
     assert!(
         rt.find("ask-hide").is_none(),
@@ -6207,6 +6216,28 @@ fn assert_citation_answer_visible(rt: &mut Runtime<State>) {
     assert!(rt.elements().iter().any(|e| {
         e.text.as_deref() == Some(CITATION_REVIEW_ANSWER) && e.opacity > 0.0 && e.visible[3] > 0.0
     }));
+}
+
+#[test]
+fn manual_summary_tab_preserves_the_ask_return() {
+    if in_parent("manual_summary_tab_preserves_the_ask_return") {
+        return;
+    }
+    let mut rt = page_with_cited_point();
+    save_citation_answer(&mut rt, &format!("[[{MEETING}]]"));
+    tap_ask_citation(&mut rt, MEETING);
+    let (x, y) = rt.find("meeting-point-text-pt-0-0").unwrap();
+    rt.pointer_move(x, y);
+    rt.frame(0.2);
+    tap(&mut rt, "meeting-source-pt-0-0");
+    assert!(rt.state.meeting_tab == meeting::Tab::Transcript);
+    tap(&mut rt, "segment0");
+    assert!(rt.state.meeting_tab == meeting::Tab::Summary);
+    tap(&mut rt, "back-to-summary");
+    assert!(rt.state.page() == nav::Page::Home);
+    assert_citation_answer_visible(&mut rt);
+    assert!(rt.find("back-to-summary").is_none());
+    assert!(rt.state.citation_returns.is_empty());
 }
 
 #[test]
