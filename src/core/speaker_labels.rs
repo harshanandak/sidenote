@@ -514,11 +514,6 @@ impl Labels {
         if matched.is_empty() {
             return Err(err.into());
         }
-        let live_fps = scope_fps(table);
-        let mut map: BTreeMap<ScopeId, ScopedRecord> = std::mem::take(&mut self.scopes)
-            .into_iter()
-            .map(|r| ((r.part_id.clone(), r.speaker.clone()), r))
-            .collect();
         let (mut buckets, mut inherited) = (
             std::collections::BTreeSet::new(),
             std::collections::BTreeSet::new(),
@@ -527,9 +522,9 @@ impl Labels {
             let r = &table.rows[i];
             let sid = r.scope_id();
             if secs.is_some()
-                || map
-                    .get(&sid)
-                    .is_some_and(|s| s.lines.contains_key(&r.second))
+                || self.scopes.iter().any(|s| {
+                    s.part_id == sid.0 && s.speaker == sid.1 && s.lines.contains_key(&r.second)
+                })
             {
                 buckets.insert((sid, r.second));
             } else {
@@ -545,6 +540,11 @@ impl Labels {
         }) {
             return Err(err.into());
         }
+        let live_fps = scope_fps(table);
+        let mut map: BTreeMap<ScopeId, ScopedRecord> = std::mem::take(&mut self.scopes)
+            .into_iter()
+            .map(|r| ((r.part_id.clone(), r.speaker.clone()), r))
+            .collect();
         let named = |to: &str| Entry::Named {
             name: to.to_owned(),
             person: person.map(str::to_owned),
