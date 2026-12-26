@@ -38,6 +38,7 @@ struct CachedSavedParts {
 
 pub struct ReadingUi {
     pub custom: bool,
+    pub instructions_pending: bool,
     summary_template_standard: Option<(String, bool)>,
     pub tabs: bool,
     pub(super) side_panel_open: bool,
@@ -66,6 +67,15 @@ impl ReadingUi {
         let side_panel_open = core::UiPrefs::load(root).meeting_side_panel_open;
         Self {
             custom,
+            instructions_pending: false,
+            ..Self::preview(side_panel_open)
+        }
+    }
+
+    pub(super) fn preview(side_panel_open: bool) -> Self {
+        Self {
+            custom: false,
+            instructions_pending: true,
             summary_template_standard: None,
             tabs: false,
             side_panel_open,
@@ -460,7 +470,11 @@ impl State {
         if tab == Tab::Notes && self.current().is_none_or(|m| m.notes.is_empty()) {
             return;
         }
-        if tab == Tab::Transcript && self.current().is_none_or(|m| m.lines.is_empty()) {
+        if tab == Tab::Transcript
+            && self
+                .current()
+                .is_none_or(|m| !transcript_available(self, m))
+        {
             return;
         }
         if self.meeting_tab == Tab::Steps && tab != Tab::Steps {
@@ -474,16 +488,15 @@ impl State {
                 .as_deref()
                 .is_some_and(|origin| origin.starts_with("pt-") || origin.starts_with("todo-"))
         {
-            self.back = None;
+            self.back = self.citation_returns.last().map(|(key, _)| key.clone());
         }
         let timing = if self.meeting_tab != tab {
             super::Operation::new(super::TimedAction::Tab)
         } else {
             super::Operation::default()
         };
-        if tab != Tab::Transcript && self.meeting_ui.time_open {
-            self.meeting_ui.time_open = false;
-            self.transcript_jump.focused = false;
+        if tab != Tab::Transcript {
+            self.dismiss_transcript_time();
         }
         self.meeting_tab = tab;
         if tab == Tab::Steps {
@@ -504,13 +517,19 @@ impl State {
         timing.ready();
     }
 
-    fn close_transcript_time(&mut self, tx: &mut Tx) {
+    pub(super) fn dismiss_transcript_time(&mut self) {
         if self.meeting_ui.time_open {
             self.meeting_ui.time_open = false;
             if self.notice.as_deref() == Some(JUMP_NOTICE) {
                 self.notice = None;
             }
             self.transcript_jump.focused = false;
+        }
+    }
+
+    fn close_transcript_time(&mut self, tx: &mut Tx) {
+        if self.meeting_ui.time_open {
+            self.dismiss_transcript_time();
             if let Some(id) = &self.selected {
                 tx.focus(format!("more-meeting-{id}-button"), true);
             }
@@ -616,12 +635,16 @@ fn transcript_jump_target(m: &Meeting, typed: &str, original: bool) -> Option<us
         .or_else(|| timed().min().map(|(_, i)| i))
 }
 
+fn transcript_available(s: &State, m: &Meeting) -> bool {
+    !m.lines.is_empty() || transcribe_again::missing_reason(s, m).is_some()
+}
+
 /// The tab that shows in the main column: Steps and Your notes only while present.
 pub(super) fn main_tab(s: &State, m: &Meeting) -> Tab {
     match s.meeting_tab {
         Tab::Steps if !s.meeting_pictures(&m.id).is_empty() => Tab::Steps,
         Tab::Notes if !m.notes.is_empty() => Tab::Notes,
-        Tab::Transcript if !m.lines.is_empty() => Tab::Transcript,
+        Tab::Transcript if transcript_available(s, m) => Tab::Transcript,
         _ => Tab::Summary,
     }
 }
@@ -709,7 +732,7 @@ fn tab_row(s: &State, k: &Kit, m: &Meeting, p: Palette, layer: &mut Vec<El>) -> 
             }),
         );
     }
-    if !m.lines.is_empty() {
+    if transcript_available(s, m) {
         tabs = tabs.child(
             tab_button(
                 LEGACY_TAB_KEYS[2],
@@ -1895,7 +1918,8 @@ fn document(
                         .child(super::annotations::steps_view(s, c, width, p, true))
                 }))
         }
-        Tab::Notes | Tab::Transcript => body
+        Tab::Transcript => body,
+        Tab::Notes => body
             .child(
                 super::live::your_notes(&m.notes, p)
                     .key("sec-your-notes")
@@ -2591,6 +2615,32 @@ mod tests {
                 "{typed}"
             );
         }
+    }
+
+    #[test]
+    fn leaving_transcript_dismisses_only_the_time_notice() {
+        if isolated_goto() {
+            return;
+        }
+        for tab in [super::Tab::Summary, super::Tab::Notes] {
+            for other in [None, Some("Notes saved")] {
+                let mut rt = goto_page(sample_transcript(), Some(28));
+                rt.update(|s, _| s.meetings[0].notes = "Agenda".into());
+                goto_submit(&mut rt, "99:99");
+                assert_eq!(rt.state.notice.as_deref(), Some(super::JUMP_NOTICE));
+                rt.update(|s, _| {
+                    if let Some(message) = other {
+                        s.notice = Some(message.into());
+                    }
+                    s.set_meeting_tab(tab);
+                });
+                assert_eq!(rt.state.meeting_tab, tab);
+                assert!(!rt.state.meeting_ui.time_open);
+                assert!(!rt.state.transcript_jump.focused);
+                assert_eq!(rt.state.notice.as_deref(), other);
+            }
+        }
+        super::super::isolated_process::acknowledge_pass();
     }
 
     #[test]

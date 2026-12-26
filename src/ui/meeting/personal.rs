@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod summary;
 use crate::ui::{
     Event,
     kit::{
@@ -24,6 +25,7 @@ enum Prompt {
 
 #[derive(Default)]
 pub(in crate::ui) struct Editor {
+    pub(super) summary: Option<summary::Draft>,
     folder: Option<PathBuf>,
     original: Option<NotesSnapshot>,
     pub(super) draft: TextEdit,
@@ -36,6 +38,7 @@ pub(in crate::ui) struct Editor {
 pub enum ResultMsg {
     Loaded(std::io::Result<NotesSnapshot>),
     Saved(Result<(PathBuf, String), SaveNotesError>),
+    Summary(Result<Box<core::Summary>, String>),
     Blocked,
 }
 
@@ -84,13 +87,19 @@ fn run(s: &mut State, work: impl FnOnce(PathBuf) -> ResultMsg + Send + 'static) 
     let (events, wake) = (s.events_tx.clone(), s.waker.clone());
     s.personal.prompt = Prompt::None;
     s.personal.busy = true;
+    let summary = s.personal.summary.is_some();
     if !s.live_work(move || {
         let id = folder
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or_default();
-        let msg = if meeting_parts::read(&core::state_dir(), id).is_ok_and(|m| finished(m.as_ref()))
-        {
+        let msg = if meeting_parts::read(&core::state_dir(), id).is_ok_and(|m| {
+            if summary {
+                m.is_none_or(|record| record.phase == meeting_parts::Phase::Ended)
+            } else {
+                finished(m.as_ref())
+            }
+        }) {
             work(folder)
         } else {
             ResultMsg::Blocked
@@ -111,6 +120,9 @@ fn load(s: &mut State) {
 
 fn save(s: &mut State) {
     let e = &mut s.personal;
+    if e.summary.is_some() {
+        return summary::save(s);
+    }
     let Some(original) = e.original.clone() else {
         return;
     };
@@ -166,15 +178,30 @@ pub(in crate::ui) fn finish(s: &mut State, msg: ResultMsg) {
             e.reload = matches!(err, SaveNotesError::Stale { .. });
             e.error = Some(err.to_string());
         }
+        ResultMsg::Summary(Ok(summary)) => {
+            if let Some(m) = s
+                .meetings
+                .iter_mut()
+                .find(|m| Some(&m.folder) == e.folder.as_ref())
+            {
+                s.text_stamps.invalidate(&m.id);
+                m.summary = *summary;
+            }
+            *e = Editor::default();
+            s.request_refresh();
+        }
+        ResultMsg::Summary(Err(error)) => e.error = Some(error),
         ResultMsg::Blocked => e.error = Some("This meeting is unavailable for editing.".into()),
     }
 }
 
 impl Editor {
     pub(in crate::ui) fn dirty(&self) -> bool {
-        self.original
-            .as_ref()
-            .is_some_and(|v| v.text() != self.draft.text)
+        self.summary.as_ref().is_some_and(summary::Draft::dirty)
+            || self
+                .original
+                .as_ref()
+                .is_some_and(|v| v.text() != self.draft.text)
     }
 
     pub(in crate::ui) fn allow_quit(&mut self) -> bool {
@@ -237,7 +264,16 @@ pub(in crate::ui) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
     if e.folder.is_none() {
         return;
     }
-    let mut items = vec![roles::READ.wrap("Your notes", p.ink)];
+    let title = e
+        .summary
+        .as_ref()
+        .map_or("Your notes", summary::Draft::title);
+    let mut items = vec![roles::READ.wrap(title, p.ink)];
+    if let Some(draft) = &e.summary
+        && e.prompt == Prompt::None
+    {
+        items.push(draft.form(e.busy || s.updates.applying, p));
+    }
     if e.busy {
         items.push(roles::READ.wrap("Workingâ€¦", p.soft));
     } else if e.prompt != Prompt::None {
@@ -305,17 +341,30 @@ pub(in crate::ui) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
                     .on_press(load),
             );
         }
-        if e.original.is_some() {
+        if e.original.is_some() || e.summary.is_some() {
+            let label = if e.summary.as_ref().is_some_and(|d| d.revert) {
+                "Revert to original"
+            } else {
+                "Save"
+            };
             actions = actions.child(
-                button("Save", Primary, p)
+                button(label, Primary, p)
                     .key("personal-save")
                     .on_press(save),
             );
         }
         items.push(actions);
     }
+    let trigger = e
+        .summary
+        .as_ref()
+        .map(|draft| format!("more-meeting-{}-button", draft.id));
     dialog(
-        ("personal-dialog", "Your notes", "personal-open"),
+        (
+            "personal-dialog",
+            title,
+            trigger.as_deref().unwrap_or("personal-open"),
+        ),
         items,
         close,
         p,

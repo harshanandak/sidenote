@@ -409,7 +409,7 @@ fn freshness_queue_receipts_require_successful_publication() {
             let (mut saved, errors) =
                 crate::core::scan_catalog(&root.0, meetings, &root.0.join("peers"));
             assert!(errors.is_empty(), "{errors:?}");
-            saved.pop().unwrap().notes_freshness
+            saved.pop().unwrap()
         };
         fs::write(&source_path, raw("old")).unwrap();
         sweep();
@@ -424,7 +424,7 @@ fn freshness_queue_receipts_require_successful_publication() {
         drain(&root.0, &settings, &mut fake);
         fs::write(&source_path, raw("new revision")).unwrap();
         sweep();
-        assert_eq!(loaded().english_transcript, NotKnownStale);
+        assert_eq!(loaded().notes_freshness.english_transcript, NotKnownStale);
         sweep();
         let snapshot = || {
             fs::read_dir(&folder)
@@ -436,16 +436,59 @@ fn freshness_queue_receipts_require_successful_publication() {
                 .collect::<std::collections::BTreeMap<_, _>>()
         };
         let before = snapshot();
-        let freshness = loaded();
+        let meeting = loaded();
+        let notice = "These notes were made before the transcript changed.";
+        assert_eq!(
+            crate::core::export::notes_markdown(&meeting).contains(notice),
+            !script_wins
+        );
+        let freshness = meeting.notes_freshness;
         assert_eq!(snapshot(), before);
         assert_eq!(freshness.english_transcript, stale);
-        assert_eq!(freshness.summary, NotKnownStale);
+        if script_wins {
+            assert_eq!(freshness.summary, NotKnownStale);
+        } else {
+            assert_eq!(freshness.summary, stale);
+        }
         let receipt = root.0.join(format!("local/notes-receipts-v1/{ID}.json"));
         let mut recorded: serde_json::Value =
             serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+        if script_wins {
+            assert!(recorded[1].is_null());
+        } else {
+            let summary_path = folder.join("english-summary.json");
+            let bytes = fs::read(&summary_path).unwrap();
+            let mut legacy = recorded.clone();
+            legacy[1] = serde_json::Value::Null;
+            crate::core::store_io::write(&receipt, &legacy).unwrap();
+            let old = loaded().notes_freshness;
+            assert_eq!(old.english_transcript, stale);
+            assert_eq!(old.summary, NotKnownStale);
+            crate::core::store_io::write(&receipt, &recorded).unwrap();
+            let path = folder.join("english-transcript.md");
+            let (english, stamp) =
+                crate::core::meeting_router::inputs::Snapshot::read_stamped(&path, 4096).unwrap();
+            freshness::record(&root.0, &folder, ID, &english, "invalid", stamp);
+            let meeting = loaded();
+            assert!(crate::core::export::notes_markdown(&meeting).contains(notice));
+            let updated = meeting.notes_freshness;
+            assert_eq!(updated.english_transcript, NotKnownStale);
+            assert_eq!(updated.summary, stale);
+            crate::core::store_io::atomic_write(&summary_path, &bytes).unwrap();
+            assert_eq!(loaded().notes_freshness.summary, NotKnownStale);
+            let mut edited: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            edited["title"] = "Northwind".into();
+            store_io::write(&summary_path, &edited).unwrap();
+            let (_, stamp) =
+                crate::core::meeting_router::inputs::Snapshot::read_stamped(&summary_path, 4096)
+                    .unwrap();
+            recorded[1]["stamp"] = stamp.into();
+            store_io::write(&receipt, &recorded).unwrap();
+            assert_eq!(loaded().notes_freshness.summary, NotKnownStale);
+        }
         for malformed in [b"{".to_vec(), vec![b' '; 4097]] {
             fs::write(&receipt, malformed).unwrap();
-            assert_eq!(loaded().english_transcript, NotKnownStale);
+            assert_eq!(loaded().notes_freshness.english_transcript, NotKnownStale);
         }
         let path = folder.join("english-transcript.md");
         let loaded_text = fs::read_to_string(&path).unwrap();
