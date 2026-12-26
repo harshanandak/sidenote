@@ -130,7 +130,9 @@ fn redoing_tasks_reads_edited_notes() {
     assert_task_retry_uses_edited_notes(Request::RedoTasks);
 }
 
-fn collect_files(dir: &Path, base: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+type Files = Vec<(PathBuf, Vec<u8>)>;
+
+fn collect_files(dir: &Path, base: &Path, out: &mut Files) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -147,7 +149,7 @@ fn collect_files(dir: &Path, base: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
     }
 }
 
-fn snapshot_edits(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+fn snapshot_edits(root: &Path) -> Files {
     let mut files = Vec::new();
     let legacy = root.join("summary-edits.json");
     if legacy.is_file() {
@@ -161,15 +163,7 @@ fn snapshot_edits(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     files
 }
 
-fn edited_fixture(
-    title: &str,
-) -> (
-    Temp,
-    PathBuf,
-    NotesSettings,
-    Vec<u8>,
-    Vec<(PathBuf, Vec<u8>)>,
-) {
+fn edited_fixture(title: &str) -> (Temp, PathBuf, NotesSettings, Vec<u8>, Files) {
     let root = Temp::new();
     let folder = meeting(&root.0, "Northwind planning call");
     let path = folder.join("english-summary.json");

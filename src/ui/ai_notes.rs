@@ -1977,11 +1977,8 @@ mod tests {
             rune::Env::default(),
         );
         rt.frame(0.0);
-        let texts: Vec<_> = rt
-            .elements()
-            .iter()
-            .filter_map(|e| e.text.as_deref())
-            .collect();
+        let elements = rt.elements();
+        let texts: Vec<_> = elements.iter().filter_map(|e| e.text.as_deref()).collect();
         assert!(texts.contains(&"Write the notes again?"), "{texts:?}");
         assert!(
             texts.join(" ").contains(
