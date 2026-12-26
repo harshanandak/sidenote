@@ -518,10 +518,12 @@ fn project_pictures_section(
     )
 }
 
-fn stat_card(label: &str, value: usize, warn: bool, p: Palette) -> El {
+fn stat_card(label: &str, value: usize, warn: bool, p: Palette, narrow: bool) -> El {
     cards::panel(p)
+        .key(format!("project-stat-{label}"))
+        .w(Space::X0)
         .grow(Space::X1)
-        .px(Space::X14)
+        .px(if narrow { Space::X6 } else { Space::X14 })
         .py(Space::X12)
         .gap(Space::X2)
         .child(roles::METRIC.line(value.to_string(), if warn { p.warn } else { p.ink }))
@@ -1185,16 +1187,17 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         ProjectTab::Overview => {
             let stats = row()
                 .w_full()
-                .gap(Space::X10)
-                .child(stat_card("Meetings", meetings.len(), false, p))
+                .gap(if narrow { Space::X4 } else { Space::X10 })
+                .child(stat_card("Meetings", meetings.len(), false, p, narrow))
                 .child(stat_card(
                     "Open tasks",
                     entry.open_tasks,
                     entry.overdue_tasks > 0,
                     p,
+                    narrow,
                 ))
-                .child(stat_card("Decisions", decision_count, false, p))
-                .child(stat_card("People", participants.len(), false, p));
+                .child(stat_card("Decisions", decision_count, false, p, narrow))
+                .child(stat_card("People", participants.len(), false, p, narrow));
             let people_row = (!participants.is_empty()).then(|| {
                 row().w_full().flex_wrap().gap(Space::X6).children(
                     participants
@@ -2313,6 +2316,7 @@ mod tests {
         for i in 0..total_meetings {
             let mid = format!("m-{i}");
             let mut meeting = test_meeting(&mid, &format!("Sync {i}"));
+            meeting.summary.people.push(format!("Person {i}"));
             if i == 0 {
                 for q in 0..decision_count {
                     meeting.summary.to_settle.push(core::Unsettled {
@@ -2380,6 +2384,58 @@ mod tests {
 
     fn inside_horizontal(inner: [f32; 4], outer: [f32; 4]) -> bool {
         inner[0] >= outer[0] - 0.5 && inner[0] + inner[2] <= outer[0] + outer[2] + 0.5
+    }
+
+    #[test]
+    fn three_digit_project_stats_fit_one_equal_row() {
+        for width in [360.0, 390.0, 1320.0] {
+            let _scoped = crate::test_paths::scoped();
+            let dir = tempfile::tempdir().unwrap();
+            let rt = project_page_fixture(
+                dir.path(),
+                "Northwind",
+                None,
+                (128, 128, 128),
+                width,
+                core::ThemeMode::Light,
+            );
+            let page = rect(&rt, "project-workspace");
+            let first = rect(&rt, "project-stat-Meetings");
+            let elements = rt.elements();
+            let mut right = page[0];
+            for label in ["Meetings", "Open tasks", "Decisions", "People"] {
+                let key = format!("project-stat-{label}");
+                let card = elements
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
+                    .unwrap();
+                let [x, y, w, _] = card.rect;
+                assert!(
+                    inside_horizontal(card.rect, page) && x >= right - 0.5,
+                    "{width} {label}"
+                );
+                assert!(
+                    (y - first[1]).abs() <= 0.5 && (w - first[2]).abs() <= 0.5,
+                    "{width} {label}"
+                );
+                right = x + w;
+                let prefix = format!("{}/", card.path);
+                for text in [label, "128"] {
+                    let line = elements
+                        .iter()
+                        .find(|e| {
+                            !e.exiting
+                                && e.path.starts_with(&prefix)
+                                && e.text.as_deref() == Some(text)
+                        })
+                        .unwrap();
+                    assert!(
+                        !line.text_cut && inside_horizontal(line.rect, card.rect),
+                        "{width} {text}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

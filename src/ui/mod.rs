@@ -5282,6 +5282,108 @@ fn perf_meeting(
     }
 }
 
+fn scene_project(s: &mut State, tab: project_workspace::ProjectTab, long: bool) {
+    scene_screens_home(s);
+    s.config.features.projects = true;
+    s.config.features.tasks = true;
+    let name = if long {
+        "Northwind customer onboarding and delivery planning with Contoso and Fabrikam for the autumn launch"
+    } else {
+        "Northwind launch"
+    };
+    let id = core::areas::project_id(name);
+    s.areas.catalog.projects.insert(
+        id.clone(),
+        core::areas::Project {
+            schema_version: 1,
+            id: id.clone(),
+            name: name.into(),
+            area_id: None,
+            status: core::areas::Status::Active,
+            converted_to: None,
+            extra: Default::default(),
+        },
+    );
+    s.tasks.names = vec![name.into()];
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 9, 18).unwrap();
+    s.tasks.today = today;
+    s.meetings.clear();
+    s.nav.meeting_project.clear();
+    s.nav.project_counts.clear();
+    let sessions = [
+        (
+            "Northwind launch review",
+            "Send the pilot checklist",
+            "Start with the Seattle team",
+            "Maya",
+        ),
+        (
+            "Contoso onboarding",
+            "Share the training schedule",
+            "Run two onboarding sessions",
+            "Alex",
+        ),
+        (
+            "Fabrikam delivery planning",
+            "Confirm the warehouse booking",
+            "Ship the samples by rail",
+            "Sam",
+        ),
+    ];
+    let count = if long { 12 } else { sessions.len() };
+    for i in 0..count {
+        let (title, task, decision, owner) = sessions[i % sessions.len()];
+        let mid = format!("launch-{i}");
+        let date = today - chrono::Duration::days(i as i64);
+        let started = date
+            .and_hms_opt(10, 0, 0)
+            .unwrap()
+            .and_local_timezone(chrono::Local)
+            .earliest()
+            .unwrap();
+        let summary = core::Summary {
+            title: title.into(),
+            people: vec![owner.into(), "Casey".into()],
+            topics: vec![core::Topic {
+                title: "Rollout".into(),
+                points: vec![core::Point {
+                    kind: "decided".into(),
+                    text: decision.into(),
+                    who: Some(owner.into()),
+                    at: vec!["04:25".into()],
+                }],
+            }],
+            todo: vec![core::Todo {
+                task: task.into(),
+                owner: Some(owner.into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        s.nav.meeting_project.insert(mid.clone(), name.into());
+        s.meetings
+            .push(perf_meeting(mid, title.into(), started, summary));
+    }
+    s.nav.project_counts.insert(name.into(), count);
+    s.tasks.all = core::build_tasks(
+        &s.meetings,
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+    );
+    for (i, task) in s.tasks.all.iter_mut().enumerate() {
+        task.project = name.into();
+        let due = today + chrono::Duration::days(i as i64 - 1);
+        task.due = Some(due.to_string());
+        task.due_date = Some(due);
+    }
+    s.tasks.items = s.tasks.all.clone();
+    s.tasks.items_changed();
+    s.open_project_detail(Some(id));
+    s.project_workspace.tab = tab;
+}
+
 /// Tooling-only perf fixtures (see `tools/perf`): hot state synthesized in
 /// memory so frame-profile runs measure the real views -- Home with many
 /// recent meetings and tasks, an Ask thread with many finished messages, and
@@ -6798,6 +6900,18 @@ fn core_spec() -> AppSpec<State> {
                 scene_filters(s);
                 scene_tasks(s);
                 scene_sidebar(s, true);
+            }),
+            ("project-overview", |s| {
+                scene_project(s, project_workspace::ProjectTab::Overview, false)
+            }),
+            ("project-tasks", |s| {
+                scene_project(s, project_workspace::ProjectTab::Tasks, false)
+            }),
+            ("project-meetings", |s| {
+                scene_project(s, project_workspace::ProjectTab::Meetings, false)
+            }),
+            ("project-long-name", |s| {
+                scene_project(s, project_workspace::ProjectTab::Overview, true)
             }),
             // The sidebar beside each page it serves, with an update waiting, with a project
             // chosen, with every project shown, and folded to its rail.
