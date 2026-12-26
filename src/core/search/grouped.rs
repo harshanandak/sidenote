@@ -34,6 +34,7 @@ impl SearchTarget {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct GroupedHit {
+    pub snippet: super::Snippet,
     pub meeting_id: String,
     pub target: SearchTarget,
     /// Byte ranges in the original targeted field, including all occurrences.
@@ -68,6 +69,7 @@ pub fn grouped_search(meetings: &[Meeting], query: &str, caps: SearchCaps) -> Se
             (!matches.is_empty()).then(|| GroupedHit {
                 meeting_id: meeting.id.clone(),
                 target,
+                snippet: super::snippet_with_ranges(text, &matches),
                 matches,
             })
         };
@@ -89,6 +91,7 @@ pub fn grouped_search(meetings: &[Meeting], query: &str, caps: SearchCaps) -> Se
             if let Some(first) = matches.first() {
                 groups.notes.push(GroupedHit {
                     meeting_id: meeting.id.clone(),
+                    snippet: super::snippet_with_ranges(&meeting.notes, &matches),
                     target: SearchTarget::Notes {
                         offset: first.start,
                     },
@@ -154,6 +157,8 @@ pub enum TaskField {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct TaskHit {
+    pub title: String,
+    pub snippet: super::Snippet,
     pub route: diary::Route,
     /// The editor checks both original values, even for legacy rows without an ID.
     pub stable_id: String,
@@ -200,11 +205,13 @@ pub fn grouped_search_with_tasks(
                 if first.is_none() && !ranges.is_empty() {
                     ranges.sort_unstable_by_key(|r| (r.start, r.end));
                     ranges.dedup();
-                    first = Some((field, ranges));
+                    first = Some((field, text, ranges));
                 }
                 if found.iter().all(|seen| *seen) {
-                    let (field, matches) = first?;
+                    let (field, text, matches) = first?;
                     return Some(TaskHit {
+                        title: task.title.clone(),
+                        snippet: super::snippet_with_ranges(text, &matches),
                         route: diary::task_route(task),
                         stable_id: task.stable_id.clone(),
                         text: task.task.clone(),

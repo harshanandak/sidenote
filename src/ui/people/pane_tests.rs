@@ -1790,3 +1790,66 @@ fn person_pane_puts_meeting_titles_on_one_line() {
         },
     );
 }
+
+#[test]
+fn roster_reuses_unchanged_inputs_and_tracks_in_place_edits() {
+    use super::super::{cached_roster_with, roster};
+    let mut rt = fixture(1320.0, 820.0);
+    rt.update(|s, _| {
+        seed(
+            s,
+            "Tavi Vale",
+            "Studio",
+            &["Brief"; 5],
+            "tavi@studio.example",
+        );
+        let builds = std::cell::Cell::new(0);
+        let draw = |s: &State| {
+            cached_roster_with(s, |s| {
+                builds.set(builds.get() + 1);
+                roster(s)
+            })
+        };
+        let first = draw(s);
+        assert!(!first.is_empty());
+        draw(s);
+        draw(s);
+        assert_eq!(builds.get(), 1);
+        let change = |s: &mut State, edit: fn(&mut State)| {
+            let before = builds.get();
+            edit(s);
+            let next = draw(s);
+            assert_eq!(builds.get(), before + 1);
+            assert!(std::rc::Rc::ptr_eq(&next, &draw(s)));
+            next
+        };
+        let next = change(s, |s| s.meetings[0].summary.people.push("Miro Venn".into()));
+        assert!(next.iter().any(|p| p.name == "Miro Venn"));
+        change(s, |s| s.meetings[0].id.push('2'));
+        change(s, |s| s.meetings[0].device = Some("other".into()));
+        change(s, |s| s.meetings[0].started = None);
+        change(s, |s| s.tasks.teams.teams[0].name.push('2'));
+        change(s, |s| s.tasks.all[0].done = !s.tasks.all[0].done);
+        change(s, |s| {
+            s.tasks.all.iter_mut().find(|t| !t.done).unwrap().owner = Some("Miro Venn".into())
+        });
+        change(s, |s| s.people.affiliations.your_name.push('Z'));
+        change(s, |s| s.config.team_domains.push("studio.example".into()));
+        change(s, |s| s.companies.data.catalog.people.clear());
+        change(s, |s| {
+            s.people
+                .prefs
+                .people_sides
+                .insert("tavi vale".into(), core::people::Side::External);
+        });
+        change(s, |s| {
+            s.people
+                .prefs
+                .people_existing_meetings
+                .as_mut()
+                .unwrap()
+                .insert("local/3".into());
+        });
+        assert!(change(s, |s| s.people.prefs.people_since_ms = None).is_empty());
+    });
+}

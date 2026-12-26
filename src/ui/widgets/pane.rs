@@ -89,7 +89,20 @@ pub(in crate::ui) fn pane_open(s: &State) -> bool {
 }
 
 /// Paint the side pane's tint, left shadow and solid divider.
-pub fn pane_edge(pane: El, p: Palette) -> El {
+pub fn pane_edge(pane: El, p: Palette, column: &str) -> El {
+    let right = rune::memo::window_layout_with(column, |r| r[0] + r[2]);
+    let split = rune::memo::window_layout_with("detail-pane-edge", |r| r[0]);
+    let shadow = Shadow {
+        x: -16.0,
+        y: 0.0,
+        blur: 22.0,
+        spread: -18.0,
+        color: p.shadow,
+        inset: false,
+    };
+    let reach = shadow.blur * 1.5 + 1.0 + shadow.spread - shadow.x;
+    let room = split.zip(right).is_some_and(|(x, end)| x - end >= reach);
+
     // Rune stores colors in linear light, and the design mixes the two fills in sRGB.
     let channel = |bg, sel| srgb_decode(0.8 * srgb_encode(bg) + 0.2 * srgb_encode(sel));
     let tint = Color {
@@ -98,23 +111,16 @@ pub fn pane_edge(pane: El, p: Palette) -> El {
         b: channel(p.bg.b, p.sel.b),
         ..p.bg
     };
-    pane.fill(tint)
-        .box_shadow(Shadow {
-            x: -16.0,
-            y: 0.0,
-            blur: 22.0,
-            spread: -18.0,
-            color: p.shadow,
-            inset: false,
-        })
-        .child(
-            el().key("detail-pane-edge")
-                .pin(Some(0.0), Some(0.0), None, Some(0.0))
-                .w(1.0)
-                .fill(p.line.alpha(p.line.a * 0.75))
-                .inert()
-                .a11y_hidden(),
-        )
+    let pane = pane.fill(tint);
+    let pane = if room { pane.box_shadow(shadow) } else { pane };
+    pane.child(
+        el().key("detail-pane-edge")
+            .pin(Some(0.0), Some(0.0), None, Some(0.0))
+            .w(1.0)
+            .fill(p.line.alpha(p.line.a * 0.75))
+            .inert()
+            .a11y_hidden(),
+    )
 }
 
 #[cfg(test)]
@@ -124,7 +130,7 @@ mod tests {
         check::CheckState,
         memory, nav, tasks,
         theme::{self, palette},
-        widgets::{PaneLayout, PaneRect, pane_edge, pane_layout, pane_open, split_geometry},
+        widgets::{PaneLayout, PaneRect, pane_layout, pane_open, split_geometry},
     };
     use rune::{
         Color, Cx, El, Env, Runtime, Shadow, el,
@@ -276,6 +282,58 @@ mod tests {
     }
 
     #[test]
+    fn fractional_app_width_reaches_meeting_breakpoints() {
+        use crate::ui::{
+            meeting,
+            widgets::{COLUMN, WIDE_GUTTER, WIDE_WIDTH},
+        };
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = detail_runtime(detail_state(nav::Page::Meetings, root.path()));
+        rt.update(|s, _| s.sidebar_open.set(true));
+        let sidebar = nav::width(&rt.state);
+        let strip = COLUMN + 2.0 * WIDE_GUTTER;
+        for edge in [strip, WIDE_WIDTH] {
+            for width in [sidebar + edge - 0.2, sidebar + edge] {
+                rt.set_viewport((width, 820.0), 1.25);
+                rt.settle_all();
+                rt.frame(0.0);
+                assert_eq!(rt.state.app_w.get(), width);
+                assert_eq!(meeting::strip(&rt.state), width >= sidebar + strip);
+                assert_eq!(meeting::wide(&rt.state), width >= sidebar + WIDE_WIDTH);
+            }
+        }
+    }
+
+    #[test]
+    fn memory_shadow_stays_out_of_the_reading_column() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = detail_runtime(detail_state(nav::Page::Memory, root.path()));
+        rt.update(|s, _| s.sidebar_open.set(false));
+        for width in [900.0, 1320.0] {
+            rt.set_viewport((width, 820.0), 1.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            let column = rt.presented("memory-top").unwrap().0;
+            let edge = rt.presented("detail-pane-edge").unwrap().0;
+            assert_eq!((edge[0], edge[2]), (width - 372.0, 1.0));
+            let pose = rt.presented_pose("memory-panel").unwrap();
+            if width == 900.0 {
+                assert_eq!(edge[0] - column[0] - column[2], 16.0);
+                assert!(pose.shadows().is_empty());
+            } else {
+                assert!(edge[0] - column[0] - column[2] >= 32.0);
+                let [shadow] = pose.shadows() else {
+                    panic!("expected the pane shadow")
+                };
+                assert_eq!(
+                    (shadow.x, shadow.y, shadow.blur, shadow.spread),
+                    (-16.0, 0.0, 22.0, -18.0)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn split_geometry_uses_the_372_pane() {
         let root = tempfile::tempdir().unwrap();
         for (page, page_key, panel_key) in [
@@ -413,7 +471,8 @@ mod tests {
                 .key("detail-pane")
                 .size(372.0, 120.0)
                 .on_press(|hits: &mut usize| *hits += 1);
-            el().child(pane_edge(pane, p).absolute(32.0, 0.0))
+            el().child(el().key("reading-column").size(0.0, 120.0))
+                .child(super::pane_edge(pane, p, "reading-column").absolute(32.0, 0.0))
         }
         let mut runtime = Runtime::new(0, view, (404.0, 120.0), Env::default());
         runtime.frame(0.0);
