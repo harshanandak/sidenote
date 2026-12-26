@@ -262,6 +262,7 @@ pub enum Event {
         result: Result<project_merge::Completion, String>,
     },
     Edited(edit_worker::Completion),
+    SubtitleExported(std::io::Result<String>),
     MeetingRecycle {
         generation: u64,
         result: meeting_delete::RecycleResult,
@@ -567,6 +568,7 @@ pub struct State {
     delete_ui: meeting_delete::DeleteUi,
     /// A confirmation such as "Copied summary", and when it goes away.
     pub toast: Option<(String, Instant)>,
+    subtitle_toast: Option<String>,
     /// The chat whose toast action hands a running answer to the newly picked agent.
     pub ask_switch_toast: Option<String>,
     /// The Ctrl+K palette, and what is typed in its box.
@@ -1143,6 +1145,7 @@ impl State {
             more_menu: None,
             delete_ui: meeting_delete::DeleteUi::default(),
             toast: None,
+            subtitle_toast: None,
             ask_switch_toast: None,
             finder_index: None,
             finder_fallback: None,
@@ -3036,6 +3039,10 @@ impl State {
             }
             Event::MemoryRewritten { id, result } => self.memory_rewritten(&id, result),
             Event::Edited(result) => self.edit_finished(result),
+            Event::SubtitleExported(result) => match result {
+                Ok(message) => self.subtitle_toast = Some(message),
+                Err(error) => self.notice = Some(format!("Could not export subtitles: {error}")),
+            },
             Event::PersonalNotes(msg) => meeting::personal::finish(self, msg),
             Event::TranscribeAgain(message) => self.transcribe_message(message),
             Event::MeetingRecycle { generation, result } => {
@@ -3950,6 +3957,12 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed |= s.warn_silent_microphone(tx);
     if s.expire_toast() {
         tx.animated();
+        changed = true;
+    }
+    if s.toast_slot_free()
+        && let Some(message) = s.subtitle_toast.take()
+    {
+        s.show_toast(message, tx);
         changed = true;
     }
     changed |= s.transcribe_tick(tx);

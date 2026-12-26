@@ -156,31 +156,39 @@ impl State {
         }
     }
 
-    fn export_subtitles(&mut self, id: &str, format: Format, tx: &mut Tx) {
+    fn export_subtitles(&mut self, id: &str, format: Format) {
         self.more_menu = None;
         let Some(m) = self.meeting_by_id(id) else {
             return;
         };
-        let result = subtitles::write(
-            &self.store.root,
-            &transcript(m, self.transcript_original),
-            format,
-        );
-        match result {
-            Ok(Some((path, skipped))) => {
-                let _ = platform::reveal_file(&path);
-                let name = match format {
-                    Format::Srt => "SRT",
-                    Format::Vtt => "VTT",
-                };
-                let mut message = format!("Exported as {name}");
-                if skipped > 0 {
-                    message.push_str(&format!(" · Skipped {skipped} without timestamps"));
-                }
-                self.show_toast(message, tx);
+        let meeting = m.clone();
+        let original = self.transcript_original;
+        let root = self.store.root.clone();
+        let events = self.events_tx.clone();
+        let wake = self.waker.clone();
+        if !self.live_work(move || {
+            let result =
+                subtitles::write(&root, &transcript(&meeting, original), format).map(|written| {
+                    let Some((path, skipped)) = written else {
+                        return "No timed transcript to export".to_owned();
+                    };
+                    let _ = platform::reveal_file(&path);
+                    let name = match format {
+                        Format::Srt => "SRT",
+                        Format::Vtt => "VTT",
+                    };
+                    if skipped > 0 {
+                        format!("Exported as {name} · Skipped {skipped} without timestamps")
+                    } else {
+                        format!("Exported as {name}")
+                    }
+                });
+            let _ = events.send(super::Event::SubtitleExported(result));
+            if let Some(wake) = wake {
+                wake();
             }
-            Ok(None) => self.show_toast("No timed transcript to export", tx),
-            Err(error) => self.notice = Some(format!("Could not export subtitles: {error}")),
+        }) {
+            self.notice = Some("Could not start subtitle export".into());
         }
     }
 
@@ -271,24 +279,25 @@ pub fn menu(s: &State, k: &Kit, m: &Meeting, scope: &str, p: Palette, layer: &mu
         let menu = if scope == "meeting" {
             super::meeting::reading::menu_items(s, m, summary, p)
                 .child(export("Export as Markdown", None))
-                .children(subtitle_rows(m, s.transcript_original).into_iter().map(
-                    |(label, format, enabled)| {
-                        let id = m.id.clone();
-                        menu_row(
-                            label,
-                            p,
-                            (!enabled).then_some("No timed transcript"),
-                            None,
-                            None,
-                        )
-                        .focusable(enabled)
-                        .disabled(!enabled)
-                        .layer_opacity(if enabled { 1.0 } else { 0.5 })
-                        .on_press(move |s: &mut State, tx: &mut Tx| {
-                            s.export_subtitles(&id, format, tx)
-                        })
-                    },
-                ))
+                .children(
+                    subtitle_rows(m, s.transcript_original)
+                        .into_iter()
+                        .filter(|_| !m.lines.is_empty())
+                        .map(|(label, format, enabled)| {
+                            let id = m.id.clone();
+                            menu_row(
+                                label,
+                                p,
+                                (!enabled).then_some("No timed transcript"),
+                                None,
+                                None,
+                            )
+                            .focusable(enabled)
+                            .disabled(!enabled)
+                            .layer_opacity(if enabled { 1.0 } else { 0.5 })
+                            .on_press(move |s: &mut State| s.export_subtitles(&id, format))
+                        }),
+                )
                 .child(folder)
                 .child(menu_separator(p))
                 .child(super::meeting_delete::saved_menu_row(
