@@ -759,7 +759,7 @@
 
   "src/updates_windows/install_state.rs": "92194ee0f21729eb7d6ac6fe4efbea0838bf8aab7610fb0eb7f5a8fe321e7664",
 
-  "src/updates_windows/log_writer.rs": "61d31a75975292541e04c7a8b2bdc44b7fabec31f77e5ac30361642ad385b5f7",
+  "src/updates_windows/log_writer.rs": "f44a3f41eaf54e75ed0641d1e6f2ff4dbaed9b6db6bccf0d20345c1d00fbb77f",
 
   "src/updates_windows/logging.rs": "5cf9c63a28ef7245cd595a253e1489619d6f47abbe1f2ad17b6fc8c7fc5f5e30",
 
