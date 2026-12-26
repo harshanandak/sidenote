@@ -763,7 +763,7 @@ impl State {
             theme_mode,
             Some(!self.sidebar_open.get()),
         );
-        self.launch_writer.submit(snapshot);
+        self.launch_writer.submit(snapshot, &self.store.root);
     }
 
     fn load_deferred_init(
@@ -1798,7 +1798,7 @@ impl State {
         let company_open = self.companies.open;
         self.companies.close_page();
         if company_open {
-            self.load_saved();
+            self.reload_saved();
         }
         self.cancel_annotation_note();
         self.annotations.open = false;
@@ -1823,7 +1823,7 @@ impl State {
             self.meeting_tab = meeting::Tab::Summary;
             self.highlight = None;
             ask::close_model_picker(self);
-            self.load_saved();
+            self.reload_saved();
         }
         self.switch_question_draft(from, ask_settings::QuestionOwner::Shared);
     }
@@ -2310,6 +2310,7 @@ impl State {
     }
 
     fn return_to_answer(&mut self, key: String) {
+        self.meeting_switch.remember_return(&key);
         self.thread_hidden = false;
         self.pending_thread = Some(PendingScroll {
             key,
@@ -3385,7 +3386,7 @@ impl State {
                     if saved.contains_key(&self.ask_key()) {
                         self.show_latest_question();
                     } else {
-                        self.load_saved();
+                        self.reload_saved();
                     }
                     self.people
                         .freeze_existing(&self.store.root, &self.meetings, &self.config);
@@ -3938,7 +3939,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         handle.watch([s.selected.as_deref(), hex::recording_id(s).as_deref()]);
     }
     if !headless && s.ask_key() != s.ask_settings.loaded_scope {
-        s.load_saved();
+        s.reload_saved();
         changed = true;
     }
     changed |= s.apply_recycle_result(tx);
