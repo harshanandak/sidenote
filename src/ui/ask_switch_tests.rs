@@ -5886,10 +5886,8 @@ fn ask_pending_run_survives_a_settings_round_trip() {
     assert!(rt.find("ask-overlay").is_none());
     assert!(rt.state.asks.contains_key(MEETING));
     tap(&mut rt, "settings-back");
-    rt.update(|s, _| s.finish_meeting_switch());
-    rt.settle_all();
-    rt.frame(0.0);
     rt.update_if(|s, tx| poll(s, 0.0, tx));
+    rt.update(|s, _| s.finish_meeting_switch());
     rt.settle_all();
     rt.frame(0.0);
     assert_eq!(rt.state.selected.as_deref(), Some(MEETING));
