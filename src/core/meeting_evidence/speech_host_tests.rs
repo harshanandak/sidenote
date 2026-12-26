@@ -479,7 +479,7 @@ impl Server {
             return true;
         }
         let mut payload = match mode {
-            Mode::Normal | Mode::BadMetrics => {
+            Mode::Normal | Mode::BadMetrics | Mode::RetireFail => {
                 result(1, 0) + &result(2, 1) + &result(3, 2) + &frame(4, "piece.done", &done)
             }
             Mode::Replay if cursor == 1 => {
@@ -500,7 +500,7 @@ impl Server {
             }
             _ => unreachable!(),
         };
-        let terminal = matches!(mode, Mode::Normal | Mode::BadMetrics)
+        let terminal = matches!(mode, Mode::Normal | Mode::BadMetrics | Mode::RetireFail)
             || matches!(mode, Mode::Replay) && cursor == 1;
         if terminal {
             // Let the client read terminal frames while the HTTP stream remains open.
