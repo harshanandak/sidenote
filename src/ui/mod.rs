@@ -3705,6 +3705,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
         if annotations {
             annotations::leave_removed_row(s, tx);
         }
+        annotations::leave_removed_pick(s, tx);
         if let Some(id) = person
             && s.people.detail.is_none()
         {
