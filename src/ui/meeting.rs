@@ -485,9 +485,8 @@ impl State {
         } else {
             super::Operation::default()
         };
-        if tab != Tab::Transcript && self.meeting_ui.time_open {
-            self.meeting_ui.time_open = false;
-            self.transcript_jump.focused = false;
+        if tab != Tab::Transcript {
+            self.dismiss_transcript_time();
         }
         self.meeting_tab = tab;
         if tab == Tab::Steps {
@@ -508,13 +507,19 @@ impl State {
         timing.ready();
     }
 
-    fn close_transcript_time(&mut self, tx: &mut Tx) {
+    pub(super) fn dismiss_transcript_time(&mut self) {
         if self.meeting_ui.time_open {
             self.meeting_ui.time_open = false;
             if self.notice.as_deref() == Some(JUMP_NOTICE) {
                 self.notice = None;
             }
             self.transcript_jump.focused = false;
+        }
+    }
+
+    fn close_transcript_time(&mut self, tx: &mut Tx) {
+        if self.meeting_ui.time_open {
+            self.dismiss_transcript_time();
             if let Some(id) = &self.selected {
                 tx.focus(format!("more-meeting-{id}-button"), true);
             }
@@ -2600,6 +2605,32 @@ mod tests {
                 "{typed}"
             );
         }
+    }
+
+    #[test]
+    fn leaving_transcript_dismisses_only_the_time_notice() {
+        if isolated_goto() {
+            return;
+        }
+        for tab in [super::Tab::Summary, super::Tab::Notes] {
+            for other in [None, Some("Notes saved")] {
+                let mut rt = goto_page(sample_transcript(), Some(28));
+                rt.update(|s, _| s.meetings[0].notes = "Agenda".into());
+                goto_submit(&mut rt, "99:99");
+                assert_eq!(rt.state.notice.as_deref(), Some(super::JUMP_NOTICE));
+                rt.update(|s, _| {
+                    if let Some(message) = other {
+                        s.notice = Some(message.into());
+                    }
+                    s.set_meeting_tab(tab);
+                });
+                assert_eq!(rt.state.meeting_tab, tab);
+                assert!(!rt.state.meeting_ui.time_open);
+                assert!(!rt.state.transcript_jump.focused);
+                assert_eq!(rt.state.notice.as_deref(), other);
+            }
+        }
+        super::super::isolated_process::acknowledge_pass();
     }
 
     #[test]
