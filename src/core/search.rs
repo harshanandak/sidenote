@@ -289,20 +289,20 @@ impl From<&str> for SearchText {
 
 impl SearchText {
     pub(super) fn from_normalized(text: String, source_ends: [usize; 3]) -> Self {
-        let mut distinct = std::collections::BTreeMap::new();
-        for (start, word) in forgiving::words(&text) {
-            distinct.entry(word).or_insert(start..start + word.len());
-        }
-        let words = distinct.into_values().collect();
+        let mut words: Vec<Range<usize>> = forgiving::words(&text)
+            .map(|(start, word)| start..start + word.len())
+            .collect();
+        words.sort_unstable_by(|a, b| {
+            text[a.clone()]
+                .cmp(&text[b.clone()])
+                .then_with(|| a.start.cmp(&b.start))
+        });
+        words.dedup_by(|b, a| text[a.clone()] == text[b.clone()]);
         Self {
             text,
-            words,
+            words: words.into_boxed_slice(),
             source_ends,
         }
-    }
-
-    fn vocabulary(&self) -> impl Iterator<Item = &str> {
-        self.words.iter().map(|range| &self.text[range.clone()])
     }
 
     pub fn contains(&self, query: &str) -> bool {
@@ -310,26 +310,19 @@ impl SearchText {
     }
 
     fn contains_normalized(&self, query: &str) -> bool {
-        for (_, term) in forgiving::words(query) {
-            if !self.vocabulary().any(|word| word.contains(term)) {
-                return false;
-            }
-            if term == query {
-                return true;
-            }
-        }
         self.text.contains(query)
     }
 
     fn partial_tier(&self, query: &str) -> Option<u8> {
         let tier = forgiving::words(query)
             .map(|(_, term)| {
-                if self.vocabulary().any(|word| word == term) {
-                    0
-                } else if self.vocabulary().any(|word| word.starts_with(term)) {
-                    1
-                } else {
-                    2
+                let idx = self
+                    .words
+                    .partition_point(|range| &self.text[range.clone()] < term);
+                match self.words.get(idx).map(|range| &self.text[range.clone()]) {
+                    Some(word) if word == term => 0,
+                    Some(word) if word.starts_with(term) => 1,
+                    _ => 2,
                 }
             })
             .max()?;
@@ -672,4 +665,129 @@ fn streaming_ranges_and_snippets_match_byte_map() {
             );
         }
     }
+}
+
+#[test]
+fn search_text_matches_btree_and_linear_reference() {
+    fn reference_words(text: &str) -> Vec<Range<usize>> {
+        let mut distinct = std::collections::BTreeMap::new();
+        for (start, word) in forgiving::words(text) {
+            distinct.entry(word).or_insert(start..start + word.len());
+        }
+        distinct.into_values().collect()
+    }
+    fn reference_contains(search: &SearchText, query: &str) -> bool {
+        for (_, term) in forgiving::words(query) {
+            if !search
+                .words
+                .iter()
+                .any(|range| search.text[range.clone()].contains(term))
+            {
+                return false;
+            }
+            if term == query {
+                return true;
+            }
+        }
+        search.text.contains(query)
+    }
+    fn reference_partial_tier(search: &SearchText, query: &str) -> Option<u8> {
+        let tier = forgiving::words(query)
+            .map(|(_, term)| {
+                if search
+                    .words
+                    .iter()
+                    .any(|range| &search.text[range.clone()] == term)
+                {
+                    0
+                } else if search
+                    .words
+                    .iter()
+                    .any(|range| search.text[range.clone()].starts_with(term))
+                {
+                    1
+                } else {
+                    2
+                }
+            })
+            .max()?;
+        (tier > 0).then_some(tier)
+    }
+
+    let mut body = String::with_capacity(60_000);
+    for i in 0..3000 {
+        body.push_str(&format!(
+            "quarter milestone{i} budget planning roadmap_{} alpha beta\n",
+            i % 400
+        ));
+    }
+    let normalized = normalize_search_text(&body);
+    let end = normalized.len();
+    let expected_words = reference_words(&normalized);
+    let fast = SearchText::from_normalized(normalized.clone(), [end; 3]);
+    assert_eq!(&*fast.words, expected_words.as_slice());
+
+    let queries = [
+        "",
+        "!!!",
+        "budget",
+        "budg",
+        "udge",
+        "milestone2999",
+        "milestone299",
+        "milestone9999",
+        "roadmap_399",
+        "budget planning",
+        "budget\nplanning",
+        "alpha!",
+        "missingword",
+    ];
+    for q in queries {
+        assert_eq!(
+            fast.contains_normalized(q),
+            reference_contains(&fast, q),
+            "contains mismatch for {q:?}"
+        );
+        assert_eq!(
+            fast.partial_tier(q),
+            reference_partial_tier(&fast, q),
+            "partial_tier mismatch for {q:?}"
+        );
+    }
+
+    let before_build = std::time::Instant::now();
+    for _ in 0..20 {
+        let w = reference_words(&normalized);
+        assert_eq!(w.len(), expected_words.len());
+    }
+    let before_build_ms = before_build.elapsed().as_secs_f64() * 1000.0;
+
+    let after_build = std::time::Instant::now();
+    for _ in 0..20 {
+        let s = SearchText::from_normalized(normalized.clone(), [end; 3]);
+        assert_eq!(s.words.len(), expected_words.len());
+    }
+    let after_build_ms = after_build.elapsed().as_secs_f64() * 1000.0;
+
+    let before_query = std::time::Instant::now();
+    for _ in 0..200 {
+        for q in &queries {
+            let _ = reference_contains(&fast, q);
+            let _ = reference_partial_tier(&fast, q);
+        }
+    }
+    let before_query_ms = before_query.elapsed().as_secs_f64() * 1000.0;
+
+    let after_query = std::time::Instant::now();
+    for _ in 0..200 {
+        for q in &queries {
+            let _ = fast.contains_normalized(q);
+            let _ = fast.partial_tier(q);
+        }
+    }
+    let after_query_ms = after_query.elapsed().as_secs_f64() * 1000.0;
+
+    eprintln!(
+        "10WH search_text (3000 lines, ~3400 distinct words): build_20x before={before_build_ms:.2}ms after={after_build_ms:.2}ms; query_200x13 before={before_query_ms:.2}ms after={after_query_ms:.2}ms"
+    );
 }
