@@ -918,13 +918,16 @@ fn radio_tile(tile: Tile, on_pick: impl Fn(&mut State) + Clone + 'static) -> El 
         .w_full()
         .items_center()
         .gap(Space::X7)
-        .child(mode_preview(tile.key, &tile.previews, tile.height))
+        .child(col().w_full().px(Space::X4).child(mode_preview(
+            tile.key,
+            &tile.previews,
+            tile.height,
+        )))
         .child(
             row()
                 .a11y_hidden()
                 .items_center()
                 .justify_center()
-                .px(Space::X2)
                 .gap(Space::X5)
                 .child(
                     roles::SMALL
@@ -951,7 +954,7 @@ fn radio_tile(tile: Tile, on_pick: impl Fn(&mut State) + Clone + 'static) -> El 
         });
     col()
         .key(format!("{}-cell", tile.key))
-        .padding(Space::X4)
+        .py(Space::X4)
         .children(tile.selected.then(|| {
             el().key(format!("{}-selection", tile.key))
                 .a11y_hidden()

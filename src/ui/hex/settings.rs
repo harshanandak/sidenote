@@ -5810,7 +5810,7 @@ pub(in crate::ui) mod tests {
         }
         let [column_x, _, column_w, _] = element("sidenote-theme-mode").rect;
         let tiles = ["theme-mode-light", "theme-mode-dark", "theme-mode-system"]
-            .map(|key| element(key).rect);
+            .map(|key| element(&format!("{key}-preview")).rect);
         let left_gap = tiles[0][0] - column_x;
         let right_gap = column_x + column_w - (tiles[2][0] + tiles[2][2]);
         if docked {
