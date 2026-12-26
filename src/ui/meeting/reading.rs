@@ -2221,14 +2221,16 @@ mod tests {
         {
             return;
         }
-        let id = next_step_fixture(9821, true);
+        let id = header_fixture(9821, false, false, None);
         let path = core::meetings_dir().join(&id).join("english-summary.json");
-        let mut summary: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        summary["topics"][0]["points"] = serde_json::json!([
-            {"type": "decided", "text": "Bring maps.", "at": ["00:06"]},
-            {"type": "response", "text": "M ".repeat(65)}
-        ]);
+        let summary = serde_json::json!({
+            "title": "Library open house",
+            "topics": [{"title": "Welcome", "points": [
+                {"type": "decided", "text": "Bring maps.", "at": ["00:06"]},
+                {"type": "response", "text": "M ".repeat(65)}
+            ]}],
+            "todo": [{"owner": "Sam", "task": MAP_TASK}]
+        });
         std::fs::write(path, summary.to_string()).unwrap();
         for width in [1320.0, 360.0] {
             let mut rt = reading_page_at(Some(&id), (width, 1200.0), None);
