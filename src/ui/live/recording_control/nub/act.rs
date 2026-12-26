@@ -30,10 +30,10 @@ pub(super) fn current(s: &State) -> Option<&str> {
 
 /// The app's own words for why the last request for this meeting was refused.
 fn trouble(s: &State, meeting: &str) -> Option<String> {
-    let notes = s.hex.notes_error.as_ref().filter(|(id, _)| id == meeting);
+    let notes = s.hex.notes_error.get(meeting);
     let parts = s.hex.parts_notice.as_ref().filter(|(id, _)| id == meeting);
     notes
-        .map(|(_, text)| (*text).to_owned())
+        .map(|text| (*text).to_owned())
         .or_else(|| s.hex.error.map(str::to_owned))
         .or_else(|| parts.map(|(_, text)| text.clone()))
 }

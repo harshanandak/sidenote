@@ -860,16 +860,11 @@ fn generate_pressed(s: &mut State, id: &str) {
     if !s.on_live() {
         return;
     }
-    let refused = s
-        .hex
-        .notes_error
-        .take_if(|(meeting, _)| meeting == id)
-        .map(|(_, error)| error)
-        .or_else(|| {
-            s.hex
-                .error
-                .take_if(|error| Some(*error) != earlier && *error != hex::stop::FINISHING)
-        });
+    let refused = s.hex.notes_error.remove(id).or_else(|| {
+        s.hex
+            .error
+            .take_if(|error| Some(*error) != earlier && *error != hex::stop::FINISHING)
+    });
     if let Some(live) = s.live.as_mut() {
         live.generate_refused = refused;
     }
@@ -3946,7 +3941,7 @@ mod tests {
 
         rt.update(|s, _| {
             s.hex.error = None;
-            s.hex.notes_error = Some((
+            s.hex.notes_error.insert(
                 s.live
                     .as_ref()
                     .unwrap()
@@ -3956,7 +3951,7 @@ mod tests {
                     .id
                     .clone(),
                 super::super::PART_FINISHING_WAIT,
-            ));
+            );
         });
         rt.settle_all();
         rt.frame(0.0);
@@ -4123,7 +4118,10 @@ mod tests {
         assert!(!state.hex_has_finishing(other));
         assert!(!state.hex_finishing_failed(other));
         assert!(!state.hex_finishing_transcript(other));
-        state.hex.notes_error = Some((other.into(), super::super::PART_FINISHING_WAIT));
+        state
+            .hex
+            .notes_error
+            .insert(other.into(), super::super::PART_FINISHING_WAIT);
         assert!(state.hex_finishing_failed(other));
         let rt = render_finishing(state);
         assert_eq!(
