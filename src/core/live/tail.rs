@@ -18,7 +18,15 @@ type ParsedEntry = (PathBuf, Arc<Transcript>);
 static PARSED_CACHE: Mutex<Vec<ParsedEntry>> = Mutex::new(Vec::new());
 
 pub(super) fn parse_cached(folder: &Path, bytes: &[u8]) -> (Vec<LiveLine>, usize) {
-    let previous = PARSED_CACHE
+    parse_cached_in(&PARSED_CACHE, folder, bytes)
+}
+
+fn parse_cached_in(
+    cache: &Mutex<Vec<ParsedEntry>>,
+    folder: &Path,
+    bytes: &[u8],
+) -> (Vec<LiveLine>, usize) {
+    let previous = cache
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
@@ -26,13 +34,13 @@ pub(super) fn parse_cached(folder: &Path, bytes: &[u8]) -> (Vec<LiveLine>, usize
         .map(|(_, transcript)| Arc::clone(transcript));
     let (next, records_parsed, _) = Transcript::parse(bytes, previous.as_ref(), true);
     {
-        let mut cache = PARSED_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(pos) = cache.iter().position(|(path, _)| path == folder) {
-            cache.remove(pos);
-        } else if cache.len() >= PARSED_CACHE_SLOTS {
-            cache.remove(0);
+        let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = entries.iter().position(|(path, _)| path == folder) {
+            entries.remove(pos);
+        } else if entries.len() >= PARSED_CACHE_SLOTS {
+            entries.remove(0);
         }
-        cache.push((folder.to_path_buf(), Arc::clone(&next)));
+        entries.push((folder.to_path_buf(), Arc::clone(&next)));
     }
     let mut rows = next.raw_rows.clone();
     if !next.incomplete.is_empty()
@@ -412,10 +420,11 @@ mod tests {
     fn parse_cached_matches_full_parse_and_avoids_reparsing_long_rolling_transcripts() {
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path();
+        let cache = Mutex::new(Vec::new());
 
         let no_nl = br#"{"source":"system","start_ms":2000,"text":"second"}
 {"source":"microphone","start_ms":1000,"text":"first"}"#;
-        let (rows_no_nl, _) = parse_cached(folder, no_nl);
+        let (rows_no_nl, _) = parse_cached_in(&cache, folder, no_nl);
         let expected_no_nl: Vec<_> = rows_no_nl
             .iter()
             .map(|r| (r.seconds, r.you, r.text.as_str()))
@@ -423,7 +432,7 @@ mod tests {
         assert_eq!(expected_no_nl, [(1, true, "first"), (2, false, "second")]);
 
         let (buf, snapshots) = rolling_fixture(3_000, 60);
-        let (seed_rows, seed_parsed) = parse_cached(folder, buf.as_bytes());
+        let (seed_rows, seed_parsed) = parse_cached_in(&cache, folder, buf.as_bytes());
         assert_eq!(seed_rows.len(), 3_000);
         assert_eq!(seed_parsed, 3_000);
 
@@ -432,7 +441,7 @@ mod tests {
         let mut total_parsed = 0usize;
         let mut actual_last = Vec::new();
         for snap in &snapshots {
-            let (rows, parsed) = parse_cached(folder, snap.as_bytes());
+            let (rows, parsed) = parse_cached_in(&cache, folder, snap.as_bytes());
             total_parsed += parsed;
             actual_last = rows.into_iter().map(|l| l.label(&names)).collect();
         }
@@ -440,7 +449,8 @@ mod tests {
         assert_eq!(actual_last, expected_last);
 
         let header_bumped = snapshots.last().unwrap().replacen("1000", "999999", 1);
-        let (bumped_rows, bumped_parsed) = parse_cached(folder, header_bumped.as_bytes());
+        let (bumped_rows, bumped_parsed) =
+            parse_cached_in(&cache, folder, header_bumped.as_bytes());
         assert_eq!(bumped_parsed, 0);
         assert_eq!(bumped_rows.len(), 3_060);
     }
@@ -452,9 +462,10 @@ mod tests {
 
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path();
+        let cache = Mutex::new(Vec::new());
         let (buf, snapshots) = rolling_fixture(3_000, 60);
         let names = SpeakerNames::default();
-        let _ = parse_cached(folder, buf.as_bytes());
+        let _ = parse_cached_in(&cache, folder, buf.as_bytes());
 
         let before_start = std::time::Instant::now();
         let mut expected_last = Vec::new();
@@ -467,7 +478,8 @@ mod tests {
         let mut total_parsed = 0usize;
         let mut actual_last = Vec::new();
         for snap in &snapshots {
-            let (rows, parsed) = black_box(parse_cached(folder, black_box(snap.as_bytes())));
+            let (rows, parsed) =
+                black_box(parse_cached_in(&cache, folder, black_box(snap.as_bytes())));
             total_parsed += parsed;
             actual_last = black_box(rows.into_iter().map(|l| l.label(&names)).collect());
         }
