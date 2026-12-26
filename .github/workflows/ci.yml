@@ -593,6 +593,7 @@ jobs:
             listener::pipeline_tests:: listener::notes_environment::tests:: \
             service::tests::exclusively_locked_device_file_falls_back_once \
             core::meeting_parts::tests::a_record_another_program_holds_open_is_not_skipped \
+            core::meeting_parts::tests::empty_restore_cleanup_rereads_and_retains_the_record_lock \
             core::meeting_parts::tests::guard2_ \
             core::meeting_parts::tests::pending_creation_ \
             core::meeting_parts::tests::retirement_only_clears_its_saved_attempt_and_retains_saved_parts \

@@ -2710,7 +2710,11 @@ mod left_out_tests {
     }
 
     fn empty_meeting_record(root: &Path) -> (String, PathBuf) {
-        let mut meeting = Meeting::pending(root, 1_765_262_401_000).unwrap();
+        empty_meeting_record_at(root, 1_765_262_401_000)
+    }
+
+    fn empty_meeting_record_at(root: &Path, started_ms: i64) -> (String, PathBuf) {
+        let mut meeting = Meeting::pending(root, started_ms).unwrap();
         meeting.pending_start_ms = None;
         meeting.save(root).unwrap();
         let _ = std::fs::remove_dir_all(meeting_parts::inputs(root).join(&meeting.id));
@@ -2765,6 +2769,131 @@ mod left_out_tests {
         );
         assert!(state.hex.parts_restore_checked);
         assert!(meeting_parts::read(&root, &id).unwrap().is_some());
+    }
+
+    #[test]
+    fn empty_restore_cleanup_failure_does_not_block_a_recorded_session() {
+        let _scope = crate::test_paths::scoped();
+        let root = core::state_dir();
+        let (first, first_lock) = empty_meeting_record_at(&root, 1_765_262_400_000);
+        let _ = std::fs::remove_file(&first_lock);
+        std::fs::create_dir_all(&first_lock).unwrap();
+
+        let mut state = State::new();
+        state.hex.parts_restore_checked = false;
+        state.parts_sync();
+        assert!(state.live.is_none());
+        assert_eq!(
+            state.hex.error,
+            Some("Could not clean up an empty meeting.")
+        );
+        assert!(meeting_parts::read(&root, &first).unwrap().is_some());
+
+        write_part(FIRST, "complete", None);
+        let mut valid = Meeting::begin(&root, FIRST, 1_765_262_401_000).unwrap();
+        valid.pause(&root).unwrap();
+        let (second, second_lock) = empty_meeting_record_at(&root, 1_765_262_402_000);
+        let _ = std::fs::remove_file(&second_lock);
+        std::fs::create_dir_all(&second_lock).unwrap();
+
+        state.hex.error = None;
+        state.hex.parts_restore_checked = false;
+        state.parts_sync();
+        assert_eq!(
+            state
+                .live
+                .as_ref()
+                .and_then(|l| l.session.as_ref())
+                .map(|m| m.id.as_str()),
+            Some(valid.id.as_str())
+        );
+        assert_eq!(
+            state.hex.error,
+            Some("Could not clean up an empty meeting.")
+        );
+        assert!(meeting_parts::read(&root, &first).unwrap().is_some());
+        assert!(meeting_parts::read(&root, &second).unwrap().is_some());
+
+        std::fs::remove_dir(&first_lock).unwrap();
+        std::fs::remove_dir(&second_lock).unwrap();
+        state.live = None;
+        state.live_open = false;
+        state.hex.error = None;
+        state.hex.parts_restore_checked = false;
+        state.parts_sync();
+        assert_eq!(
+            state
+                .live
+                .as_ref()
+                .and_then(|l| l.session.as_ref())
+                .map(|m| m.id.as_str()),
+            Some(valid.id.as_str())
+        );
+        assert_eq!(state.hex.error, None);
+        assert!(meeting_parts::read(&root, &first).unwrap().is_none());
+        assert!(meeting_parts::read(&root, &second).unwrap().is_none());
+    }
+
+    #[test]
+    fn restore_ranks_by_first_part_start_without_empty_filtering() {
+        let _scope = crate::test_paths::scoped();
+        let root = core::state_dir();
+        write_part(FIRST, "complete", None);
+        write_part(SECOND, "complete", None);
+        let mut first = Meeting::begin(&root, FIRST, 1_765_262_401_000).unwrap();
+        first.pause(&root).unwrap();
+        let mut second = Meeting::begin(&root, SECOND, 1_765_262_402_000).unwrap();
+        second.pause(&root).unwrap();
+        assert!(!first.is_empty() && !second.is_empty());
+
+        let mut state = State::new();
+        state.hex.parts_restore_checked = false;
+        state.parts_sync();
+        assert_eq!(state.hex.error, None);
+        assert_eq!(
+            state
+                .live
+                .as_ref()
+                .and_then(|l| l.session.as_ref())
+                .map(|m| m.id.as_str()),
+            Some(SECOND)
+        );
+
+        first.parts[0].started_ms = 1_765_262_403_000;
+        first.save(&root).unwrap();
+        state.live = None;
+        state.live_open = false;
+        state.hex.parts_restore_checked = false;
+        state.parts_sync();
+        assert_eq!(state.hex.error, None);
+        assert_eq!(
+            state
+                .live
+                .as_ref()
+                .and_then(|l| l.session.as_ref())
+                .map(|m| m.id.as_str()),
+            Some(FIRST)
+        );
+    }
+
+    #[test]
+    fn empty_restore_removes_record_with_bare_empty_inputs_folder() {
+        let _scope = crate::test_paths::scoped();
+        let root = core::state_dir();
+        let (id, _) = empty_meeting_record(&root);
+        let folder = meeting_parts::inputs(&root).join(&id);
+        std::fs::create_dir_all(&folder).unwrap();
+        assert!(folder.is_dir());
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+
+        let mut state = State::new();
+        state.hex.parts_restore_checked = false;
+        state.parts_sync();
+        assert_eq!(state.hex.error, None);
+        assert!(state.live.is_none());
+        assert!(state.hex.parts_restore_checked);
+        assert!(meeting_parts::read(&root, &id).unwrap().is_none());
+        assert!(!folder.exists());
     }
 
     #[test]
