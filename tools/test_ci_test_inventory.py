@@ -1,9 +1,17 @@
 """Focused fixtures for the CI Cargo inventory contract."""
 
+from hashlib import sha256
+from io import StringIO
+import json
+import os
 from pathlib import Path
 import runpy
+import subprocess
+import sys
+import tempfile
 import tomllib
 import unittest
+from unittest.mock import Mock, patch
 
 
 MODULE = runpy.run_path(str(Path(__file__).with_name("ci_test_inventory.py")))
@@ -53,6 +61,136 @@ def shard_reports(job):
                                 suites=[suite(key, selected)]))
         shards[role] = reports
     return shards
+
+
+TARGETS = {"linux": "x86_64-unknown-linux-gnu", "windows": "x86_64-pc-windows-gnu"}
+
+
+def baseline(job):
+    role = "baseline" if job == "linux" else "baseline-pipeline"
+    reports = shard_reports(job)[role]
+    for report in reports:
+        name = report["command"]
+        if name in {"boundary", "boundary_asr"}:
+            args = ["--locked", "-p", "sidenote", "--no-default-features"]
+            if name == "boundary_asr":
+                args.extend(["--features", "asr-runtime"])
+            report["args"] = [*args, "--test", "channel_boundary"]
+        elif name == "desktop":
+            filters = ["core::agent_tools::", "core::ask_options::",
+                       "core::meeting_watch::" if job == "linux" else "listener::pipeline_tests::",
+                       "ui::ask_switch_tests::a_fallback_answer_through_the_real_ask_names_the_helper_that_answered_and_survives_reload"]
+            report["args"] = ["--locked", "-p", "sidenote", "--lib", "--bin", "sidenote", "--", *filters]
+            report["suites"] = [suite(report["expected"][0], [f + "case" if f.endswith("::") else f for f in filters])]
+    return role, reports
+
+
+def write_reports(directory, job, reports):
+    directory.mkdir(parents=True, exist_ok=True)
+    for report in reports:
+        path = directory / (report["command"] + ".json")
+        path.write_text(json.dumps(dict(report, target=TARGETS[job])), encoding="utf-8")
+
+
+def change_argument(directory, command):
+    path = directory / (command + ".json")
+    report = json.loads(path.read_text(encoding="utf-8"))
+    report["args"].insert(0, "--verbose")
+    path.write_text(json.dumps(report), encoding="utf-8")
+
+
+class InventoryWiring(unittest.TestCase):
+    def test_read_reports_arguments(self):
+        for job, target in TARGETS.items():
+            with self.subTest(job=job), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                role, reports = baseline(job)
+                write_reports(directory, job, reports)
+                loaded = MODULE["read_reports"](directory, target, shard_job=job)
+                verify_shards({role: loaded}, job, [role])
+                change_argument(directory, "desktop")
+                with self.assertRaisesRegex(ValueError, f"desktop: arguments differ from the original {job.title()}"):
+                    MODULE["read_reports"](directory, target, shard_job=job)
+
+    def test_read_shards_arguments(self):
+        for job, target in TARGETS.items():
+            with self.subTest(job=job), tempfile.TemporaryDirectory() as tmp:
+                role, reports = baseline(job)
+                directory = Path(tmp) / f"test-inventory-{job}-shard-{role}"
+                write_reports(directory, job, reports)
+                verify_shards(MODULE["read_shards"](Path(tmp), job, target), job, [role])
+                change_argument(directory, "desktop")
+                with self.assertRaisesRegex(ValueError, f"desktop: arguments differ from the original {job.title()}"):
+                    MODULE["read_shards"](Path(tmp), job, target)
+
+    def test_verify_arguments(self):
+        for job, target in TARGETS.items():
+            with self.subTest(job=job), tempfile.TemporaryDirectory() as tmp:
+                role, reports = baseline(job)
+                directory = Path(tmp) / "test-inventory"
+                write_reports(directory, job, reports)
+                env = dict(os.environ, RUNNER_TEMP=tmp, GITHUB_JOB=job, CARGO_BUILD_TARGET=target, CI_TEST_SHARD=role)
+                env.pop("CI_TEST_PARTS", None)
+                if job == "windows":
+                    env["CI_TEST_PARTS"] = role
+                command = [sys.executable, "-I", MODULE["__file__"], "verify"]
+                result = subprocess.run(command, env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"Verified {len(reports)} Cargo test command reports", result.stdout)
+                change_argument(directory, "desktop")
+                result = subprocess.run(command, env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr.strip(),
+                                 f"CI test inventory: desktop: arguments differ from the original {job.title()} command")
+
+    def test_verify_shard_arguments(self):
+        for job, target in TARGETS.items():
+            for flag in ("--full", "--reduced"):
+                with self.subTest(job=job, flag=flag), tempfile.TemporaryDirectory() as tmp:
+                    shards = shard_reports(job)
+                    if flag == "--reduced":
+                        shards = {k: v for k, v in shards.items() if k in MODULE["MINIMUM_REDUCED_PARTS"][job]}
+                    baseline_role, reports = baseline(job)
+                    shards[baseline_role] = reports
+                    selected = list(shards)
+                    if job == "windows":
+                        selected = [{"name": part, "parts": [part]} for part in [*shards, "checks", "ui-kit"]]
+                    argv = [MODULE["__file__"], f"verify-{job}", flag, json.dumps(selected)]
+                    env = dict(RUNNER_TEMP=tmp, CARGO_BUILD_TARGET=target)
+                    artifacts = Path(tmp) / "shard-inventories"
+                    directory = artifacts / f"test-inventory-{job}-shard-{baseline_role}"
+                    write_reports(directory, job, reports)
+                    change_argument(directory, "desktop")
+                    result = subprocess.run([sys.executable, "-I", *argv], env=dict(os.environ, **env),
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stderr.strip(), "CI test inventory: "
+                                     f"desktop: arguments differ from the original {job.title()} command")
+
+                    fingerprints = {}
+                    for role, reports in shards.items():
+                        folder = artifacts / f"test-inventory-{job}-shard-{role}"
+                        for report in reports:
+                            if role != baseline_role:
+                                args = json.dumps(report["args"], separators=(",", ":")).encode()
+                                fingerprints[report["command"]] = sha256(args).hexdigest()
+                            for row in report["suites"]:
+                                row["compiled"] = row["selected"]
+                        write_reports(folder, job, reports)
+                    output = StringIO()
+                    output.reconfigure = Mock()
+                    exceptions = Path(tmp) / "exceptions.toml"
+                    exceptions.touch()
+                    with patch.dict(MODULE["ARGUMENT_FINGERPRINTS"][job], fingerprints), \
+                            patch.dict(MODULE["main"].__globals__, WINDOWS_TEST_EXCEPTIONS=exceptions), \
+                            patch.dict(os.environ, env), patch.object(sys, "argv", argv), \
+                            patch.object(sys, "stdout", output):
+                        self.assertEqual(MODULE["main"](), 0)
+                        self.assertIn(f"Verified all {len(shards)} {job.title()} shard inventories",
+                                      output.getvalue())
+                        change_argument(directory, "desktop")
+                        with self.assertRaisesRegex(ValueError, f"desktop: arguments differ from the original {job.title()}"):
+                            MODULE["main"]()
 
 
 class InventoryContract(unittest.TestCase):
