@@ -6,7 +6,7 @@
 use super::{
     State, hex,
     kit::motion,
-    list::{flat, people_line, snippet},
+    list::{excerpt, flat, people_line, snippet},
     nav::Page,
     roles,
     tasks::View,
@@ -52,10 +52,15 @@ pub struct Entry {
     title: String,
     detail: String,
     hit: Option<SearchHit>,
+    task_excerpt: Option<core::Snippet>,
     target: Target,
 }
 
 impl Entry {
+    fn search_row(&self) -> bool {
+        self.hit.is_some() || self.task_excerpt.is_some()
+    }
+
     fn key(&self) -> String {
         format!("finder-row-{:?}", self.target)
     }
@@ -66,7 +71,9 @@ pub struct Finder {
     pending: Option<Token>,
     index: Option<Arc<core::SearchIndex>>,
     tasks: Arc<Vec<core::TaskItem>>,
-    restore: Option<Target>,
+    moved: bool,
+    enter: bool,
+    preserve: bool,
     entries: Vec<Entry>,
     cursor: usize,
 }
@@ -97,6 +104,7 @@ fn entries(s: &State, query: &str) -> Vec<Entry> {
             title: "New note".into(),
             detail: "Start recording".into(),
             hit: None,
+            task_excerpt: None,
             target: Target::NewMeeting,
         });
     }
@@ -110,6 +118,7 @@ fn entries(s: &State, query: &str) -> Vec<Entry> {
                 "Ask your agent about your meetings".into()
             },
             hit: None,
+            task_excerpt: None,
             target: Target::Ask,
         });
     }
@@ -125,6 +134,7 @@ fn entries(s: &State, query: &str) -> Vec<Entry> {
         title: title.into(),
         detail: detail.into(),
         hit: None,
+        task_excerpt: None,
         target,
     };
     let mut pages = vec![page("Notes", "Every meeting", Target::Meetings)];
@@ -243,6 +253,7 @@ fn entries(s: &State, query: &str) -> Vec<Entry> {
                 title: m.title.clone(),
                 detail: meeting_detail(m),
                 hit: None,
+                task_excerpt: None,
                 target: Target::Meeting(m.id.clone()),
             });
         }
@@ -291,7 +302,9 @@ impl State {
                 }
             }),
             pending: None,
-            restore: None,
+            moved: false,
+            enter: false,
+            preserve: false,
             index: None,
             tasks: Default::default(),
             entries: entries(self, ""),
@@ -320,6 +333,10 @@ impl State {
     }
 
     pub(super) fn finder_refresh(&mut self) {
+        self.finder_fallback.take_if(|index| {
+            index.version().mutation_generation != core::mutation_generation()
+                || !index.matches_catalog(&self.meetings)
+        });
         if self.finder.is_some() {
             self.finder_submit(true);
         }
@@ -331,53 +348,80 @@ impl State {
         let Some(f) = self.finder.as_mut() else {
             return;
         };
-        f.restore = if refresh {
-            f.restore
-                .take()
-                .or_else(|| f.entries.get(f.cursor).map(|e| e.target.clone()))
+        let selected = f.entries.get(f.cursor).map(|e| e.target.clone());
+        if !refresh {
+            f.enter = false;
+            f.moved = false;
+        }
+        f.preserve = refresh && (f.pending.is_none() || f.preserve || f.moved);
+        f.entries.retain(|e| {
+            !query.is_empty()
+                && e.search_row()
+                && match &e.target {
+                    Target::Task(id, stable) => {
+                        self.config.features.tasks
+                            && self.tasks.all.iter().any(|t| {
+                                t.meeting_id == *id && core::diary::task_identity(t) == *stable
+                            })
+                    }
+                    Target::Meeting(id) | Target::Notes(id) | Target::Transcript(id, ..) => {
+                        self.meetings.iter().any(|m| m.id == *id)
+                    }
+                    _ => false,
+                }
+        });
+        f.entries.extend(entries);
+        f.cursor = if refresh {
+            selected
+                .and_then(|t| f.entries.iter().position(|e| e.target == t))
+                .unwrap_or(0)
         } else {
-            None
+            0
         };
-        f.cursor = f
-            .restore
-            .as_ref()
-            .and_then(|t| entries.iter().position(|e| &e.target == t))
-            .unwrap_or(0);
-        f.entries = entries;
-        if refresh {
+        if refresh
+            && f.index
+                .as_ref()
+                .is_some_and(|i| !i.matches_catalog(&self.meetings))
+        {
             f.index = None;
         }
         if query.is_empty() {
-            f.restore = None;
             f.worker.cancel(Consumer::Finder);
             f.pending = None;
             return;
         }
         let generation = core::mutation_generation();
-        if f.index
+        let rebuild = f
+            .index
             .as_ref()
-            .is_none_or(|index| index.version().mutation_generation != generation)
-        {
-            f.index = Some(
-                self.finder_index
-                    .as_ref()
-                    .map(AsRef::as_ref)
-                    .filter(|index| {
-                        index.version().mutation_generation == generation
-                            && index.matches_catalog(&self.meetings)
-                    })
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        Arc::new(core::SearchIndex::deferred(
-                            Arc::new(self.meetings.clone()),
-                            core::SearchIndexVersion {
-                                catalog_epoch: 0,
-                                mutation_generation: generation,
-                                visibility_generation: 0,
-                            },
-                        ))
-                    }),
-            );
+            .is_none_or(|index| index.version().mutation_generation != generation);
+        if rebuild {
+            let current = |index: &&Arc<core::SearchIndex>| {
+                index.version().mutation_generation == generation
+                    && index.matches_catalog(&self.meetings)
+            };
+            let accepted = self
+                .finder_index
+                .as_ref()
+                .map(AsRef::as_ref)
+                .filter(current);
+            f.index = accepted
+                .or_else(|| self.finder_fallback.as_ref().filter(current))
+                .cloned();
+            if f.index.is_none() {
+                let index = Arc::new(core::SearchIndex::deferred(
+                    Arc::new(self.meetings.clone()),
+                    core::SearchIndexVersion {
+                        catalog_epoch: 0,
+                        mutation_generation: generation,
+                        visibility_generation: 0,
+                    },
+                ));
+                self.finder_fallback = Some(index.clone());
+                f.index = Some(index);
+            }
+        }
+        if refresh || rebuild {
             f.tasks = Arc::new(if self.config.features.tasks {
                 self.tasks.all.clone()
             } else {
@@ -391,7 +435,21 @@ impl State {
         ));
     }
 
-    pub(super) fn finder_poll(&mut self) -> bool {
+    pub(super) fn finder_poll(&mut self, tx: &mut Tx) -> bool {
+        let changed = self.finder_receive();
+        if changed
+            && self
+                .finder
+                .as_ref()
+                .is_some_and(|f| f.pending.is_none() && f.enter)
+        {
+            self.finder.as_mut().unwrap().enter = false;
+            self.finder_run(0, tx);
+        }
+        changed
+    }
+
+    fn finder_receive(&mut self) -> bool {
         let Some(f) = self.finder.as_mut() else {
             return false;
         };
@@ -406,6 +464,13 @@ impl State {
             return false;
         };
         f.pending = None;
+        let selected = f
+            .entries
+            .get(f.cursor)
+            .filter(|_| f.preserve || f.moved)
+            .map(|e| e.target.clone());
+        let mut pages = std::mem::take(&mut f.entries);
+        pages.retain(|e| !e.search_row());
         let mut add = |section, hit: SearchHit, target| {
             if let Some(m) = self.meetings.iter().find(|m| m.id == hit.meeting_id) {
                 f.entries.push(Entry {
@@ -413,6 +478,7 @@ impl State {
                     title: m.title.clone(),
                     detail: meeting_detail(m),
                     hit: Some(hit),
+                    task_excerpt: None,
                     target,
                 });
             }
@@ -453,18 +519,18 @@ impl State {
                     f.entries.push(Entry {
                         section: "Tasks",
                         title: h.title,
-                        detail: flat(&h.snippet.text),
+                        detail: String::new(),
                         hit: None,
+                        task_excerpt: Some(h.snippet),
                         target: Target::Task(meeting, stable),
                     });
                 }
             }
         }
-        if let Some(target) = f.restore.take()
-            && let Some(i) = f.entries.iter().position(|e| e.target == target)
-        {
-            f.cursor = i;
-        }
+        f.entries.extend(pages);
+        f.cursor = selected
+            .and_then(|target| f.entries.iter().position(|e| e.target == target))
+            .unwrap_or(0);
         true
     }
 
@@ -473,7 +539,7 @@ impl State {
         let start = std::time::Instant::now();
         while self.finder.as_ref().is_some_and(|f| f.pending.is_some()) {
             assert!(start.elapsed().as_secs() < 10);
-            self.finder_poll();
+            self.finder_receive();
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
@@ -483,8 +549,13 @@ impl State {
             return;
         };
         let last = f.entries.len().saturating_sub(1) as isize;
-        f.cursor = (f.cursor as isize + delta).clamp(0, last) as usize;
-        f.restore = None;
+        let next = (f.cursor as isize + delta).clamp(0, last) as usize;
+        if next == f.cursor {
+            return;
+        }
+        f.cursor = next;
+        f.moved = true;
+        f.enter = false;
         if let Some(entry) = f.entries.get(f.cursor) {
             tx.scroll_into_view(entry.key());
         }
@@ -579,8 +650,13 @@ pub fn key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Up => s.finder_move(-1, tx),
         Key::Down => s.finder_move(1, tx),
         Key::Enter => {
-            let at = s.finder.as_ref().map_or(0, |f| f.cursor);
-            s.finder_run(at, tx);
+            let f = s.finder.as_mut().unwrap();
+            if f.pending.is_some() && !f.moved {
+                f.enter = true;
+            } else {
+                let at = f.cursor;
+                s.finder_run(at, tx);
+            }
         }
         Key::Tab => s.finder_ask_query(),
         _ => return false,
@@ -601,13 +677,21 @@ fn result_row(e: &Entry, active: bool, p: Palette) -> El {
                 .child(roles::NAME.line(title.as_str(), p.ink))
                 .child(roles::META.line(&e.detail, p.faint).grow(1.0)),
         );
+    } else if let Some(task) = &e.task_excerpt {
+        text_col = text_col
+            .child(roles::NAME.line(title.as_str(), p.ink))
+            .child(excerpt(task, p));
     } else {
         text_col = text_col
             .child(roles::NAME.line(title.as_str(), p.ink))
             .child(roles::META.line(&e.detail, p.soft));
     }
     if let Some(hit) = &e.hit {
-        text_col = text_col.child(snippet(hit, p));
+        text_col = text_col.child(if matches!(e.target, Target::Meeting(_)) {
+            snippet(hit, p)
+        } else {
+            excerpt(&hit.snippet, p)
+        });
     }
     let mut r = row()
         .w_full()
@@ -1012,6 +1096,7 @@ mod tests {
             });
             assert!(applied);
             assert_eq!(s.finder_query.text, "northstar");
+            s.wait_for_finder();
         });
         rt.frame(0.2);
         assert!(matches!(
@@ -1343,21 +1428,108 @@ mod tests {
     }
 
     #[test]
+    fn pending_enter_tracks_the_query_and_explicit_selection() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.meetings = [
+            ("northwind", "Northwind Notes"),
+            ("contoso", "Contoso Notes"),
+        ]
+        .into_iter()
+        .map(|(id, title)| {
+            super::super::perf_meeting(
+                id.into(),
+                title.into(),
+                chrono::Local::now(),
+                Default::default(),
+            )
+        })
+        .collect();
+        let mut rt = rune::Runtime::new(
+            state,
+            |_: &State, _| el(),
+            (390.0, 844.0),
+            rune::Env::default(),
+        );
+        rt.update(|s, tx| {
+            let type_query = |s: &mut State, q: &str| {
+                s.finder_query.text = q.into();
+                s.finder_changed();
+            };
+            let deliver = |s: &mut State, tx: &mut Tx| {
+                let start = std::time::Instant::now();
+                while s.finder.as_ref().is_some_and(|f| f.pending.is_some()) {
+                    assert!(start.elapsed().as_secs() < 10);
+                    s.finder_poll(tx);
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            };
+            s.open_finder();
+            type_query(s, "Northwind");
+            key(s, &Key::Enter.into(), tx);
+            type_query(s, "Contoso");
+            deliver(s, tx);
+            assert!(s.selected.is_none());
+            assert_eq!(
+                s.finder.as_ref().unwrap().meeting_ids().collect::<Vec<_>>(),
+                ["contoso"]
+            );
+            type_query(s, "Notes");
+            key(s, &Key::Enter.into(), tx);
+            assert!(s.finder.is_some());
+            deliver(s, tx);
+            assert_eq!(s.selected.as_deref(), Some("northwind"));
+            s.open_finder();
+            type_query(s, "Note");
+            deliver(s, tx);
+            let f = s.finder.as_ref().unwrap();
+            let count = f.meeting_ids().count();
+            assert_eq!(count, 2);
+            let index = f.index.clone().unwrap();
+            type_query(s, "Notes");
+            let f = s.finder.as_ref().unwrap();
+            assert_eq!(f.meeting_ids().count(), count);
+            let next = f.index.as_ref().unwrap();
+            if index.version() == next.version() {
+                assert!(Arc::ptr_eq(&index, next));
+            }
+            key(s, &Key::Down.into(), tx);
+            key(s, &Key::Enter.into(), tx);
+            assert!(s.finder.is_none());
+            assert_eq!(s.selected.as_deref(), Some("contoso"));
+            s.open_finder();
+            type_query(s, "Northwind");
+            key(s, &Key::Enter.into(), tx);
+            key(s, &Key::Escape.into(), tx);
+            s.open_finder();
+            type_query(s, "Notes");
+            deliver(s, tx);
+            assert_eq!(s.selected.as_deref(), Some("contoso"));
+            s.meetings.remove(0);
+            s.finder_refresh();
+            assert_eq!(
+                s.finder.as_ref().unwrap().meeting_ids().collect::<Vec<_>>(),
+                ["contoso"]
+            );
+        });
+    }
+
+    #[test]
     fn grouped_keyboard_refresh_and_narrow_panel() {
         crate::test_paths::isolate();
         let mut state = State::new();
         state.config.features.tasks = true;
         let mut m = super::super::perf_meeting(
             "northwind".into(),
-            "Northwind ".repeat(12),
+            "Notes ".repeat(12),
             chrono::Local::now(),
             Default::default(),
         );
-        m.notes = "Northwind ".repeat(20);
-        m.transcript_raw = "[00:00:02.000] Them (English): Northwind planning".into();
+        m.notes = "Notes ".repeat(20);
+        m.transcript_raw = "[00:00:02.000] Them (English): Notes planning".into();
         m.lines = core::parse_transcript(&m.transcript_raw).into();
         m.summary.todo.push(core::Todo {
-            task: "Northwind planning".into(),
+            task: "Notes planning".into(),
             id: "northwind-task".into(),
             ..Default::default()
         });
@@ -1371,7 +1543,7 @@ mod tests {
             &Default::default(),
         );
         state.open_finder();
-        state.finder_query.text = "Northwind".into();
+        state.finder_query.text = "Notes".into();
         state.finder_changed();
         state.wait_for_finder();
         let mut rt = rune::Runtime::with_text(
@@ -1404,7 +1576,8 @@ mod tests {
                         .is_some_and(|key| key.starts_with("finder-row-"))
             })
             .collect();
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.len(), rt.state.finder.as_ref().unwrap().entries.len());
+        assert!(rows.len() >= 5);
         for r in rows {
             assert!(
                 r.rect[0] >= card.rect[0] - 1.0
@@ -1412,16 +1585,24 @@ mod tests {
             );
         }
         rt.update(|s, tx| {
-            for section in ["Meetings", "Transcript", "Your notes", "Tasks"] {
+            for section in ["Meetings", "Transcript", "Your notes", "Tasks", "Pages"] {
                 let f = s.finder.as_ref().unwrap();
                 assert_eq!(f.entries[f.cursor].section, section);
-                key(s, &Key::Down.into(), tx);
+                if section != "Pages" {
+                    key(s, &Key::Down.into(), tx);
+                }
             }
-            key(s, &Key::Up.into(), tx);
-            key(s, &Key::Up.into(), tx);
+            for _ in 0..3 {
+                key(s, &Key::Up.into(), tx);
+            }
+            let before = s.finder.as_ref().unwrap().entries.len();
+            s.finder_refresh();
+            assert_eq!(s.finder.as_ref().unwrap().entries.len(), before);
+            s.wait_for_finder();
+            assert_eq!(s.finder.as_ref().unwrap().cursor, 1);
             let extra = super::super::perf_meeting(
                 "contoso".into(),
-                "Northwind and Contoso".into(),
+                "Notes and Contoso".into(),
                 chrono::Local::now(),
                 Default::default(),
             );

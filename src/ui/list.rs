@@ -63,6 +63,15 @@ fn source_name(source: SearchSource) -> &'static str {
 
 pub(super) fn snippet(hit: &SearchHit, p: Palette) -> El {
     let (text, matches) = flat_ranges(&hit.snippet.text, &hit.snippet.matches);
+    col()
+        .mt(4.0)
+        .gap(1.0)
+        .child(roles::CAPTION.wrap(source_name(hit.source), p.faint))
+        .child(highlighted(&text, &matches, roles::SMALL, p.soft, p.hit))
+}
+
+pub(super) fn excerpt(snippet: &core::Snippet, p: Palette) -> El {
+    let (text, matches) = flat_ranges(&snippet.text, &snippet.matches);
     highlighted(&text, &matches, roles::SMALL, p.soft, p.hit)
         .truncate()
         .min_w(0.0)

@@ -563,6 +563,7 @@ pub struct State {
     pub ask_switch_toast: Option<String>,
     /// The Ctrl+K palette, and what is typed in its box.
     finder_index: Option<refresh::SearchCandidate>,
+    finder_fallback: Option<std::sync::Arc<core::SearchIndex>>,
     pub finder: Option<finder::Finder>,
     pub finder_query: TextEdit,
     pub highlight: Option<usize>,
@@ -1126,6 +1127,7 @@ impl State {
             toast: None,
             ask_switch_toast: None,
             finder_index: None,
+            finder_fallback: None,
             finder: None,
             finder_query: TextEdit::new(""),
             highlight: None,
@@ -3816,7 +3818,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         *now = clock;
     }
     let (mut changed, _) = apply_pending(s, headless, tx);
-    changed |= s.finder_poll();
+    changed |= s.finder_poll(tx);
     changed |= s.sync_partial_summary();
     changed |= s.refresh_list_on_new_day();
     if let Some(handle) = &s.scan_tx {
