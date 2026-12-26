@@ -372,7 +372,7 @@ pub struct Live {
     stopped: Option<Instant>,
     /// When the meeting began, for the heading. `exact` is false until Hex gives the real start.
     wall_start: DateTime<Local>,
-    pub(crate) exact: bool,
+    exact: bool,
     /// The quick title, once its file exists. The title thread fills it in after Stop.
     quick_title: Arc<Mutex<Option<String>>>,
     /// Ends the scanning threads when the page lets go of this meeting.
@@ -734,6 +734,11 @@ impl Live {
     #[cfg(test)]
     pub(in crate::ui) fn test_set_quick_title(&self, title: &str) {
         *self.quick_title.lock().unwrap_or_else(|e| e.into_inner()) = Some(title.into());
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn is_exact(&self) -> bool {
+        self.exact
     }
 }
 

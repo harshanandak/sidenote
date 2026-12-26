@@ -2959,4 +2959,293 @@ mod left_out_tests {
             Some(id.as_str())
         );
     }
+
+    #[test]
+    fn timeout_restore_runs_scan_for_unmatched_pending_start() {
+        let _scope = crate::test_paths::scoped();
+        let root = core::state_dir();
+        let hex = core::meetings_dir();
+        let now = chrono::Utc::now().timestamp_millis();
+        let started = now - 60_000;
+        let saved = Meeting::pending(&root, started).unwrap();
+        let unrelated_folder = hex.join("900-9");
+        std::fs::create_dir_all(&unrelated_folder).unwrap();
+        let manifest = serde_json::json!({
+            "id": "900-9",
+            "status": "complete",
+            "created_at_ms": started + 26_000,
+            "duration_ms": 1_000,
+        });
+        std::fs::write(unrelated_folder.join("manifest.json"), manifest.to_string()).unwrap();
+
+        let mut state = State::new();
+        state.config.features.annotations = false;
+        state.live = None;
+        state.live_open = false;
+        state.hex.parts_restore_checked = false;
+        state.hex.status = Some(Err(sidenote::hex_engine::HexError::Timeout));
+        state.parts_sync();
+
+        assert!(state.hex.parts_restore_checked);
+        assert!(
+            state
+                .hex
+                .restored_pending_starts
+                .contains(&(saved.id.clone(), started))
+        );
+        let restored = state
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .expect("pending start restored after clearing prior live session");
+        assert_eq!(restored.id, saved.id);
+        assert!(restored.parts.is_empty());
+        assert_eq!(restored.pending_start_ms, Some(started));
+        assert!(!meeting_parts::held_in(&root, &hex, "900-9").unwrap());
+    }
+
+    fn broken_lock_empty_record(root: &Path, started_ms: i64) -> String {
+        let mut meeting = Meeting::pending(root, started_ms).unwrap();
+        meeting.pending_start_ms = None;
+        meeting.save(root).unwrap();
+        let _ = std::fs::remove_dir_all(meeting_parts::inputs(root).join(&meeting.id));
+        let lock = root
+            .join("local/meeting-parts")
+            .join(format!("{}.lock", meeting.id));
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(&lock).unwrap();
+        meeting.id
+    }
+
+    #[test]
+    fn empty_restore_cleanup_failure_reports_fresh_error_alongside_recorded_session() {
+        let _scope = crate::test_paths::scoped();
+        let root = core::state_dir();
+        let now = chrono::Utc::now().timestamp_millis();
+        let first = broken_lock_empty_record(&root, now - 121_000);
+        let mut state = State::new();
+        state.config.features.annotations = false;
+        state.hex.parts_restore_checked = false;
+        state.parts_sync();
+        assert!(state.live.is_none());
+        assert_eq!(
+            state.hex.error,
+            Some("Could not clean up an empty meeting.")
+        );
+        assert!(meeting_parts::read(&root, &first).unwrap().is_some());
+
+        write_part(FIRST, "complete", None);
+        let mut valid = Meeting::begin(&root, FIRST, now - 120_000).unwrap();
+        valid.pause(&root).unwrap();
+        let second = broken_lock_empty_record(&root, now - 60_000);
+        state.hex.error = None;
+        state.hex.parts_restore_checked = false;
+        state.parts_sync();
+
+        assert_eq!(
+            state
+                .live
+                .as_ref()
+                .and_then(|live| live.session.as_ref())
+                .map(|m| m.id.as_str()),
+            Some(valid.id.as_str())
+        );
+        assert_eq!(
+            state.hex.error,
+            Some("Could not clean up an empty meeting.")
+        );
+        for id in [&first, &second] {
+            assert!(meeting_parts::read(&root, id).unwrap().is_some());
+            let lock = root.join("local/meeting-parts").join(format!("{id}.lock"));
+            std::fs::remove_dir(lock).unwrap();
+        }
+
+        state.live = None;
+        state.live_open = false;
+        state.hex.error = None;
+        state.hex.parts_restore_checked = false;
+        state.parts_sync();
+        assert_eq!(state.hex.error, None);
+        for id in [&first, &second] {
+            assert!(meeting_parts::read(&root, id).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn restore_ranks_by_first_part_start_without_empty_candidates() {
+        let _scope = crate::test_paths::scoped();
+        let root = core::state_dir();
+        let base: i64 = 1_765_262_400_000;
+        let earlier_id = "1765262499000-1";
+        let earlier_second = "1765262520000-1";
+        let later_id = "1765262400000-2";
+        for id in [earlier_id, earlier_second, later_id] {
+            write_part(id, "complete", None);
+        }
+        let mut earlier = Meeting::begin(&root, earlier_id, base).unwrap();
+        earlier.pause(&root).unwrap();
+        earlier
+            .resume(&root, earlier_second, base + 120_000)
+            .unwrap();
+        earlier.pause(&root).unwrap();
+        let mut later = Meeting::begin(&root, later_id, base + 60_000).unwrap();
+        later.pause(&root).unwrap();
+
+        let mut state = State::new();
+        state.config.features.annotations = false;
+        state.hex.parts_restore_checked = false;
+        state.parts_sync();
+        assert_eq!(
+            state
+                .live
+                .as_ref()
+                .and_then(|live| live.session.as_ref())
+                .map(|m| m.id.as_str()),
+            Some(later.id.as_str())
+        );
+
+        let _newer_pending = Meeting::pending(&root, base + 240_000).unwrap();
+        state.live = None;
+        state.live_open = false;
+        state.hex.parts_restore_checked = false;
+        state.parts_sync();
+        assert_eq!(
+            state
+                .live
+                .as_ref()
+                .and_then(|live| live.session.as_ref())
+                .map(|m| m.id.as_str()),
+            Some(later.id.as_str())
+        );
+    }
+
+    #[test]
+    fn set_wall_start_handles_pending_invalid_out_of_range_and_very_old_ids() {
+        let before = DateTime::from_timestamp_millis(1_765_262_400_000)
+            .unwrap()
+            .with_timezone(&Local);
+        let pending_ms = 1_765_262_460_000;
+        let pending = Meeting {
+            id: "1765262400000-1".into(),
+            pending_start_ms: Some(pending_ms),
+            ..Default::default()
+        };
+        let mut live = Live::new(Phase::Paused, HashSet::new());
+        live.wall_start = before;
+        set_wall_start(&mut live, &pending);
+        assert_eq!(
+            live.wall_start,
+            DateTime::from_timestamp_millis(pending_ms)
+                .unwrap()
+                .with_timezone(&Local)
+        );
+        assert!(!live.is_exact());
+
+        for id in [
+            "invalid-1".to_string(),
+            "99999999999999999999-1".to_string(),
+            "-1000-1".to_string(),
+            format!("{}-1", i64::MAX),
+        ] {
+            let meeting = Meeting {
+                id,
+                ..Default::default()
+            };
+            let mut live = Live::new(Phase::Paused, HashSet::new());
+            live.wall_start = before;
+            set_wall_start(&mut live, &meeting);
+            assert_eq!(live.wall_start, before);
+            assert!(!live.is_exact());
+        }
+
+        let very_old = Meeting {
+            id: "100-1".into(),
+            ..Default::default()
+        };
+        let mut live = Live::new(Phase::Paused, HashSet::new());
+        live.wall_start = before;
+        set_wall_start(&mut live, &very_old);
+        assert_eq!(
+            live.wall_start,
+            DateTime::from_timestamp_millis(100)
+                .unwrap()
+                .with_timezone(&Local)
+        );
+        assert!(!live.is_exact());
+    }
+
+    #[test]
+    fn status_cannot_downgrade_exact_start_and_saved_user_title_is_kept() {
+        let _scope = crate::test_paths::scoped();
+        let exact_ms = 1_765_262_400_000;
+        let exact_at = DateTime::from_timestamp_millis(exact_ms)
+            .unwrap()
+            .with_timezone(&Local);
+        let root = core::state_dir();
+        let mut meeting = Meeting::begin(&root, FIRST, exact_ms).unwrap();
+        meeting.pause(&root).unwrap();
+        write_part(FIRST, "complete", None);
+
+        let mut state = State::new();
+        state.config.features.annotations = false;
+        let folder = meeting_parts::inputs(&root).join(&meeting.id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("manifest.json"),
+            r#"{"title":"Quarterly roadmap review","title_source":"user"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("english-summary.json"),
+            r#"{"title":"Generated fallback title"}"#,
+        )
+        .unwrap();
+        let mut saved = CatalogMeeting::load(&folder).unwrap();
+        saved.id = meeting.id.clone();
+        assert_eq!(saved.title, "Quarterly roadmap review");
+        state.meetings.push(saved);
+        state.selected = Some(meeting.id.clone());
+        assert!(state.parts_select());
+        {
+            let live = state.live.as_ref().unwrap();
+            assert!(live.is_exact());
+            assert_eq!(live.wall_start, exact_at);
+            assert_eq!(
+                live.quick_title().as_deref(),
+                Some("Quarterly roadmap review")
+            );
+        }
+
+        let approx = crate::ui::ask_switch_tests::hex_engine_recording();
+        assert!(approx.recording.as_ref().unwrap().since.is_none());
+        assert!(approx.recording.as_ref().unwrap().elapsed_seconds.is_some());
+        state.hex.status = Some(Ok(approx));
+        assert!(matches!(hex::recording_start(&state), Some((_, false))));
+        state.live_sync_start();
+        {
+            let live = state.live.as_ref().unwrap();
+            assert!(live.is_exact());
+            assert_eq!(live.wall_start, exact_at);
+            assert_eq!(
+                live.quick_title().as_deref(),
+                Some("Quarterly roadmap review")
+            );
+        }
+
+        let mut later_exact = crate::ui::ask_switch_tests::hex_engine_recording();
+        later_exact.recording.as_mut().unwrap().since =
+            Some(SystemTime::UNIX_EPOCH + Duration::from_millis((exact_ms + 3_600_000) as u64));
+        state.hex.status = Some(Ok(later_exact));
+        assert!(matches!(hex::recording_start(&state), Some((_, true))));
+        state.live_sync_start();
+        {
+            let live = state.live.as_ref().unwrap();
+            assert!(live.is_exact());
+            assert_eq!(live.wall_start, exact_at);
+            assert_eq!(
+                live.quick_title().as_deref(),
+                Some("Quarterly roadmap review")
+            );
+        }
+    }
 }

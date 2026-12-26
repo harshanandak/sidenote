@@ -3475,3 +3475,60 @@ fn a_damaged_record_leaves_other_joined_meetings_in_the_catalog() {
     assert_eq!(ids, [id.as_str()]);
     assert_eq!(errors, ["Could not read meeting parts"]);
 }
+
+#[test]
+fn restore_empty_removes_a_record_with_an_empty_inputs_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let mut empty = Meeting::pending(root, 100).unwrap();
+    empty.pending_start_ms = None;
+    empty.pause(root).unwrap();
+    let folder = inputs(root).join(&empty.id);
+    fs::remove_file(folder.join("manifest.json")).unwrap();
+    assert!(folder.is_dir());
+    assert!(fs::read_dir(&folder).unwrap().next().is_none());
+
+    assert!(restore_empty(root, &empty.id).unwrap().is_none());
+    assert!(read(root, &empty.id).unwrap().is_none());
+    assert!(!folder.exists());
+}
+
+#[test]
+fn start_ms_prefers_pending_start_and_handles_invalid_old_and_large_ids() {
+    let pending = Meeting {
+        id: "1765262400000-1".into(),
+        pending_start_ms: Some(1_765_262_460_000),
+        ..Default::default()
+    };
+    assert_eq!(pending.start_ms(), Some(1_765_262_460_000));
+
+    let invalid = Meeting {
+        id: "invalid-1".into(),
+        ..Default::default()
+    };
+    assert_eq!(invalid.start_ms(), None);
+
+    let overflow = Meeting {
+        id: "99999999999999999999-1".into(),
+        ..Default::default()
+    };
+    assert_eq!(overflow.start_ms(), None);
+
+    let negative = Meeting {
+        id: "-1000-1".into(),
+        ..Default::default()
+    };
+    assert_eq!(negative.start_ms(), None);
+
+    let out_of_range = Meeting {
+        id: format!("{}-1", i64::MAX),
+        ..Default::default()
+    };
+    assert_eq!(out_of_range.start_ms(), Some(i64::MAX));
+
+    let very_old = Meeting {
+        id: "100-1".into(),
+        ..Default::default()
+    };
+    assert_eq!(very_old.start_ms(), Some(100));
+}
