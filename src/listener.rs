@@ -234,13 +234,13 @@ fn generate_meeting_with_override(
             }));
         }
         crate::core::notes::submit(id, crate::core::notes::Request::TryAgain).map(Some)
-    } else if short {
-        Err(io::Error::other("Short recordings require built-in notes"))
     } else if crate::core::notes::settings()?.engine() == crate::core::notes::Engine::Off {
         Err(io::Error::other("Notes are off"))
     } else {
         crate::core::meeting_parts::prepare_script_update(&crate::core::state_dir(), id)?;
-        pipeline(Some(id))?;
+        let root = crate::core::state_dir();
+        let source = crate::core::meeting_parts::source(&root, &crate::core::meetings_dir(), id);
+        run_pipeline(&root, &source, Some(id), Pipeline::Generate { short })?;
         Ok(None)
     }
 }
@@ -257,13 +257,47 @@ fn pipeline_with(
     meeting_id: Option<&str>,
     automatic: bool,
 ) -> io::Result<()> {
+    let mode = if automatic {
+        Pipeline::Automatic
+    } else {
+        Pipeline::Normal
+    };
+    run_pipeline(state, meetings, meeting_id, mode)
+}
+
+#[derive(Clone, Copy)]
+enum Pipeline {
+    Normal,
+    Automatic,
+    Generate { short: bool },
+}
+
+impl Pipeline {
+    fn short(self) -> bool {
+        matches!(self, Self::Generate { short: true })
+    }
+
+    fn skipped(self) -> io::Result<()> {
+        match self {
+            Self::Generate { .. } => Err(io::Error::other("Notes script was not dispatched")),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn run_pipeline(
+    state: &std::path::Path,
+    meetings: &std::path::Path,
+    meeting_id: Option<&str>,
+    mode: Pipeline,
+) -> io::Result<()> {
     let mut activity = crate::updates::activity(crate::updates::ActivityKind::ListenerPipeline)
         .at(Stage::CatchUpActivity)?;
     if let Some(id) = meeting_id
         && !crate::core::meeting_parts::held_in(state, meetings, id)?
         && crate::core::meeting_router::jobs::configured()
     {
-        let queued = if automatic {
+        let queued = if matches!(mode, Pipeline::Automatic) {
             crate::core::meeting_router::jobs::enqueue_automatic(id)
         } else {
             crate::core::meeting_router::jobs::enqueue(id)
@@ -277,10 +311,13 @@ fn pipeline_with(
     let Some(settings) = crate::core::store_io::defer_busy(crate::core::notes::settings())
         .at(Stage::CatchUpSettings)?
     else {
-        return Ok(());
+        return mode.skipped();
     };
     let script = match settings.engine() {
         crate::core::notes::Engine::App => {
+            if matches!(mode, Pipeline::Generate { .. }) {
+                return mode.skipped();
+            }
             if let Some(id) = meeting_id {
                 crate::core::notes::queue::enqueue(id).at(Stage::CatchUpEnqueue)?;
                 crate::core::notes::queue::start_worker()?;
@@ -304,55 +341,91 @@ fn pipeline_with(
             if let Some(id) = meeting_id {
                 log(&format!("notes engine=off meeting={id}"));
             }
-            return Ok(());
+            return mode.skipped();
         }
     };
     if !script.is_file() {
         log(crate::core::live::NOTES_UNAVAILABLE);
-        return Ok(());
+        return mode.skipped();
     }
-    let mut folders = script_folders(state, meetings, meeting_id).at(Stage::CatchUpMeetings)?;
+    let mut folders =
+        script_folders(state, meetings, meeting_id, mode).at(Stage::CatchUpMeetings)?;
     let script_lock = match crate::core::meeting_delete::MeetingClaim::lock(
         &state.join("local/notes-script.lock"),
     ) {
         Ok(lock) => lock,
-        Err(e) if matches!(e.raw_os_error(), Some(32 | 33)) => return Ok(()),
+        Err(e) if matches!(e.raw_os_error(), Some(32 | 33)) => return mode.skipped(),
         Err(e) => return Err(Stage::CatchUpScriptLock.error(e)),
     };
+    if folders.is_empty()
+        && matches!(mode, Pipeline::Generate { short: false })
+        && let Some(id) = meeting_id
+        && crate::core::recording_guard::eligibility(state, meetings, id)?
+            == crate::core::recording_guard::Eligibility::Short
+    {
+        return Ok(());
+    }
     let (mut command, filtered) =
         script_command(&script, &folders, log).at(Stage::CatchUpScriptCommand)?;
-    if filtered && folders.is_empty() {
-        return Ok(());
+    if !filtered && mode.short() {
+        return mode.skipped();
     }
     if !filtered {
         folders = legacy_script_folders(state, meetings, meeting_id).at(Stage::CatchUpMeetings)?;
     }
-    command
-        .env("SIDENOTE_DATA_DIR", state)
-        .env("SIDENOTE_NOTES_QUERY_EXE", std::env::current_exe()?)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
-    let child = command.spawn().at(Stage::CatchUpScriptCommand);
-    std::thread::spawn(move || {
-        let _script_lock = script_lock;
-        let _activity = activity;
-        let result = script_result(child.and_then(|mut child| {
-            if let Some(stdout) = child.stdout.take() {
-                timings::capture(stdout, &folders, |message| log(&message));
+    let empty = folders.is_empty() && (filtered || matches!(mode, Pipeline::Generate { .. }));
+    dispatch_script(state, meeting_id, mode, empty, || {
+        command
+            .env("SIDENOTE_DATA_DIR", state)
+            .env("SIDENOTE_NOTES_QUERY_EXE", std::env::current_exe()?)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let mut child = command
+            .spawn()
+            .at(Stage::CatchUpScriptCommand)
+            .inspect_err(|_| script_markers(&folders, false))?;
+        std::thread::spawn(move || {
+            let _script_lock = script_lock;
+            let _activity = activity;
+            let result = script_result({
+                if let Some(stdout) = child.stdout.take() {
+                    timings::capture(stdout, &folders, |message| log(&message));
+                }
+                child.wait().at(Stage::CatchUpScriptCommand)
+            });
+            let succeeded = result.is_ok();
+            for folder in &folders {
+                if let Some(id) = folder.file_name().and_then(|n| n.to_str()) {
+                    let _ = crate::core::notes::draft::read(&crate::core::state_dir(), folder, id);
+                }
             }
-            child.wait().at(Stage::CatchUpScriptCommand)
-        }));
-        let succeeded = result.is_ok();
-        for folder in &folders {
-            if let Some(id) = folder.file_name().and_then(|n| n.to_str()) {
-                let _ = crate::core::notes::draft::read(&crate::core::state_dir(), folder, id);
+            script_markers(&folders, succeeded);
+            if let Err(error) = result {
+                log(&format!("catch-up: {error}"));
             }
-        }
-        script_markers(&folders, succeeded);
-        if let Err(error) = result {
-            log(&format!("catch-up: {error}"));
-        }
-    });
+        });
+        Ok(())
+    })
+}
+
+fn dispatch_script(
+    state: &std::path::Path,
+    meeting_id: Option<&str>,
+    mode: Pipeline,
+    empty: bool,
+    start: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    if empty {
+        return mode.skipped();
+    }
+    start()?;
+    if let Some(id) = meeting_id.filter(|_| mode.short())
+        && let Err(error) = crate::core::recording_guard::keep_in(state, id)
+    {
+        log(&format!(
+            "notes script started but could not keep recording {id}: {error}"
+        ));
+    }
     Ok(())
 }
 fn script_result(result: io::Result<std::process::ExitStatus>) -> io::Result<()> {
@@ -370,6 +443,7 @@ fn script_folders(
     state: &std::path::Path,
     meetings: &std::path::Path,
     meeting_id: Option<&str>,
+    mode: Pipeline,
 ) -> io::Result<Vec<PathBuf>> {
     let is_inputs = meetings == crate::core::meeting_parts::inputs(state);
     let (held_ids, any_pending) = match (!is_inputs)
@@ -405,9 +479,12 @@ fn script_folders(
         if folder.join("english-summary.json").is_file() {
             continue;
         }
-        if !crate::core::recording_guard::eligibility(state, meetings, id)
-            .is_ok_and(|e| e == crate::core::recording_guard::Eligibility::Eligible)
-        {
+        if !crate::core::recording_guard::eligibility(state, meetings, id).is_ok_and(|e| {
+            e == crate::core::recording_guard::Eligibility::Eligible
+                || (mode.short()
+                    && meeting_id == Some(id)
+                    && e == crate::core::recording_guard::Eligibility::Short)
+        }) {
             continue;
         }
         folders.push(folder);
@@ -1193,11 +1270,19 @@ mod lifecycle_tests;
 #[cfg(test)]
 mod pipeline_tests {
     use super::*;
-    #[test]
-    fn scripts_refuse_short_override_without_keeping_recording() {
+    fn isolate(test: impl FnOnce(&std::path::Path)) {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let id = "1793946600000-2";
+        let previous = crate::core::set_test_scoped_paths((
+            Some(root.to_owned()),
+            Some(root.join("meetings")),
+            None,
+        ));
+        test(root);
+        crate::core::restore_test_scoped_paths(previous);
+    }
+
+    fn configure_script(root: &std::path::Path) {
         let config = serde_json::json!({
             "version": 1,
             "features": {},
@@ -1212,14 +1297,95 @@ mod pipeline_tests {
             serde_json::to_vec(&config).unwrap(),
         )
         .unwrap();
-        let previous = crate::core::set_test_scoped_paths((Some(root.to_owned()), None, None));
-        let result = generate_short_meeting(id);
-        crate::core::restore_test_scoped_paths(previous);
-        assert_eq!(
-            result.err().unwrap().to_string(),
-            "Short recordings require built-in notes"
-        );
-        assert!(!crate::core::recording_guard::is_kept(root, id));
+    }
+
+    #[test]
+    fn ordinary_script_skips_short_meeting_and_leaves_it_ended() {
+        use crate::core::{meeting_parts, recording_guard};
+        isolate(|root| {
+            configure_script(root);
+            fs::write(root.join("notes.ps1"), "param([string[]]$MeetingFolders)").unwrap();
+            let hex = root.join("meetings");
+            let part = hex.join("100-1");
+            fs::create_dir_all(&part).unwrap();
+            fs::write(
+                part.join("manifest.json"),
+                r#"{"status":"complete","created_at_ms":100,"duration_ms":10000}"#,
+            )
+            .unwrap();
+            fs::write(part.join("transcript.ndjson"), r#"{"start_ms":0,"end_ms":1000,"text":"Synthetic transcript","source":"microphone"}"#).unwrap();
+            let mut meeting = meeting_parts::Meeting::pending(root, 100).unwrap();
+            meeting.resume(root, "100-1", 100).unwrap();
+            meeting.pause(root).unwrap();
+            meeting.prepare_notes(root, &hex).unwrap();
+            let id = &meeting.id;
+            assert_eq!(
+                recording_guard::eligibility(root, &meeting_parts::inputs(root), id).unwrap(),
+                recording_guard::Eligibility::Short
+            );
+            assert!(matches!(generate_meeting(id), Ok(None)));
+            assert_eq!(
+                meeting_parts::read(root, id).unwrap().unwrap().phase,
+                meeting_parts::Phase::Ended
+            );
+            assert!(!recording_guard::is_kept(root, id));
+        });
+    }
+
+    #[test]
+    fn started_script_stays_accepted_when_keep_fails() {
+        isolate(|root| {
+            let id = "1793946600000-2";
+            fs::create_dir_all(root.join("local")).unwrap();
+            fs::write(root.join("local/recording-guard"), b"blocked").unwrap();
+            let mut started = false;
+            dispatch_script(
+                root,
+                Some(id),
+                Pipeline::Generate { short: true },
+                false,
+                || {
+                    started = true;
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert!(started);
+            assert!(!crate::core::recording_guard::is_kept(root, id));
+        });
+    }
+
+    #[test]
+    fn short_script_keeps_only_after_dispatch() {
+        isolate(|root| {
+            let id = "1793946600000-2";
+            let mode = Pipeline::Generate { short: true };
+            assert!(
+                dispatch_script(root, Some(id), mode, true, || panic!("empty dispatch")).is_err()
+            );
+            assert!(!crate::core::recording_guard::is_kept(root, id));
+            let fail = || Command::new(root.join("missing-script")).status().map(drop);
+            assert!(dispatch_script(root, Some(id), mode, false, fail).is_err());
+            assert!(!crate::core::recording_guard::is_kept(root, id));
+            dispatch_script(root, Some(id), mode, false, || Ok(())).unwrap();
+            assert!(crate::core::recording_guard::is_kept(root, id));
+            assert!(dispatch_script(root, Some(id), mode, false, fail).is_err());
+            assert!(crate::core::recording_guard::is_kept(root, id));
+        });
+    }
+
+    #[test]
+    fn missing_script_refuses_short_override_without_keeping_recording() {
+        isolate(|root| {
+            let id = "1793946600000-2";
+            configure_script(root);
+            let result = generate_short_meeting(id);
+            assert_eq!(
+                result.err().unwrap().to_string(),
+                "Notes script was not dispatched"
+            );
+            assert!(!crate::core::recording_guard::is_kept(root, id));
+        });
     }
     #[cfg(all(windows, feature = "desktop"))]
     #[test]
@@ -1499,6 +1665,16 @@ mod pipeline_tests {
             )
             .unwrap();
         }
+        assert_eq!(
+            script_folders(
+                &root,
+                &meetings,
+                Some("1793946600000-1"),
+                Pipeline::Generate { short: true }
+            )
+            .unwrap(),
+            [meetings.join("1793946600000-1")]
+        );
         let mut queued = Vec::new();
         catch_up_routing(&meetings, |id| {
             if crate::core::recording_guard::eligibility(&root, &meetings, id)?
@@ -1510,10 +1686,10 @@ mod pipeline_tests {
         })
         .unwrap();
         assert_eq!(queued, ["1793946600000-2"]);
-        let folders = script_folders(&root, &meetings, None).unwrap();
+        let folders = script_folders(&root, &meetings, None, Pipeline::Automatic).unwrap();
         assert_eq!(folders, [meetings.join("1793946600000-2")]);
         assert!(
-            script_folders(&root, &meetings, Some("1793946600000-1"))
+            script_folders(&root, &meetings, Some("1793946600000-1"), Pipeline::Normal)
                 .unwrap()
                 .is_empty()
         );
@@ -1539,7 +1715,11 @@ mod pipeline_tests {
         )
         .unwrap();
         fs::write(folder.join("english-summary.json"), b"{}").unwrap();
-        assert!(script_folders(&root, &meetings, None).unwrap().is_empty());
+        assert!(
+            script_folders(&root, &meetings, None, Pipeline::Automatic)
+                .unwrap()
+                .is_empty()
+        );
         assert!(
             !root
                 .join("local/recording-guard/1793946600000-2.json")
@@ -1626,7 +1806,7 @@ mod pipeline_tests {
             .unwrap();
         }
         fs::write(&script, "param([string[]]$MeetingFolders)\nConvertTo-Json -InputObject @($MeetingFolders) | Set-Content -LiteralPath $env:REC_GUARD_OUTPUT").unwrap();
-        let folders = script_folders(&root, &meetings, None).unwrap();
+        let folders = script_folders(&root, &meetings, None, Pipeline::Automatic).unwrap();
         let (mut command, filtered) = script_command(&script, &folders, |_| {
             panic!("parameter script must not log a legacy notice")
         })
