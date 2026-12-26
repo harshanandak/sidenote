@@ -2884,7 +2884,7 @@ pub(super) struct DockScroll {
 fn dock_scroll_key(s: &State, key: &'static str) -> &'static str {
     match key {
         "check-scroll" if !s.check.report_open => "diary-feed",
-        "memory-scroll" if !s.memory.browse => "memory-landing",
+        "memory-scroll" => "memory-landing",
         _ => key,
     }
 }
