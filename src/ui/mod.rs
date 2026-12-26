@@ -4097,6 +4097,9 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.on_hex() && (e.key == Key::Escape || (e.key == Key::Tab && e.mods.ctrl)) {
         return hex::on_key(s, e, tx);
     }
+    if s.companies.asking.is_some() {
+        return true;
+    }
     if s.companies.open && e.key == Key::Escape && !s.edit_busy {
         if s.companies.editing || s.companies.merging {
             s.companies.editing = false;
@@ -4778,6 +4781,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     annotations::move_note_overlay(s, &k, p, &mut layer);
     meeting::personal::overlay(s, p, &mut layer);
     memory::close_guard::overlay(s, p, &mut layer);
+    companies::close_prompt(s, p, &mut layer);
     tasks::new_task_prompt(s, p, &mut layer);
     layer.extend(updates::notice(s, p));
     screen_recording::overlay(s, p, &mut layer);
