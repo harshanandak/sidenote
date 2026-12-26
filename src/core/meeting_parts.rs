@@ -70,11 +70,14 @@ fn path(root: &Path, id: &str) -> io::Result<PathBuf> {
 }
 pub fn read(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
     let path = path(root, id)?;
-    read_record(id, file_reads::read(&path, file_reads::SUMMARY_MAX))
+    read_record(
+        id,
+        file_reads::read_published(&path, file_reads::SUMMARY_MAX),
+    )
 }
 /// Legacy records default to Paused internally, but only an explicit pause belongs in the header.
 pub(super) fn read_for_transcript(root: &Path, id: &str) -> Option<(Meeting, Option<Phase>)> {
-    let bytes = file_reads::read(&path(root, id).ok()?, file_reads::SUMMARY_MAX).ok()?;
+    let bytes = file_reads::read_published(&path(root, id).ok()?, file_reads::SUMMARY_MAX).ok()?;
     let meeting = read_record(id, Ok(bytes.as_ref())).ok()??;
     let phase = if meeting.phase == Phase::Paused {
         #[derive(Deserialize)]

@@ -788,3 +788,198 @@ fn dispatch_refuses_a_stale_visibility_generation() {
     );
     assert!(visibility_admitted(Some(u64::MAX), 0).is_err());
 }
+
+#[test]
+fn provider_keeps_the_end_and_question_context_for_each_hour_count() {
+    let id = "1700000000144-1";
+    let mut ctx = all_meetings_context(&[mk_meeting(id, "Northwind", "Summary", "Short")]);
+    let question = Message {
+        role: "user".into(),
+        text: "What was the Fabrikam decision?".into(),
+        ..Default::default()
+    };
+    let summary_only = super::builder::provider_prompt("RULES", &ctx, &[]);
+    assert_eq!(summary_only.coverage.answer("Answer".into()), "Answer");
+    assert_eq!(
+        super::builder::prompt("RULES", &ctx, &[])
+            .coverage
+            .answer("Answer".into()),
+        "Answer"
+    );
+    ctx.scope = AskScope::Meeting(id.into());
+    ctx.all_context = None;
+    let short = "[00:00:01] Northwind (English): Café ☕";
+    ctx.access = RunnerAccess::Scoped(vec![AuthorizedTranscript {
+        meeting_id: id.into(),
+        transcript: short.into(),
+    }]);
+    let whole = super::builder::provider_prompt("RULES", &ctx, &[]);
+    assert!(whole.stable.contains(short));
+    assert_eq!(whole.coverage.answer("Answer".into()), "Answer");
+
+    for hours in 1..=3 {
+        let duration = hours * 3600;
+        use std::fmt::Write;
+        let mut transcript = String::new();
+        for t in (0..duration).step_by(2) {
+            let fact = match t {
+                0 => "Opening",
+                t if t == duration / 2 - 2 => "Previous",
+                t if t == duration / 2 => "Fabrikam approved",
+                t if t == duration / 2 + 2 => "Following",
+                t if t == duration - 120 => "Contoso signed",
+                _ => "Café ☕ weekly planning details",
+            };
+            writeln!(
+                transcript,
+                "[{:02}:{:02}:{:02}] Northwind (English): {fact}",
+                t / 3600,
+                t / 60 % 60,
+                t % 60
+            )
+            .unwrap();
+        }
+        ctx.access = RunnerAccess::Scoped(vec![AuthorizedTranscript {
+            meeting_id: id.into(),
+            transcript,
+        }]);
+        for history in [&[][..], std::slice::from_ref(&question)] {
+            let built = super::builder::provider_prompt("RULES", &ctx, history);
+            let inline = built
+                .stable
+                .split_once("<transcripts>")
+                .unwrap()
+                .1
+                .split_once("</transcripts>")
+                .unwrap()
+                .0;
+            assert!(inline.chars().count() <= 60_000);
+            assert!(inline.contains("Opening") && inline.contains("Contoso signed"));
+            assert!(inline.contains("[truncated]"));
+            if !history.is_empty() {
+                let before = inline.find("Previous").unwrap();
+                let hit = inline.find("Fabrikam approved").unwrap();
+                let after = inline.find("Following").unwrap();
+                assert!(before < hit && hit < after);
+            }
+            assert!(
+                built
+                    .coverage
+                    .answer("Answer".into())
+                    .ends_with(TRANSCRIPT_NOTICE)
+            );
+        }
+    }
+}
+
+#[test]
+fn provider_splits_the_remainder_between_long_transcripts() {
+    let short = "[00:00:00] Northwind (English): Short meeting";
+    let mut items: Vec<_> = ["Contoso", "Fabrikam"]
+        .iter()
+        .enumerate()
+        .map(|(i, name)| AuthorizedTranscript {
+            meeting_id: format!("170000000015{i}-1"),
+            transcript: format!(
+                "{name} opening\n{}\n{name} closing",
+                "ข้อมูล ☕\n".repeat(12_000)
+            ),
+        })
+        .collect();
+    items.push(AuthorizedTranscript {
+        meeting_id: "1700000000152-1".into(),
+        transcript: short.into(),
+    });
+    let (inline, coverage) = crate::core::ask_all::inline::render(&items, &[]);
+    assert!(inline.contains(short));
+    assert!(inline.chars().count() <= 60_000);
+    assert!(inline.chars().count() > 59_900);
+    for name in ["Contoso", "Fabrikam"] {
+        let start = inline.find(&format!("{name} opening")).unwrap();
+        let end = inline.find(&format!("{name} closing")).unwrap();
+        assert!(inline[start..end].chars().count() > 29_000);
+    }
+    assert!(
+        coverage
+            .answer("Answer".into())
+            .ends_with(TRANSCRIPT_NOTICE)
+    );
+}
+
+#[test]
+fn provider_keeps_parts_of_a_single_huge_line() {
+    let question = Message {
+        role: "user".into(),
+        text: "What was the Fabrikam decision?".into(),
+        ..Default::default()
+    };
+    for filler in ["planning details ", "ข้อมูล☕"] {
+        let transcript = format!(
+            "Opening {}Fabrikam approved {}Closing",
+            filler.repeat(20_000),
+            filler.repeat(20_000)
+        );
+        let items = [AuthorizedTranscript {
+            meeting_id: "1700000000160-1".into(),
+            transcript,
+        }];
+        let (inline, coverage) =
+            crate::core::ask_all::inline::render(&items, std::slice::from_ref(&question));
+        let count = inline.chars().count();
+        assert!(count > 40_000 && count <= 60_000);
+        for kept in ["Opening", "Fabrikam approved", "Closing", "[truncated]"] {
+            assert!(inline.contains(kept), "{kept}");
+        }
+        assert!(
+            coverage
+                .answer("Answer".into())
+                .ends_with(TRANSCRIPT_NOTICE)
+        );
+    }
+}
+
+const TRANSCRIPT_NOTICE: &str =
+    "Some of the transcript was too long to include, so this answer may miss details.";
+
+#[test]
+fn only_the_finished_answer_adds_a_notice_and_keeps_summary_times() {
+    use crate::core::{AskProgress, ask_options::provider_answer};
+    let id = "1700000000144-1";
+    let mut ctx = all_meetings_context(&[mk_meeting(id, "Northwind", "Summary", "Short")]);
+    ctx.scope = AskScope::Meeting(id.into());
+    ctx.all_context = None;
+    ctx.text = format!(r#"{{"id":"{id}","text":"Contoso approved","at":["25:00"]}}"#);
+    ctx.access = RunnerAccess::Scoped(vec![AuthorizedTranscript {
+        meeting_id: id.into(),
+        transcript: format!(
+            "Opening\n{}[00:25:00] Contoso approved\n{}Closing",
+            "Planning\n".repeat(5000),
+            "Discussion\n".repeat(5000)
+        ),
+    }]);
+    let prompt = super::builder::provider_prompt("RULES", &ctx, &[]);
+    assert!(prompt.stable.contains(&ctx.text));
+    assert!(!prompt.stable.contains("[00:25:00]"));
+    let citation = format!("Contoso approved [[{id}@25:00]]");
+    let streamed = std::cell::RefCell::new(Vec::new());
+    let answer = provider_answer(
+        &prompt,
+        &|event| {
+            if let AskProgress::Text { text } = event {
+                streamed.borrow_mut().push(text);
+            }
+        },
+        |progress| {
+            progress(AskProgress::Text {
+                text: "Contoso".into(),
+            });
+            progress(AskProgress::Text {
+                text: citation.clone(),
+            });
+            Ok(citation.clone())
+        },
+    )
+    .unwrap();
+    assert_eq!(streamed.into_inner(), ["Contoso", citation.as_str()]);
+    assert_eq!(answer, format!("{citation}\n\n{TRANSCRIPT_NOTICE}"));
+}
