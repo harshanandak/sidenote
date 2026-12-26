@@ -616,30 +616,63 @@ impl fmt::Display for InvalidSummary {
 
 impl std::error::Error for InvalidSummary {}
 
+type ReadMeetingFile = fn(&Path, u64) -> io::Result<Arc<[u8]>>;
+
 impl Meeting {
     pub fn load(folder: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        Self::load_inner(folder, false, None, None, &ScanEdits::read(&state_dir()).0)
+        Self::load_inner(
+            super::file_reads::read,
+            folder,
+            false,
+            None,
+            None,
+            &ScanEdits::read(&state_dir()).0,
+        )
     }
     pub fn load_generated(folder: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        Self::load_inner(folder, false, None, None, &ScanEdits::default())
+        Self::load_inner(
+            super::file_reads::read,
+            folder,
+            false,
+            None,
+            None,
+            &ScanEdits::default(),
+        )
     }
     pub fn load_pending(folder: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        if !Self::pending_complete(folder)? {
+        if !Self::pending_complete(super::file_reads::read, folder)? {
             return Err("Meeting is not complete".into());
         }
-        Self::load_inner(folder, true, None, None, &ScanEdits::read(&state_dir()).0)
+        Self::load_inner(
+            super::file_reads::read,
+            folder,
+            true,
+            None,
+            None,
+            &ScanEdits::read(&state_dir()).0,
+        )
     }
     pub fn load_pending_generated(
         folder: &Path,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        if !Self::pending_complete(folder)? {
+        if !Self::pending_complete(super::file_reads::read, folder)? {
             return Err("Meeting is not complete".into());
         }
-        Self::load_inner(folder, true, None, None, &ScanEdits::default())
+        Self::load_inner(
+            super::file_reads::read,
+            folder,
+            true,
+            None,
+            None,
+            &ScanEdits::default(),
+        )
     }
-    fn pending_complete(folder: &Path) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
-        let raw = super::file_reads::text(&folder.join("manifest.json"), 1024 * 1024)?;
-        let manifest: Manifest = serde_json::from_str(&raw)?;
+    fn pending_complete(
+        read: ReadMeetingFile,
+        folder: &Path,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        let raw = read(&folder.join("manifest.json"), 1024 * 1024)?;
+        let manifest: Manifest = serde_json::from_str(std::str::from_utf8(&raw)?)?;
         Ok(matches!(
             manifest.status.as_deref(),
             Some("complete" | "interrupted")
@@ -655,6 +688,7 @@ impl Meeting {
         !self.summary_raw.is_empty()
     }
     fn load_inner(
+        read: ReadMeetingFile,
         folder: &Path,
         pending: bool,
         joined: Option<(&super::meeting_parts::Meeting, &Path, &Path)>,
@@ -666,7 +700,7 @@ impl Meeting {
             .ok_or("Missing meeting id")?
             .to_string_lossy()
             .into_owned();
-        let summary_bytes = match super::file_reads::read(
+        let summary_bytes = match read(
             &folder.join("english-summary.json"),
             super::file_reads::SUMMARY_MAX,
         ) {
@@ -706,20 +740,20 @@ impl Meeting {
         } else {
             String::new()
         };
-        let manifest: Manifest =
-            match super::file_reads::text(&folder.join("manifest.json"), 1024 * 1024) {
-                Ok(raw) => {
-                    let mut manifest: Manifest = serde_json::from_str(&raw)?;
-                    if manifest.status.as_deref() == Some("interrupted")
-                        && let Some(duration) = interrupted_audio_ms(&serde_json::from_str(&raw)?)
-                    {
-                        manifest.duration_ms = Some(duration as f64);
-                    }
-                    manifest
+        let manifest: Manifest = match read(&folder.join("manifest.json"), 1024 * 1024) {
+            Ok(raw) => {
+                let raw = std::str::from_utf8(&raw)?;
+                let mut manifest: Manifest = serde_json::from_str(raw)?;
+                if manifest.status.as_deref() == Some("interrupted")
+                    && let Some(duration) = interrupted_audio_ms(&serde_json::from_str(raw)?)
+                {
+                    manifest.duration_ms = Some(duration as f64);
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => Manifest::default(),
-                Err(e) => return Err(e.into()),
-            };
+                manifest
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Manifest::default(),
+            Err(e) => return Err(e.into()),
+        };
         let summary_title = if summary.title.trim().is_empty() {
             serde_json::from_str::<Summary>(&draft_raw)
                 .ok()
@@ -1630,7 +1664,15 @@ fn load_scan_folder(
         }
     };
     let loaded = if saved {
-        Meeting::load_inner(folder, false, None, pending.then_some(state), edits).map(Some)
+        Meeting::load_inner(
+            super::file_reads::read_published,
+            folder,
+            false,
+            None,
+            pending.then_some(state),
+            edits,
+        )
+        .map(Some)
     } else if pending {
         scan_pending(folder, None, Some(state), edits)
     } else {
@@ -1769,8 +1811,16 @@ fn scan_pending(
     notes_state: Option<&Path>,
     edits: &ScanEdits,
 ) -> Result<Option<Meeting>, Box<dyn std::error::Error + Send + Sync>> {
-    match Meeting::pending_complete(folder) {
-        Ok(true) => Meeting::load_inner(folder, true, joined, notes_state, edits).map(Some),
+    match Meeting::pending_complete(super::file_reads::read_published, folder) {
+        Ok(true) => Meeting::load_inner(
+            super::file_reads::read_published,
+            folder,
+            true,
+            joined,
+            notes_state,
+            edits,
+        )
+        .map(Some),
         Ok(false) => Ok(None),
         Err(error)
             if error
@@ -2068,6 +2118,54 @@ mod quick_title_tests {
         assert_eq!(roundtrip.description, task.description);
         assert_eq!(roundtrip.team.as_deref(), Some("Design"));
         assert_eq!(roundtrip.span, task.span);
+    }
+
+    #[cfg(windows)]
+    fn scan_with_writer(name: &str) {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let local = root.path().join("meetings");
+        let folder = local.join("1793960000000-1");
+        fs::create_dir_all(&folder).unwrap();
+        let mut manifest = serde_json::json!({"status":"complete","duration_ms":180000});
+        let expected = if name == "manifest.json" {
+            manifest["title_source"] = "user".into();
+            manifest["title"] = "Cedar planning".into();
+            "Cedar planning"
+        } else {
+            "Fern workshop"
+        };
+        fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+        fs::write(
+            folder.join("english-summary.json"),
+            br#"{"title":"Fern workshop"}"#,
+        )
+        .unwrap();
+        for mode in [7, 3] {
+            let _writer = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(mode)
+                .open(folder.join(name))
+                .unwrap();
+            let _scope = crate::core::file_reads::Scope::begin();
+            let (meetings, errors) = scan_catalog(root.path(), &local, &root.path().join("peers"));
+            assert_eq!(meetings.len(), 1, "{name} {mode}: {errors:?}");
+            assert_eq!(meetings[0].id, "1793960000000-1");
+            assert_eq!(meetings[0].title, expected);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scan_keeps_meeting_while_manifest_is_open_for_writing() {
+        scan_with_writer("manifest.json");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scan_keeps_meeting_while_summary_is_open_for_writing() {
+        scan_with_writer("english-summary.json");
     }
 
     #[test]
