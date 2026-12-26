@@ -434,6 +434,8 @@ impl Annotations {
         self.notebooks.shared = None;
         self.notebooks.picker = None;
         self.notebooks.pending = None;
+        self.notebooks.images.clear();
+        self.notebooks.images_seq = self.notebooks.images_seq.wrapping_add(1);
     }
 
     #[cfg(test)]
@@ -445,19 +447,36 @@ impl Annotations {
         self.notebooks.selected.as_deref()
     }
 
-    pub(super) fn restore_notebook(&mut self, id: Option<String>) {
+    #[cfg(test)]
+    pub(super) fn notebook_images(&self) -> &BTreeMap<String, Image> {
+        &self.notebooks.images
+    }
+
+    #[cfg(test)]
+    pub(super) fn notebook_images_seq(&self) -> u64 {
+        self.notebooks.images_seq
+    }
+
+    pub(super) fn restore_notebook(&mut self, id: Option<String>) -> bool {
         if !self.open || self.notebooks.error.is_some() {
-            return;
+            return false;
         }
         if let Some(id) = id
             && self.notebooks.books.iter().any(|b| b.id == id)
         {
             self.notebooks.selected = Some(id);
+            return true;
         }
+        false
     }
 }
 pub enum Msg {
     Thumbnails(BTreeMap<PathBuf, Option<Image>>),
+    NotebookImages {
+        book_id: String,
+        seq: u64,
+        result: Result<BTreeMap<String, Image>, String>,
+    },
     CaptureRoots(Vec<PathBuf>),
     NotebookDelta {
         id: u64,
@@ -1378,6 +1397,19 @@ impl State {
                 self.apply_notebook_ready(book_id, revision, result)
             }
             Msg::NotebookDelta { .. } | Msg::NotebookReady { .. } => {}
+            Msg::NotebookImages {
+                book_id,
+                seq,
+                result,
+            } if self.annotations.notebooks.selected.as_deref() == Some(book_id.as_str())
+                && seq == self.annotations.notebooks.images_seq =>
+            {
+                match result {
+                    Ok(images) => self.annotations.notebooks.images = images,
+                    Err(e) => self.annotations.status = e,
+                }
+            }
+            Msg::NotebookImages { .. } => {}
             Msg::Thumbnails(images) => self.annotations.thumbnails = images,
             Msg::CaptureRoots(roots) => self.learn_capture_roots(roots),
             Msg::Scanned {

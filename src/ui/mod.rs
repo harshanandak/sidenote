@@ -2314,7 +2314,9 @@ impl State {
                 CitationOrigin::Page(page) => self.restore_citation_origin(page),
                 CitationOrigin::Annotations { notebook } => {
                     self.open_annotations();
-                    self.annotations.restore_notebook(notebook);
+                    if self.annotations.restore_notebook(notebook) {
+                        self.load_book_images();
+                    }
                 }
                 CitationOrigin::Diary(view) => {
                     self.open_check_with(Some(*view));

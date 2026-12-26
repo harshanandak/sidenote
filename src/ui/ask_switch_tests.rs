@@ -6334,6 +6334,111 @@ fn citation_back_restores_the_open_annotation_notebook() {
 }
 
 #[test]
+fn citation_back_loads_notebook_frame_images() {
+    if in_parent("citation_back_loads_notebook_frame_images") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    let mut book_id = String::new();
+    let mut expected_keys = Vec::new();
+    let mut want_seq = 0;
+    rt.update(|s, tx| {
+        let (mut book, inputs, _) =
+            core::annotations::notebook::synthetic(&s.store.root, 1).unwrap();
+        let doc = core::annotations::notebook::synthetic_document(&book, &inputs).unwrap();
+        expected_keys = doc
+            .assets
+            .iter()
+            .flat_map(|asset| {
+                asset
+                    .approved
+                    .approval
+                    .frames
+                    .iter()
+                    .map(move |frame| format!("{}:{}", asset.key, frame.index))
+            })
+            .collect();
+        assert!(!expected_keys.is_empty());
+        book_id = book.id.clone();
+        book.note = Some(doc);
+        book.note_revision = book.revision;
+        core::annotations::notebook::save(&s.store.root, &book).unwrap();
+        s.open_annotations();
+        s.open_notebook(&book_id);
+        s.open_citation(MEETING, s.msg_key(1), tx);
+        s.go_back(tx);
+        assert!(s.page() == nav::Page::Annotations);
+        assert_eq!(s.annotations.selected_notebook(), Some(book_id.as_str()));
+        assert!(s.annotations.notebook_images().is_empty());
+        want_seq = s.annotations.notebook_images_seq();
+    });
+    loop {
+        let event = rt.state.events_rx.recv().unwrap();
+        let done = matches!(
+            &event,
+            Event::Annotations(annotations::Msg::NotebookImages { book_id: id, seq, .. })
+                if id == &book_id && *seq == want_seq
+        );
+        rt.update(|s, _| s.apply_event(event));
+        if done {
+            break;
+        }
+    }
+    for key in &expected_keys {
+        let image = rt
+            .state
+            .annotations
+            .notebook_images()
+            .get(key)
+            .unwrap_or_else(|| panic!("missing notebook image {key}"));
+        image.wait().unwrap();
+    }
+}
+
+#[test]
+fn late_notebook_images_for_another_notebook_are_dropped() {
+    if in_parent("late_notebook_images_for_another_notebook_are_dropped") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    let first = core::annotations::notebook::Notebook::new("Northwind first");
+    let second = core::annotations::notebook::Notebook::new("Contoso second");
+    let first_id = first.id.clone();
+    let second_id = second.id.clone();
+    rt.update(|s, _| {
+        core::annotations::notebook::save(&s.store.root, &first).unwrap();
+        core::annotations::notebook::save(&s.store.root, &second).unwrap();
+        s.open_annotations();
+        s.open_notebook(&first_id);
+        let stale_seq = s.annotations.notebook_images_seq();
+        s.open_notebook(&second_id);
+        let img = rune::ImageCache::new(std::sync::Arc::new(|| {})).rgba(1, 1, vec![0, 0, 0, 255]);
+        img.wait().unwrap();
+        let mut stale = std::collections::BTreeMap::new();
+        stale.insert("stale:1".to_owned(), img);
+        s.apply_event(Event::Annotations(annotations::Msg::NotebookImages {
+            book_id: first_id.clone(),
+            seq: stale_seq,
+            result: Ok(stale),
+        }));
+        assert!(s.annotations.notebook_images().is_empty());
+
+        let old_second_seq = s.annotations.notebook_images_seq();
+        s.open_notebook(&second_id);
+        let img2 = rune::ImageCache::new(std::sync::Arc::new(|| {})).rgba(1, 1, vec![0, 0, 0, 255]);
+        img2.wait().unwrap();
+        let mut stale_same = std::collections::BTreeMap::new();
+        stale_same.insert("stale:2".to_owned(), img2);
+        s.apply_event(Event::Annotations(annotations::Msg::NotebookImages {
+            book_id: second_id.clone(),
+            seq: old_second_seq,
+            result: Ok(stale_same),
+        }));
+        assert!(s.annotations.notebook_images().is_empty());
+    });
+}
+
+#[test]
 fn citation_back_opens_annotations_normally_when_notebook_is_deleted() {
     if in_parent("citation_back_opens_annotations_normally_when_notebook_is_deleted") {
         return;
