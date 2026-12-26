@@ -661,20 +661,20 @@ fn ask_placeholder_and_label_follow_every_page_and_real_scope() {
     });
     settle(&mut rt);
 
-    assert_ask_label(&rt, "Ask about your meetings", "home");
+    assert_ask_label(&rt, "Ask anything", "home");
 
     rt.update(|s, _| {
         s.go_meetings();
         s.filter = crate::ui::nav::Filter::All;
     });
     settle(&mut rt);
-    assert_ask_label(&rt, "Ask about your meetings", "notes-list");
+    assert_ask_label(&rt, "Ask anything", "notes-list");
 
     rt.update(|s, _| {
         s.filter = crate::ui::nav::Filter::Area("Operations".into());
     });
     settle(&mut rt);
-    assert_ask_label(&rt, "Ask about your meetings", "notes-area-unscoped");
+    assert_ask_label(&rt, "Ask anything", "notes-area-unscoped");
 
     rt.update(|s, tx| {
         s.filter = crate::ui::nav::Filter::All;
@@ -686,7 +686,7 @@ fn ask_placeholder_and_label_follow_every_page_and_real_scope() {
 
     rt.update(|s, _| s.set_ask_scope(true));
     settle(&mut rt);
-    assert_ask_label(&rt, "Ask about your meetings", "saved-meeting-all-scope");
+    assert_ask_label(&rt, "Ask anything", "saved-meeting-all-scope");
 
     rt.update(|s, _| s.set_ask_scope(false));
     settle(&mut rt);
@@ -696,10 +696,10 @@ fn ask_placeholder_and_label_follow_every_page_and_real_scope() {
         (
             "tasks",
             (|s: &mut State| s.set_view(crate::ui::tasks::View::Tasks)) as fn(&mut State),
-            "Ask about your meetings",
+            "Ask anything",
         ),
-        ("people", State::open_people, "Ask about your meetings"),
-        ("check", State::open_check, "Ask about your meetings"),
+        ("people", State::open_people, "Ask anything"),
+        ("check", State::open_check, "Ask anything"),
         ("memory", State::open_memory, "Ask about Memory"),
     ] {
         rt.update(|s, _| open(s));
@@ -757,7 +757,7 @@ fn ask_placeholder_and_label_follow_every_page_and_real_scope() {
 
     rt.update(|s, _| s.set_ask_scope(true));
     settle(&mut rt);
-    assert_ask_label(&rt, "Ask about your meetings", "live-recording-all-scope");
+    assert_ask_label(&rt, "Ask anything", "live-recording-all-scope");
 }
 
 #[test]
@@ -1499,7 +1499,7 @@ fn ask_scope_token_geometry_and_at_menu_bounds() {
             let (label, _) = ask_field_a11y(&rt);
             assert_eq!(
                 label.as_deref(),
-                Some("Ask about your meetings"),
+                Some("Ask anything"),
                 "{w}x{h} {mode:?}: input scope label"
             );
 
