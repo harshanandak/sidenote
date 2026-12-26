@@ -29,7 +29,10 @@ impl Writer {
             .name("launch-snapshot".into())
             .spawn(move || {
                 let (mut saved, mut write) = init();
-                for mut next in rx {
+                while let Ok(mut next) = rx.recv() {
+                    while let Ok(newer) = rx.try_recv() {
+                        next = newer;
+                    }
                     let floor = next.generation;
                     if let Some(last) = &saved {
                         next.generation = last.generation;
@@ -70,28 +73,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn close_drains_only_changed_snapshots_in_order() {
+    fn close_writes_only_the_newest_waiting_snapshot() {
+        let (gate, wait) = mpsc::channel::<()>();
         let (tx, rx) = mpsc::channel();
         let mut writer = Writer::default();
         let mut snapshot = Snapshot::empty();
         snapshot.generation = 7;
         let saved = snapshot.clone();
         writer.start(move || {
+            wait.recv().unwrap();
             (Some(saved), move |next: &Snapshot| {
                 tx.send((next.generation, next.theme_mode.clone())).unwrap();
                 Ok(())
             })
         });
-        writer.submit(snapshot.clone());
-        snapshot.theme_mode = "dark".into();
-        writer.submit(snapshot.clone());
-        writer.submit(snapshot.clone());
-        snapshot.theme_mode = "system".into();
+        for mode in ["dark", "light", "system"] {
+            snapshot.theme_mode = mode.into();
+            writer.submit(snapshot.clone());
+        }
+        gate.send(()).unwrap();
+        writer.finish();
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [(8, "system".into())]);
+    }
+
+    #[test]
+    fn an_unchanged_snapshot_is_not_written() {
+        let (tx, rx) = mpsc::channel();
+        let mut writer = Writer::default();
+        let snapshot = Snapshot::empty();
+        let saved = snapshot.clone();
+        writer.start(move || {
+            (Some(saved), move |next: &Snapshot| {
+                tx.send(next.generation).unwrap();
+                Ok(())
+            })
+        });
         writer.submit(snapshot);
         writer.finish();
-        assert_eq!(
-            rx.try_iter().collect::<Vec<_>>(),
-            [(8, "dark".into()), (9, "system".into())]
-        );
+        assert_eq!(rx.try_iter().count(), 0);
     }
 }
