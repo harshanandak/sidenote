@@ -380,32 +380,96 @@ fn run_pipeline(
             .env("SIDENOTE_NOTES_QUERY_EXE", std::env::current_exe()?)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
-        let mut child = command
+        let child = command
             .spawn()
             .at(Stage::CatchUpScriptCommand)
             .inspect_err(|_| script_markers(&folders, false))?;
+        let state = state.to_owned();
         std::thread::spawn(move || {
-            let _script_lock = script_lock;
-            let _activity = activity;
-            let result = script_result({
-                if let Some(stdout) = child.stdout.take() {
-                    timings::capture(stdout, &folders, |message| log(&message));
-                }
-                child.wait().at(Stage::CatchUpScriptCommand)
-            });
-            let succeeded = result.is_ok();
-            for folder in &folders {
-                if let Some(id) = folder.file_name().and_then(|n| n.to_str()) {
-                    let _ = crate::core::notes::draft::read(&crate::core::state_dir(), folder, id);
-                }
-            }
-            script_markers(&folders, succeeded);
-            if let Err(error) = result {
-                log(&format!("catch-up: {error}"));
-            }
+            let mut first = Some(((script_lock, activity), Ok(child)));
+            wait_for_script(
+                &folders,
+                || {
+                    let (guards, child) = match first.take() {
+                        Some(first) => first,
+                        None => {
+                            let activity = crate::updates::activity(
+                                crate::updates::ActivityKind::ListenerPipeline,
+                            )
+                            .ok()?;
+                            let lock = crate::core::meeting_delete::MeetingClaim::lock(
+                                &state.join("local/notes-script.lock"),
+                            )
+                            .ok()?;
+                            if crate::updates::listener_stopping()
+                                || folders.iter().any(|folder| !folder.is_dir())
+                            {
+                                return None;
+                            }
+                            ((lock, activity), command.spawn())
+                        }
+                    };
+                    let result = child.and_then(|mut child| {
+                        if let Some(stdout) = child.stdout.take() {
+                            timings::capture(stdout, &folders, |message| log(&message));
+                        }
+                        child.wait()
+                    });
+                    Some((guards, result))
+                },
+                || {
+                    for _ in 0..20 {
+                        if crate::updates::listener_stopping() {
+                            return false;
+                        }
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                    !crate::updates::listener_stopping()
+                },
+                || {
+                    for folder in &folders {
+                        if let Some(id) = folder.file_name().and_then(|n| n.to_str()) {
+                            let _ = crate::core::notes::draft::read(&state, folder, id);
+                        }
+                    }
+                },
+            );
         });
         Ok(())
     })
+}
+
+fn wait_for_script<G>(
+    folders: &[PathBuf],
+    mut run: impl FnMut() -> Option<(G, io::Result<std::process::ExitStatus>)>,
+    mut pause: impl FnMut() -> bool,
+    finish: impl FnOnce(),
+) {
+    for attempt in 0..=2 {
+        let Some((guards, result)) = run() else {
+            return;
+        };
+        if result
+            .as_ref()
+            .is_ok_and(|status| status.code() == Some(75))
+        {
+            drop(guards);
+            if attempt == 0 {
+                log("Notes script busy, another run is working");
+            }
+            if attempt == 2 || !pause() {
+                return;
+            }
+            continue;
+        }
+        let result = script_result(result);
+        finish();
+        script_markers(folders, result.is_ok());
+        if let Err(error) = result {
+            log(&format!("catch-up: {error}"));
+        }
+        return;
+    }
 }
 
 fn dispatch_script(
@@ -654,7 +718,7 @@ fn script_command_with_environment(
     let mut command = crate::platform::windows_powershell();
     if filtered {
         command.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-NonInteractive", "-Command",
-            "$ErrorActionPreference='Stop'; $folders=@(ConvertFrom-Json $env:SIDENOTE_MEETING_FOLDERS); & $env:SIDENOTE_NOTES_SCRIPT -MeetingFolders $folders; if (!$?) { exit 1 }"])
+            "$ErrorActionPreference='Stop'; $folders=@(ConvertFrom-Json $env:SIDENOTE_MEETING_FOLDERS); & $env:SIDENOTE_NOTES_SCRIPT -MeetingFolders $folders; if (!$?) { if ($LASTEXITCODE -eq 75) { exit 75 }; exit 1 }"])
             .env("SIDENOTE_NOTES_SCRIPT", script)
             .env("SIDENOTE_MEETING_FOLDERS", serde_json::to_string(folders)?);
     } else {
@@ -1863,6 +1927,50 @@ ConvertTo-Json -InputObject $kept | Set-Content -LiteralPath $env:REC_GUARD_OUTP
         let kept: Vec<String> = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
         assert_eq!(kept, [id]);
     }
+    #[test]
+    fn busy_script_retries_without_changing_markers() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+
+        isolate(|root| {
+            let marker = root.join("notes-failed");
+            for (code, attempts, expected) in [
+                (75, 3, Some("previous")),
+                (0, 2, None),
+                (1, 2, Some("failed")),
+            ] {
+                fs::write(&marker, "previous").unwrap();
+                let mut runs = 0;
+                let mut pauses = 0;
+                let mut finished = false;
+                wait_for_script(
+                    &[root.to_owned()],
+                    || {
+                        runs += 1;
+                        let exit: i32 = if runs == 1 { 75 } else { code };
+                        #[cfg(unix)]
+                        let raw = exit << 8;
+                        #[cfg(windows)]
+                        let raw = exit as u32;
+                        Some(((), Ok(std::process::ExitStatus::from_raw(raw))))
+                    },
+                    || {
+                        assert_eq!(fs::read_to_string(&marker).unwrap(), "previous");
+                        pauses += 1;
+                        true
+                    },
+                    || finished = true,
+                );
+                assert_eq!(runs, attempts);
+                assert_eq!(pauses, attempts - 1);
+                assert_eq!(finished, code != 75);
+                assert_eq!(fs::read_to_string(&marker).ok().as_deref(), expected);
+            }
+        });
+    }
+
     #[test]
     fn script_failure_markers_match_dev16() {
         let root = script_fixture();
