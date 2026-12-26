@@ -703,3 +703,61 @@ fn live_transcript_keeps_subsec_ms_from_ndjson_only() {
     .unwrap();
     assert_eq!(times(&meeting), [(3, None), (3, None)]);
 }
+
+#[test]
+fn publish_prepared_stops_when_first_join_guard_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let id = "100-1";
+    let folder = inputs(root).join(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    let record = path(root, id).unwrap();
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    let mut meeting = Meeting {
+        id: id.into(),
+        phase: Phase::Paused,
+        parts: vec![
+            Part {
+                id: id.into(),
+                started_ms: 100,
+                duration_ms: 2_000,
+            },
+            Part {
+                id: "200-2".into(),
+                started_ms: 2_100,
+                duration_ms: 2_000,
+            },
+        ],
+        ..Default::default()
+    };
+    store_io::write(&record, &meeting).unwrap();
+    let before_record = std::fs::read(&record).unwrap();
+    let old_labels = br#"{"schema":99,"names":{},"lines":{}}"#;
+    let old_files = [
+        ("transcript.ndjson", &b"old-ndjson\n"[..]),
+        ("manifest.json", &b"{\"old\":true}"[..]),
+        ("sidenote-parts.json", &b"[]"[..]),
+        ("english-transcript.md", &b"old-english\n"[..]),
+        (crate::core::speaker_labels::FILE, &old_labels[..]),
+    ];
+    for (name, bytes) in old_files {
+        std::fs::write(folder.join(name), bytes).unwrap();
+    }
+    let manifest = serde_json::json!({"schema_version": 1, "status": "complete"});
+    let err = meeting
+        .publish_prepared(
+            root,
+            &folder,
+            &manifest,
+            "{\"start_ms\":0,\"end_ms\":1000,\"text\":\"New\",\"source\":\"system\"}\n",
+            &record,
+        )
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    for (name, bytes) in old_files {
+        assert_eq!(std::fs::read(folder.join(name)).unwrap(), bytes, "{name}");
+    }
+    assert_eq!(std::fs::read(&record).unwrap(), before_record);
+    assert_eq!(meeting.phase, Phase::Paused);
+    assert_eq!(meeting.requested_parts, 0);
+}

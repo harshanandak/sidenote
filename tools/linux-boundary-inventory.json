@@ -225,7 +225,7 @@
 
   "src/core/meeting_parts.rs": "b7707cc7eafd563cfb6a19b04089f1ad57464a08d2e2abb73f170a307599a705",
 
-  "src/core/meeting_parts_input.rs": "d9e0ccc63b3f18aaaf884ba97b9cf075bd0ed2f6305147142b53171a911f48c3",
+  "src/core/meeting_parts_input.rs": "45c9e1fd108d6ae9a3b910adcd448420ea1cfbaefbf60ff492642d3532d16abd",
 
   "src/core/meeting_parts_left_out_tests.rs": "b2956c9c6c36de44cf1c67c30e6b10c2d13c2d4a1b295f8991581bec600318bd",
 
@@ -327,7 +327,7 @@
 
   "src/core/notes/helper.rs": "21df2a344533d5f24ea6bbe5281b82d270135ed630e748c99992771472140079",
 
-  "src/core/notes/joined.rs": "0356178fd105b0f629a721813770c829a546f7edf3b0d359582db7e73850a6d1",
+  "src/core/notes/joined.rs": "e2660b1ebe95e740c7b66c7ecec855583513d4b4507e8ff2367102b5616fff79",
 
   "src/core/notes/knowledge_fixture_tests.rs": "04efccd8d570e86fe60d3fee224dd39903b22ca4ed7fd0486eb2fe71ccf06e8b",
 
@@ -449,7 +449,7 @@
 
   "src/core/settle/tests.rs": "5d4fd71a75b21409da057c04e6df61f5618255521c52905203d2fc1ae729dcfd",
 
-  "src/core/speaker_labels.rs": "c572a131bd733b5b1de10995f471f876a2fd24dc2aee5e5789a829d0d70df3eb",
+  "src/core/speaker_labels.rs": "02b4f7da8c76be263510bde353b9f86ec46afeaa80f2ac2f7b7afe35a7765ecd",
 
   "src/core/speakers.rs": "a9ef2552ce495b06750f39de4eff77192ad6623fdf4ea47878ff7aaa6c2eec07",
 

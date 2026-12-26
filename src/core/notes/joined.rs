@@ -307,3 +307,40 @@ pub(super) fn chosen_with(
     });
     publish(root, id, folder, reading)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publish_stops_when_first_join_guard_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let id = "100-1";
+        let folder = root.join("input");
+        std::fs::create_dir_all(&folder).unwrap();
+        let old_english = b"old-english\n";
+        let old_labels = br#"{"schema":99,"names":{},"lines":{}}"#;
+        std::fs::write(folder.join("english-transcript.md"), old_english).unwrap();
+        std::fs::write(folder.join(core::speaker_labels::FILE), old_labels).unwrap();
+        let text = "[00:00:02.000] s1 (English): New\n".to_owned();
+        let reading = Reading {
+            part_ends: vec![text.len(), text.len()],
+            text,
+            reasons: Vec::new(),
+            parts: vec![("100-1".into(), "r1".into()), ("200-2".into(), "r2".into())],
+            language: Some(Language::EnglishOnly),
+        };
+        let err = publish(root, id, &folder, reading).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(
+            std::fs::read(folder.join("english-transcript.md")).unwrap(),
+            old_english
+        );
+        assert_eq!(
+            std::fs::read(folder.join(core::speaker_labels::FILE)).unwrap(),
+            old_labels
+        );
+        assert!(!root.join("local/joined-transcripts").join(id).exists());
+    }
+}

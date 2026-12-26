@@ -4317,4 +4317,686 @@ mod tests {
         let stignore = include_str!("../../docs/sync/meetings.stignore");
         assert!(!stignore.contains(FILE));
     }
+
+    fn write_part_manifest(hex: &Path, id: &str, name: &str) {
+        let manifest = serde_json::json!({
+            "status": "complete",
+            "speakers": [{"id": "s1", "name": name, "from": "call_app"}]
+        });
+        save(
+            hex.join(id).join("manifest.json"),
+            manifest.to_string().as_bytes(),
+        );
+    }
+
+    fn pin_parts_fixture(st: &Path, id: &str, raw: &str, parts: &[&str], ends: &[usize]) {
+        let entries: Vec<_> = parts
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (*p, format!("rev-{i}")))
+            .collect();
+        let reading = serde_json::to_vec(&serde_json::json!({
+            "text": raw, "parts": entries, "part_ends": ends, "reasons": []
+        }))
+        .unwrap();
+        let revision = blake3::hash(&reading).to_hex().to_string();
+        save(
+            st.join(format!("local/joined-transcripts/{id}/{revision}.json")),
+            &reading,
+        );
+        save(
+            crate::core::notes::queue::job_path(st, id),
+            &serde_json::to_vec(&serde_json::json!({
+                "state": "queued", "attempts": 0, "model": "", "instructions": "",
+                "updated_at": 0, "message": "", "transcript_revision": revision
+            }))
+            .unwrap(),
+        );
+    }
+
+    #[test]
+    fn joined_same_cluster_distinct_recorded_labels_edit_and_reload() {
+        use crate::core::meeting_parts::{Meeting as Joined, Part, Phase};
+        let root = tempfile::tempdir().unwrap();
+        let st = root.path();
+        let hex = st.join("hex");
+        let id = "100-1";
+        let folder = meeting_parts::inputs(st).join(id);
+        let first = "[00:00:02.000] s1 (English): First\n[00:00:05.000] s1 (English): Second\n";
+        let second = "[00:00:02.200] s1 (English): Third\n[00:00:06.200] s1 (English): Fourth\n";
+        let raw = format!("{first}{second}");
+        write_part_manifest(&hex, "100-1", "Ana");
+        write_part_manifest(&hex, "200-2", "Ben");
+        let session = Joined {
+            id: id.into(),
+            parts: [id, "200-2"]
+                .map(|p| Part {
+                    id: p.into(),
+                    started_ms: 0,
+                    duration_ms: 7000,
+                })
+                .to_vec(),
+            phase: Phase::Ended,
+            requested_parts: 2,
+            ..Default::default()
+        };
+        save(
+            st.join("device.json"),
+            br#"{"id":"11111111111111111111111111111111","name":"fixture"}"#,
+        );
+        save(
+            st.join("local/meeting-parts/100-1.json"),
+            &serde_json::to_vec(&session).unwrap(),
+        );
+        save(folder.join("manifest.json"), br#"{"status":"complete"}"#);
+        save(folder.join("english-summary.json"), b"{}");
+        save(folder.join("english-transcript.md"), raw.as_bytes());
+        pin_fixture(st, id, &raw, &[first.len(), raw.len()]);
+        let prev = super::super::set_test_scoped_paths((Some(st.into()), Some(hex.clone()), None));
+        let (views, _) = meetings::scan_catalog(st, &hex, &st.join("peers"));
+        let m = views.iter().find(|v| v.id == id).unwrap();
+        let s1 = SpeakerKey::Cluster("s1".into());
+        let who: Vec<_> = m.lines.iter().map(|l| l.who.as_str()).collect();
+        assert_eq!(who, ["Ana", "Ana", "Ben", "Ben"]);
+
+        let left_t = line_target(m, 0).unwrap();
+        assert_eq!(left_t.shown, "Ana");
+        assert_eq!(left_t.scope.as_ref().unwrap().row.part_id, "100-1");
+        assert_eq!(left_t.scope.as_ref().unwrap().row.recorded, "Ana");
+        change_target(
+            m,
+            &left_t,
+            Change::Everywhere("Priya".into()),
+            Some("person-priya"),
+        )
+        .unwrap();
+        let m = reload_joined(st, id);
+        let who: Vec<_> = m.lines.iter().map(|l| l.who.as_str()).collect();
+        assert_eq!(who, ["Priya", "Priya", "Ben", "Ben"]);
+        assert_eq!(person_id(&m.folder, Some(2), Some("s1"), "Ana"), None);
+        let labels = Labels::load(&m.folder);
+        assert_eq!(
+            labels.person_scoped(None, "100-1", &s1).as_deref(),
+            Some("person-priya")
+        );
+        assert_eq!(labels.person_scoped(None, "200-2", &s1), None);
+
+        let left_line = line_target(&m, 0).unwrap();
+        change_target(
+            &m,
+            &left_line,
+            Change::Lines(2..=2, "Meera".into()),
+            Some("person-meera"),
+        )
+        .unwrap();
+        let m = reload_joined(st, id);
+        let who: Vec<_> = m.lines.iter().map(|l| l.who.as_str()).collect();
+        assert_eq!(who, ["Meera", "Priya", "Ben", "Ben"]);
+
+        let right_t = line_target(&m, 2).unwrap();
+        assert_eq!(right_t.shown, "Ben");
+        assert_eq!(right_t.scope.as_ref().unwrap().row.part_id, "200-2");
+        assert_eq!(right_t.scope.as_ref().unwrap().row.recorded, "Ben");
+        change_target(
+            &m,
+            &right_t,
+            Change::Everywhere("Ravi".into()),
+            Some("person-ravi"),
+        )
+        .unwrap();
+        let m = reload_joined(st, id);
+        let who: Vec<_> = m.lines.iter().map(|l| l.who.as_str()).collect();
+        assert_eq!(who, ["Meera", "Priya", "Ravi", "Ravi"]);
+
+        let right_line = line_target(&m, 3).unwrap();
+        change_target(
+            &m,
+            &right_line,
+            Change::Lines(6..=6, "Kiran".into()),
+            Some("person-kiran"),
+        )
+        .unwrap();
+        let m = reload_joined(st, id);
+        let who: Vec<_> = m.lines.iter().map(|l| l.who.as_str()).collect();
+        assert_eq!(who, ["Meera", "Priya", "Ravi", "Kiran"]);
+        let labels = Labels::load(&m.folder);
+        assert_eq!(
+            labels.person_scoped(Some(2), "100-1", &s1).as_deref(),
+            Some("person-meera")
+        );
+        assert_eq!(
+            labels.person_scoped(Some(5), "100-1", &s1).as_deref(),
+            Some("person-priya")
+        );
+        assert_eq!(
+            labels.person_scoped(Some(2), "200-2", &s1).as_deref(),
+            Some("person-ravi")
+        );
+        assert_eq!(
+            labels.person_scoped(Some(6), "200-2", &s1).as_deref(),
+            Some("person-kiran")
+        );
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(m.folder.join(FILE)).unwrap()).unwrap();
+        assert_eq!(saved["schema"], 4);
+        assert_eq!(saved["names"], serde_json::json!({}));
+        assert_eq!(saved["lines"], serde_json::json!({}));
+        let ask = speakers::resolve_saved_transcript(&m.folder, raw);
+        assert_eq!(
+            ask,
+            "[00:00:02.000] Meera (English): First\n\
+             [00:00:05.000] Priya (English): Second\n\
+             [00:00:02.200] Ravi (English): Third\n\
+             [00:00:06.200] Kiran (English): Fourth\n"
+        );
+        super::super::restore_test_scoped_paths(prev);
+    }
+
+    #[test]
+    fn partial_match_inside_one_second_bucket_under_mask_leaves_file_unchanged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path();
+        let table = JoinedRows {
+            revision: "r1".into(),
+            rows: vec![
+                JoinedRow {
+                    part_id: "100-1".into(),
+                    raw: "s1".into(),
+                    recorded: "Ana".into(),
+                    ms: 2000,
+                    second: 2,
+                    index: 0,
+                },
+                JoinedRow {
+                    part_id: "100-1".into(),
+                    raw: "s1".into(),
+                    recorded: "Ben".into(),
+                    ms: 2500,
+                    second: 2,
+                    index: 1,
+                },
+            ],
+        };
+        let fps = scope_fps(&table);
+        let s1 = SpeakerKey::Cluster("s1".into());
+        let fp = &fps[&("100-1".into(), s1)];
+        let json = serde_json::json!({
+            "schema": 4,
+            "names": {},
+            "lines": {},
+            "scopes": [{
+                "part_id": "100-1",
+                "speaker": {"kind": "cluster", "value": "s1"},
+                "fingerprint": fp,
+                "whole": {"kind": "named", "name": "Priya", "person": "person-priya"},
+                "lines": {"2": {"kind": "recorded_mask"}}
+            }]
+        })
+        .to_string();
+        let path = folder.join(FILE);
+        fs::write(&path, &json).unwrap();
+        let before_bytes = fs::read(&path).unwrap();
+        let before = Labels::read(folder).unwrap();
+        let targeted = Target {
+            scope: table.scope("100-1", 0),
+            shown: "Ana".into(),
+            raw_speaker: Some("s1".into()),
+            words: Words::of(""),
+            diarization: Some(Diarization::of("")),
+        };
+        let untargeted = Target {
+            scope: None,
+            raw_speaker: None,
+            ..targeted.clone()
+        };
+        for target in [&targeted, &untargeted] {
+            for change in [
+                Change::Everywhere("Meera".into()),
+                Change::Lines(2..=2, "Meera".into()),
+                Change::Reset,
+                Change::ResetLines(2..=2),
+            ] {
+                let mut labels = before.clone();
+                assert!(
+                    labels
+                        .apply_scoped_edit(&table, target, &change, None, "changed")
+                        .is_err(),
+                    "{change:?}"
+                );
+                assert_eq!(labels, before, "{change:?}");
+            }
+        }
+        assert_eq!(fs::read(&path).unwrap(), before_bytes);
+    }
+
+    #[test]
+    fn targeted_reset_on_unmasked_whole_entry_removes_person_link() {
+        let first = "[00:00:02.000] s1 (English): First\n[00:00:05.000] s1 (English): Second\n";
+        joined_pair_fixture(
+            first,
+            RIGHT,
+            &[first.len(), first.len() + RIGHT.len()],
+            |m| {
+                let state = super::super::state_dir();
+                let s1 = SpeakerKey::Cluster("s1".into());
+                let left_t = line_target(m, 0).unwrap();
+                change_target(
+                    m,
+                    &left_t,
+                    Change::Everywhere("Priya".into()),
+                    Some("person-priya"),
+                )
+                .unwrap();
+                let m = reload_joined(&state, &m.id);
+                let right_t = line_target(&m, 2).unwrap();
+                change_target(
+                    &m,
+                    &right_t,
+                    Change::Everywhere("Ravi".into()),
+                    Some("person-ravi"),
+                )
+                .unwrap();
+                let m = reload_joined(&state, &m.id);
+                let who: Vec<_> = m.lines.iter().map(|l| l.who.as_str()).collect();
+                assert_eq!(who, ["Priya", "Priya", "Ravi"]);
+
+                let right_reset = line_target(&m, 2).unwrap();
+                change_target(&m, &right_reset, Change::Reset, None).unwrap();
+                let m = reload_joined(&state, &m.id);
+                let who: Vec<_> = m.lines.iter().map(|l| l.who.as_str()).collect();
+                assert_eq!(who, ["Priya", "Priya", "Them"]);
+                let after_right = Labels::load(&m.folder);
+                assert_eq!(after_right.person_scoped(None, "200-2", &s1), None);
+                assert_eq!(after_right.person_scoped(Some(2), "200-2", &s1), None);
+                assert!(!is_given(&m.folder, "Ravi"));
+                assert!(
+                    !bound_speakers(&m.folder)
+                        .iter()
+                        .any(|(_, p)| p == "person-ravi")
+                );
+                assert!(
+                    Labels::read(&m.folder)
+                        .unwrap()
+                        .scopes
+                        .iter()
+                        .all(|r| r.part_id != "200-2")
+                );
+
+                let left_line = line_target(&m, 1).unwrap();
+                change_target(
+                    &m,
+                    &left_line,
+                    Change::Lines(5..=5, "Meera".into()),
+                    Some("person-meera"),
+                )
+                .unwrap();
+                let m = reload_joined(&state, &m.id);
+                let left_reset = line_target(&m, 0).unwrap();
+                change_target(&m, &left_reset, Change::Reset, None).unwrap();
+                let m = reload_joined(&state, &m.id);
+                let who: Vec<_> = m.lines.iter().map(|l| l.who.as_str()).collect();
+                assert_eq!(who, ["Them", "Meera", "Them"]);
+                let after_left = Labels::load(&m.folder);
+                assert_eq!(after_left.person_scoped(None, "100-1", &s1), None);
+                assert_eq!(after_left.person_scoped(Some(2), "100-1", &s1), None);
+                assert_eq!(
+                    after_left.person_scoped(Some(5), "100-1", &s1).as_deref(),
+                    Some("person-meera")
+                );
+                assert!(!is_given(&m.folder, "Priya"));
+                assert!(is_given(&m.folder, "Meera"));
+                let saved = Labels::read(&m.folder).unwrap();
+                assert_eq!(saved.scopes.len(), 1);
+                assert!(saved.scopes[0].whole.is_none());
+                assert_eq!(saved.scopes[0].lines.len(), 1);
+            },
+        );
+    }
+
+    #[test]
+    fn migrate_to_scopes_v2_unique_mask_and_unmigrated_mask_drops_whole() {
+        let raw = "[00:00:02.000] s2 (English): First\n\
+                   [00:00:05.000] s2 (English): Second\n\
+                   [00:00:02.200] s3 (English): Third\n";
+        let rec = "[00:00:02.000] Them (English): First\n\
+                   [00:00:05.000] Them (English): Second\n\
+                   [00:00:02.200] Them (English): Third\n";
+        let mk_row = |part: &str, sp: &str, ms: u64, index: usize| JoinedRow {
+            part_id: part.into(),
+            raw: sp.into(),
+            recorded: "Them".into(),
+            ms,
+            second: ms / 1000,
+            index,
+        };
+        let table = JoinedRows {
+            revision: "r1".into(),
+            rows: vec![
+                mk_row("100-1", "s2", 2000, 0),
+                mk_row("100-1", "s2", 5000, 1),
+                mk_row("200-2", "s3", 2200, 2),
+            ],
+        };
+        let old_fps = cluster_fps(raw, rec);
+        let new_fps = scope_fps(&table);
+        let s2 = SpeakerKey::Cluster("s2".into());
+        let s3 = SpeakerKey::Cluster("s3".into());
+        let base_v2 =
+            |words_fp: String, names: Fps, people: Fps, lines: BTreeMap<u64, Fps>| Labels {
+                schema: 2,
+                names,
+                people,
+                lines,
+                words_fingerprint: Some(words_fp),
+                diarization_fingerprint: Some(Diarization::of(raw).hex()),
+                cluster_fingerprints: old_fps.clone(),
+                ..Labels::default()
+            };
+
+        let mut unique = base_v2(
+            Words::of(rec).hex(),
+            Fps::from([("s2".into(), "Priya".into()), ("s3".into(), "Ravi".into())]),
+            Fps::from([("s2".into(), "person-priya".into())]),
+            BTreeMap::new(),
+        );
+        unique.migrate_to_scopes(raw, rec, &table);
+        assert!(unique.names.is_empty());
+        assert!(unique.people.is_empty());
+        assert!(unique.cluster_fingerprints.is_empty());
+        assert_eq!(unique.scopes.len(), 2);
+        let left_rec = unique
+            .scopes
+            .iter()
+            .find(|r| r.part_id == "100-1" && r.speaker == s2)
+            .unwrap();
+        assert_eq!(left_rec.fingerprint, new_fps[&("100-1".into(), s2.clone())]);
+        assert_eq!(
+            left_rec.whole,
+            Some(Entry::Named {
+                name: "Priya".into(),
+                person: Some("person-priya".into()),
+            })
+        );
+        assert!(left_rec.lines.is_empty());
+        let right_rec = unique
+            .scopes
+            .iter()
+            .find(|r| r.part_id == "200-2" && r.speaker == s3)
+            .unwrap();
+        assert_eq!(
+            right_rec.whole,
+            Some(Entry::Named {
+                name: "Ravi".into(),
+                person: None,
+            })
+        );
+
+        let mut masked = base_v2(
+            Words::of(rec).hex(),
+            Fps::from([("s2".into(), "Priya".into())]),
+            Fps::from([("s2".into(), "person-priya".into())]),
+            BTreeMap::from([(2, Fps::from([("s2".into(), "Them".into())]))]),
+        );
+        masked.migrate_to_scopes(raw, rec, &table);
+        assert_eq!(masked.scopes.len(), 1);
+        assert_eq!(masked.scopes[0].lines.get(&2), Some(&Entry::RecordedMask));
+        assert_eq!(masked.shown_scoped(2, "100-1", &s2, "Them"), "Them");
+        assert_eq!(masked.person_scoped(Some(2), "100-1", &s2), None);
+        assert_eq!(masked.shown_scoped(5, "100-1", &s2, "Them"), "Priya");
+        assert_eq!(
+            masked.person_scoped(Some(5), "100-1", &s2).as_deref(),
+            Some("person-priya")
+        );
+
+        for (words_fp, sec) in [("stale".to_owned(), 2u64), (Words::of(rec).hex(), 9u64)] {
+            let mut dropped = base_v2(
+                words_fp,
+                Fps::from([("s2".into(), "Priya".into()), ("s3".into(), "Ravi".into())]),
+                Fps::from([("s2".into(), "person-priya".into())]),
+                BTreeMap::from([(sec, Fps::from([("s2".into(), "Them".into())]))]),
+            );
+            dropped.migrate_to_scopes(raw, rec, &table);
+            assert_eq!(dropped.scopes.len(), 1, "sec={sec}");
+            assert_eq!(dropped.scopes[0].part_id, "200-2");
+            assert_eq!(dropped.scopes[0].speaker, s3);
+            assert_eq!(dropped.shown_scoped(2, "100-1", &s2, "Them"), "Them");
+            assert_eq!(dropped.person_scoped(None, "100-1", &s2), None);
+        }
+    }
+
+    #[test]
+    fn reconcile_scopes_drops_mask_with_missing_bucket() {
+        let mk_row = |part: &str, ms: u64, index: usize| JoinedRow {
+            part_id: part.into(),
+            raw: "s1".into(),
+            recorded: "Them".into(),
+            ms,
+            second: ms / 1000,
+            index,
+        };
+        let table = JoinedRows {
+            revision: "r1".into(),
+            rows: vec![mk_row("100-1", 2000, 0), mk_row("200-2", 2200, 1)],
+        };
+        let fps = scope_fps(&table);
+        let s1 = SpeakerKey::Cluster("s1".into());
+        let left_fp = fps[&("100-1".into(), s1.clone())].clone();
+        let right_fp = fps[&("200-2".into(), s1.clone())].clone();
+        let mut labels = Labels {
+            schema: SCHEMA_SCOPED,
+            scopes: vec![
+                ScopedRecord {
+                    part_id: "100-1".into(),
+                    speaker: s1.clone(),
+                    fingerprint: left_fp.clone(),
+                    whole: Some(Entry::Named {
+                        name: "Priya".into(),
+                        person: Some("person-priya".into()),
+                    }),
+                    lines: BTreeMap::from([
+                        (
+                            2,
+                            Entry::Named {
+                                name: "Meera".into(),
+                                person: Some("person-meera".into()),
+                            },
+                        ),
+                        (9, Entry::RecordedMask),
+                    ]),
+                },
+                ScopedRecord {
+                    part_id: "200-2".into(),
+                    speaker: s1.clone(),
+                    fingerprint: right_fp,
+                    whole: Some(Entry::Named {
+                        name: "Ravi".into(),
+                        person: Some("person-ravi".into()),
+                    }),
+                    lines: BTreeMap::new(),
+                },
+            ],
+            ..Labels::default()
+        };
+        labels.reconcile_scopes(&table, true);
+        assert_eq!(labels.scopes.len(), 2);
+        let left_rec = labels.scopes.iter().find(|r| r.part_id == "100-1").unwrap();
+        assert!(left_rec.whole.is_none());
+        assert!(!left_rec.lines.contains_key(&9));
+        assert_eq!(
+            left_rec.lines.get(&2),
+            Some(&Entry::Named {
+                name: "Meera".into(),
+                person: Some("person-meera".into()),
+            })
+        );
+        let right_rec = labels.scopes.iter().find(|r| r.part_id == "200-2").unwrap();
+        assert_eq!(
+            right_rec.whole,
+            Some(Entry::Named {
+                name: "Ravi".into(),
+                person: Some("person-ravi".into()),
+            })
+        );
+
+        let mut mask_only = Labels {
+            schema: SCHEMA_SCOPED,
+            scopes: vec![ScopedRecord {
+                part_id: "100-1".into(),
+                speaker: s1,
+                fingerprint: left_fp,
+                whole: Some(Entry::Named {
+                    name: "Priya".into(),
+                    person: Some("person-priya".into()),
+                }),
+                lines: BTreeMap::from([(9, Entry::RecordedMask)]),
+            }],
+            ..Labels::default()
+        };
+        mask_only.reconcile_scopes(&table, true);
+        assert!(mask_only.scopes.is_empty());
+    }
+
+    #[test]
+    fn joined_append_retire_and_retranscribe_keep_or_drop_names() {
+        use crate::core::meeting_parts::{Meeting as Joined, Part, Phase};
+        let p1 = "[00:00:02.000] s1 (English): First\n[00:00:05.000] s1 (English): Second\n";
+        let p2 = "[00:00:02.200] s1 (English): Third\n[00:00:06.200] s2 (English): Fourth\n";
+        let p3 = "[00:00:08.000] s1 (English): Fifth\n";
+        joined_pair_fixture(p1, p2, &[p1.len(), p1.len() + p2.len()], |m| {
+            let state = super::super::state_dir();
+            let raw = format!("{p1}{p2}");
+            let s1 = SpeakerKey::Cluster("s1".into());
+            let s2 = SpeakerKey::Cluster("s2".into());
+
+            let t0 = line_target(m, 0).unwrap();
+            change_target(
+                m,
+                &t0,
+                Change::Everywhere("Priya".into()),
+                Some("person-priya"),
+            )
+            .unwrap();
+            let m = reload_joined(&state, &m.id);
+            let t0_line = line_target(&m, 0).unwrap();
+            change_target(
+                &m,
+                &t0_line,
+                Change::Lines(2..=2, "Meera".into()),
+                Some("person-meera"),
+            )
+            .unwrap();
+            let m = reload_joined(&state, &m.id);
+            let t2 = line_target(&m, 2).unwrap();
+            change_target(
+                &m,
+                &t2,
+                Change::Everywhere("Ravi".into()),
+                Some("person-ravi"),
+            )
+            .unwrap();
+            let m = reload_joined(&state, &m.id);
+            let t3 = line_target(&m, 3).unwrap();
+            change_target(
+                &m,
+                &t3,
+                Change::Everywhere("Kiran".into()),
+                Some("person-kiran"),
+            )
+            .unwrap();
+            let m = reload_joined(&state, &m.id);
+            let who: Vec<_> = m.lines.iter().map(|l| l.who.as_str()).collect();
+            assert_eq!(who, ["Meera", "Priya", "Ravi", "Kiran"]);
+
+            let record_path = state.join("local/meeting-parts/100-1.json");
+            let mut session: Joined =
+                serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+            session.pending_start_ms = Some(300);
+            save(record_path.clone(), &serde_json::to_vec(&session).unwrap());
+            let before_retire = fs::read(m.folder.join(FILE)).unwrap();
+            let retired = meeting_parts::retire_start(&state, &m.id, 300, None)
+                .unwrap()
+                .unwrap();
+            assert_eq!(retired.pending_start_ms, None);
+            assert_eq!(retired.parts.len(), 2);
+            assert_eq!(fs::read(m.folder.join(FILE)).unwrap(), before_retire);
+            let m = reload_joined(&state, &m.id);
+            let who: Vec<_> = m.lines.iter().map(|l| l.who.as_str()).collect();
+            assert_eq!(who, ["Meera", "Priya", "Ravi", "Kiran"]);
+
+            let kept_same =
+                Labels::without_lines(&m.folder, Some(&(raw.clone(), raw.clone())), |k| k == "s1")
+                    .unwrap()
+                    .unwrap();
+            let parsed_same: Labels = serde_json::from_slice(&kept_same).unwrap();
+            assert_eq!(parsed_same.scopes.len(), 2);
+            assert_eq!(parsed_same.shown_scoped(2, "100-1", &s1, "Them"), "Priya");
+            assert_eq!(
+                parsed_same.person_scoped(Some(2), "100-1", &s1).as_deref(),
+                Some("person-priya")
+            );
+            assert_eq!(parsed_same.shown_scoped(2, "200-2", &s1, "Them"), "Ravi");
+            assert!(
+                parsed_same
+                    .scopes
+                    .iter()
+                    .all(|r| r.lines.is_empty() && r.speaker == s1)
+            );
+            let changed = raw.replace("First", "Replaced");
+            assert!(
+                Labels::without_lines(&m.folder, Some(&(changed.clone(), changed)), |_| true)
+                    .unwrap()
+                    .is_none()
+            );
+
+            let t2_mask = line_target(&m, 2).unwrap();
+            change_target(&m, &t2_mask, Change::ResetLines(2..=2), None).unwrap();
+            let m = reload_joined(&state, &m.id);
+            let kept_masked = Labels::without_lines(&m.folder, Some(&(raw.clone(), raw)), |_| true)
+                .unwrap()
+                .unwrap();
+            let parsed_masked: Labels = serde_json::from_slice(&kept_masked).unwrap();
+            assert_eq!(parsed_masked.scopes.len(), 2);
+            assert!(
+                parsed_masked
+                    .scopes
+                    .iter()
+                    .all(|r| !(r.part_id == "200-2" && r.speaker == s1))
+            );
+            assert_eq!(parsed_masked.shown_scoped(2, "100-1", &s1, "Them"), "Priya");
+            assert_eq!(parsed_masked.shown_scoped(6, "200-2", &s2, "Them"), "Kiran");
+
+            let raw3 = format!("{p1}{p2}{p3}");
+            let mut appended = retired;
+            appended.parts.push(Part {
+                id: "300-3".into(),
+                started_ms: 4400,
+                duration_ms: 4000,
+            });
+            appended.phase = Phase::Ended;
+            appended.requested_parts = 3;
+            save(record_path, &serde_json::to_vec(&appended).unwrap());
+            save(m.folder.join("english-transcript.md"), raw3.as_bytes());
+            pin_parts_fixture(
+                &state,
+                &m.id,
+                &raw3,
+                &[m.id.as_str(), "200-2", "300-3"],
+                &[p1.len(), p1.len() + p2.len(), raw3.len()],
+            );
+            let m = reload_joined(&state, &m.id);
+            let who: Vec<_> = m.lines.iter().map(|l| l.who.as_str()).collect();
+            assert_eq!(who, ["Priya", "Priya", "Them", "Kiran", "Them"]);
+            let after_append = Labels::load(&m.folder);
+            assert_eq!(
+                after_append.person_scoped(Some(2), "100-1", &s1).as_deref(),
+                Some("person-priya")
+            );
+            assert_eq!(after_append.person_scoped(Some(2), "200-2", &s1), None);
+            assert_eq!(
+                after_append.person_scoped(Some(6), "200-2", &s2).as_deref(),
+                Some("person-kiran")
+            );
+            assert_eq!(after_append.person_scoped(Some(8), "300-3", &s1), None);
+        });
+    }
 }
