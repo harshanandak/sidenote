@@ -27,7 +27,11 @@ use sidenote::core::{
     self, Meeting, Message, ask::SUGGESTIONS, ask_all, ask_options::Thinking, ask_scope::AskScope,
     runners::discovery,
 };
-use std::{cell::Cell, rc::Rc, sync::LazyLock};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::LazyLock,
+};
 
 #[cfg(test)]
 mod dock_tests;
@@ -804,6 +808,7 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
             stick_bottom: false,
         })
         .child(messages);
+    let list = keep_thread_place(s, list);
     let list = if matches!(s.page(), Page::Check | Page::Memory) {
         list.scroll_anchor()
     } else {
@@ -2799,8 +2804,63 @@ pub(super) fn thread_shown(s: &State) -> bool {
         || s.unsaved_answer(&id).is_some()
 }
 
+/// Where the reader left the Ask thread. The thread mounts again on every page, so the place is
+/// kept here, for one conversation at a time.
+struct ThreadPlace {
+    key: ThreadKey,
+    y: f32,
+    /// The reader scrolled to the end, so the thread opens at its end even if it has grown.
+    end: bool,
+}
+
+/// The Ask scope, its chat and that chat's first message.
+type ThreadKey = (String, Option<String>, Option<String>);
+
+fn thread_key(s: &State) -> ThreadKey {
+    (
+        s.ask_key(),
+        s.active_scoped_thread_id().map(str::to_string),
+        s.saved.messages.first().and_then(|m| m.id.clone()),
+    )
+}
+
+fn keep_thread_place(s: &State, list: El) -> El {
+    let place = s.ask_scroll.thread.clone();
+    let key = thread_key(s);
+    list.chain_scroll_offset(move |at| {
+        if at.source == rune::ScrollSource::None {
+            return;
+        }
+        let (y, max) = (at.offset[1], at.max[1]);
+        let mut place = place.borrow_mut();
+        let by_reader = at.source != rune::ScrollSource::Programmatic;
+        let was_end = place.as_ref().is_some_and(|p| p.end && p.key == key);
+        *place = Some(ThreadPlace {
+            key: key.clone(),
+            y,
+            end: max > 0.0 && y >= max - 1.0 && (by_reader || was_end),
+        });
+    })
+    .on_mount(|s: &mut State, tx: &mut Tx| {
+        if s.pending_thread.is_some() {
+            return;
+        }
+        let key = thread_key(s);
+        match &*s.ask_scroll.thread.borrow() {
+            Some(place) if place.key == key && place.end => {
+                tx.scroll_to_bottom_instant("thread-scroll");
+            }
+            Some(place) if place.key == key && place.y > 0.0 => {
+                tx.scroll_to_instant("thread-scroll", 0.0, place.y);
+            }
+            _ => {}
+        }
+    })
+}
+
 #[derive(Default)]
 pub(super) struct DockScroll {
+    thread: Rc<RefCell<Option<ThreadPlace>>>,
     observed: Rc<Cell<Option<&'static str>>>,
     shown: Option<&'static str>,
     slash_index: Cell<usize>,
@@ -2842,6 +2902,10 @@ pub(super) fn detail_scroll(s: &State, content: El, key: &'static str, covers: b
     } else {
         super::widgets::scroll(content, key)
     }
+}
+
+pub(super) fn forget_thread_place(s: &State) {
+    s.ask_scroll.thread.take();
 }
 
 pub(super) fn poll_scroll(s: &mut State, tx: &mut Tx) -> bool {

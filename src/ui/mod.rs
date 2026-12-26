@@ -1321,6 +1321,7 @@ impl State {
 
     /// Scrolls the thread so the latest question sits at its top, with the answer below it.
     fn show_latest_question(&mut self) {
+        ask::forget_thread_place(self);
         self.pending_thread = self
             .saved
             .messages
