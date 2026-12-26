@@ -4876,6 +4876,7 @@ pub(in crate::ui) mod tests {
         assert_eq!(rt.state.people.tab, 1);
         assert!(rt.find("people-grouping").is_some());
         crate::ui::people::tap_menu_item(&mut rt, "people-companies");
+        assert!(rt.state.companies.open);
         rt.update(|s, tx| {
             assert!(crate::ui::on_key(
                 s,
@@ -4887,7 +4888,9 @@ pub(in crate::ui) mod tests {
             ));
         });
         rt.frame(0.2);
-        assert!(rt.find("people-grouping").is_some());
+        assert!(!rt.state.companies.open);
+        click(&mut rt, "people-grouping");
+        assert!(rt.find("people-companies").is_some());
         assert!(!rt.state.on_hex());
     }
 
