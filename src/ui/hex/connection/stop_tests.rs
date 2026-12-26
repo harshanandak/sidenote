@@ -2260,6 +2260,7 @@ fn finished_refresh_view(view: &str) {
     let apply = |state: &mut State| {
         let options = state.refresh_options();
         state.apply_event(Event::Refreshed(refresh::Result {
+            transcript: None,
             generation: core::mutation_generation(),
             options,
             data: Some(Box::new(refresh::Data::read(options))),
