@@ -8758,7 +8758,6 @@ fn ask_memory_fixture(size: (f32, f32)) -> Runtime<State> {
         s.go_home();
         s.memory_open = true;
         s.memory.migrated = true;
-        s.memory.browse = true;
         s.memory.tab = memory::Tab::All;
         s.memory.records = vec![serde_json::from_value(serde_json::json!({
             "id": "ask-record", "type": "decision", "text": "Synthetic decision", "project": "Demo",
