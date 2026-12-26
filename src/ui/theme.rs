@@ -1042,6 +1042,21 @@ fn search_readable(rgb: [u8; 3], target: u8, bg: Color, min_ratio: f32) -> Optio
 /// The least contrast a small mark needs against what it sits on.
 const MIN_MARKER_CONTRAST: f32 = 3.0;
 
+pub(super) fn sidebar_marker(ink: Color, selected: bool, p: Palette) -> Color {
+    let rgb = color_to_rgb(ink);
+    let fill = if selected { p.sel } else { p.side };
+    let normal = nearest_readable_rgb(rgb, fill, MIN_MARKER_CONTRAST).map_or(ink, accent_color);
+    if selected || contrast_ratio(normal, p.chip) >= MIN_MARKER_CONTRAST {
+        return normal;
+    }
+    [0, 255]
+        .into_iter()
+        .filter_map(|target| search_readable(rgb, target, p.chip, MIN_MARKER_CONTRAST))
+        .filter(|(_, candidate)| text_contrast_ratio(*candidate, fill) >= MIN_MARKER_CONTRAST)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map_or(normal, |(_, candidate)| accent_color(candidate))
+}
+
 pub fn nearest_readable_rgb(rgb: [u8; 3], bg: Color, min_ratio: f32) -> Option<[u8; 3]> {
     if contrast_ratio(accent_color(rgb), bg) >= min_ratio {
         return Some(rgb);
@@ -1558,6 +1573,30 @@ pub fn display(size: f32) -> TextStyle {
     TextStyle::new(size, 400.0)
         .family(title_font_family(active_title_font()))
         .lh(line_height)
+}
+
+#[cfg(test)]
+pub(super) fn builtin_palettes() -> impl Iterator<Item = (Palette, Palette)> {
+    let light = [
+        LightTheme::Olive,
+        LightTheme::OliveSoft,
+        LightTheme::Sage,
+        LightTheme::Lime,
+        LightTheme::Rose,
+    ]
+    .map(|t| (false, t, DarkTheme::default()));
+    let dark = [
+        DarkTheme::OliveCharcoal,
+        DarkTheme::OliveLayers,
+        DarkTheme::Charcoal,
+        DarkTheme::Lime,
+        DarkTheme::Rose,
+    ]
+    .map(|t| (true, LightTheme::default(), t));
+    light.into_iter().chain(dark).map(|(dark, light, night)| {
+        let page = palette_for(dark, light, night);
+        (page, sidebar_palette_for(dark, light, night, page))
+    })
 }
 
 #[cfg(test)]
@@ -2819,6 +2858,43 @@ mod type_and_contrast_tests {
                 for fill in [p.side, p.chip, p.sel] {
                     let contrast = ratio(ink, fill);
                     assert!(contrast >= 4.5, "dark={dark}: {contrast:.2}:1");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn project_markers_stay_visible_on_every_sidebar_row() {
+        use crate::ui::projects_page::project_dot_color;
+
+        let olive = sidebar_palette(false, palette(false));
+        assert_eq!(
+            sidebar_marker(project_dot_color(Some("green"), true, olive), false, olive),
+            hex("#7f9a3c")
+        );
+        for (_, p) in builtin_palettes() {
+            for token in [
+                Some("green"),
+                Some("amber"),
+                Some("red"),
+                Some("blue"),
+                None,
+            ] {
+                let ink = project_dot_color(token, false, p);
+                let normal = sidebar_marker(ink, false, p);
+                let selected = sidebar_marker(ink, true, p);
+                assert!(contrast_ratio(normal, p.side) >= 3.0);
+                assert!(contrast_ratio(normal, p.chip) >= 3.0);
+                assert!(contrast_ratio(selected, p.sel) >= 3.0);
+                for side in [ink, Color::WHITE, Color::BLACK] {
+                    let custom = Palette {
+                        side,
+                        chip: mix(side, p.ink, 0.08),
+                        ..p
+                    };
+                    let marker = sidebar_marker(ink, false, custom);
+                    assert!(contrast_ratio(marker, side) >= 3.0);
+                    assert!(contrast_ratio(marker, custom.chip) >= 3.0);
                 }
             }
         }
