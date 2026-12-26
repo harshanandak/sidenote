@@ -5454,8 +5454,18 @@ mod tests {
                 let event = next_task_event(s, hang_guard);
                 let saved = saved_generation(&event);
                 s.apply_event(event);
-                if saved.is_some_and(|generation| generation != core::mutation_generation()) {
-                    s.tasks.overrides = s.tasks.store.load_overrides().unwrap();
+                if let Some((generation, meeting)) = saved
+                    && generation != core::mutation_generation()
+                {
+                    if let Some(id) = meeting {
+                        let saved = s.store.load(&id).unwrap();
+                        s.tasks.checked.insert(id.clone(), saved.checked.clone());
+                        if s.ask_key() == id {
+                            s.saved = saved;
+                        }
+                    } else {
+                        s.tasks.overrides = s.tasks.store.load_overrides().unwrap();
+                    }
                     s.rebuild_tasks();
                 }
             }
@@ -5465,18 +5475,22 @@ mod tests {
 
     /// A save in a parallel test outdates this one's view. The app then rescans; tests have no
     /// scanner, so `drain_task_updates` reloads instead.
-    fn saved_generation(event: &super::super::Event) -> Option<u64> {
+    fn saved_generation(event: &super::super::Event) -> Option<(u64, Option<String>)> {
         use super::super::{Event, edit_worker::Completion};
         let Event::Edited(completion) = event else {
             return None;
         };
-        match completion {
+        let generation = match completion {
+            Completion::Tick { id, result } => {
+                return Some((result.as_ref().ok()?.generation, Some(id.clone())));
+            }
             Completion::V2 { result, .. }
             | Completion::ManualTick(result)
             | Completion::Task { result, .. } => result.as_ref().ok().map(|view| view.generation),
             Completion::Move { moved, .. } => moved.overrides.as_ref().map(|view| view.generation),
             _ => None,
-        }
+        }?;
+        Some((generation, None))
     }
 
     fn next_task_event(s: &State, hang_guard: Instant) -> super::super::Event {
