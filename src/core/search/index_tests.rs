@@ -273,6 +273,37 @@ fn rss_kb() -> i64 {
 
 #[test]
 #[ignore = "benchmark: run explicitly on InstaBox"]
+fn measure_grouped_finder_query() {
+    let meetings = (0..500)
+        .map(|id| {
+            let notes = if id % 125 == 0 {
+                "Northwind planning"
+            } else {
+                "Contoso planning"
+            };
+            let raw = format!("[00:00:02.000] Them (English): {notes}");
+            meeting(&id.to_string(), "Planning", "", notes, &raw, &raw)
+        })
+        .collect();
+    let index = SearchIndex::from_meetings(Arc::new(meetings), VERSION);
+    let query = super::worker::finder_query(Arc::new(index), "Northwind".into());
+    let warm = query();
+    assert_eq!(warm.groups.notes.len(), 4);
+    assert_eq!(warm.groups.transcript.len(), 4);
+    let mut samples = Vec::new();
+    for _ in 0..100 {
+        let started = Instant::now();
+        black_box(query());
+        samples.push(started.elapsed());
+    }
+    samples.sort_unstable();
+    let p50 = samples[49].as_secs_f64() * 1_000.0;
+    let p95 = samples[94].as_secs_f64() * 1_000.0;
+    println!("meetings=500 samples=100 finder_p50_ms={p50:.3} finder_p95_ms={p95:.3}");
+}
+
+#[test]
+#[ignore = "benchmark: run explicitly on InstaBox"]
 fn measure_search_index() {
     const MEETINGS: usize = 2_000;
     const LINES: usize = 256;
