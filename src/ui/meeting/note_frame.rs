@@ -37,19 +37,23 @@ impl NoteFrame<'_> {
         } else {
             self.title_action.self_center()
         };
-        let mut title_text = text(self.title)
-            .font(if self.key_prefix == "meeting" { title_style().lh(31.0) } else { title_style() }).label(self.title)
-            .color(p.ink)
-            .wrap()
-            .wrap_anywhere()
-            .max_lines(2)
-            .key(key("title"))
-            .help(self.title)
-            .focusable(true)
-            .tab_index(-1)
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0);
+        let title = text(self.title);
+        let mut title_text = if self.key_prefix == "meeting" {
+            title.font(title_style().lh(31.0)).label(self.title)
+        } else {
+            title.font(title_style())
+        }
+        .color(p.ink)
+        .wrap()
+        .wrap_anywhere()
+        .max_lines(2)
+        .key(key("title"))
+        .help(self.title)
+        .focusable(true)
+        .tab_index(-1)
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0);
         if let Some(overhang) = self.back_overhang {
             title_text = title_text.ml(overhang - (Size::NAV + Space::X8));
         }

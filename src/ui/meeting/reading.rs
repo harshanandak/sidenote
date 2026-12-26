@@ -194,9 +194,12 @@ fn meeting_facts(m: &Meeting, p: Palette) -> Option<El> {
             .focusable(true)
             .focus_ring(2.0, 1.0, p.accent)
             .child(
-                row()
-                    .key("meeting-date")
-                    .child(roles::COMPACT_SECTION.regular().line(date, p.soft).a11y_hidden()),
+                row().key("meeting-date").child(
+                    roles::COMPACT_SECTION
+                        .regular()
+                        .line(date, p.soft)
+                        .a11y_hidden(),
+                ),
             ),
     )
 }
@@ -223,7 +226,10 @@ fn view_switch(s: &State, k: &Kit, m: &Meeting, p: Palette) -> El {
     })
     .collect();
     let count = tabs.len();
-    note_frame::tab_group(p).h(26.0).gap(1.0).radius(corner(8.0))
+    note_frame::tab_group(p)
+        .h(26.0)
+        .gap(1.0)
+        .radius(corner(8.0))
         .key("meeting-view")
         .label("Meeting view")
         .children(
@@ -457,24 +463,49 @@ fn header(
         .meeting_return
         .as_ref()
         .map_or("Back to Notes", |place| place.origin.label());
-    let back = pressable(row().size(30.0,30.0).center().radius(corner(8.0)).hover(p.chip).child(icons::draw(&icons::CHEVRON_LEFT,18.0,p.soft).a11y_hidden())).label(label).help(label).focus_ring(2.0,1.0,p.accent)
-        .key("meeting-back")
-        .on_press(State::back_to_notes)
-        .on_key(|s: &mut State, event, tx| {
-            if event.key != Key::Enter || event.mods != rune::Mods::default() {
-                return false;
-            }
-            if !tx.key_repeat() {
-                s.back_to_notes(tx);
-            }
-            true
-        });
+    let back = pressable(
+        row()
+            .size(30.0, 30.0)
+            .center()
+            .radius(corner(8.0))
+            .hover(p.chip)
+            .child(icons::draw(&icons::CHEVRON_LEFT, 18.0, p.soft).a11y_hidden()),
+    )
+    .label(label)
+    .help(label)
+    .focus_ring(2.0, 1.0, p.accent)
+    .key("meeting-back")
+    .on_press(State::back_to_notes)
+    .on_key(|s: &mut State, event, tx| {
+        if event.key != Key::Enter || event.mods != rune::Mods::default() {
+            return false;
+        }
+        if !tx.key_repeat() {
+            s.back_to_notes(tx);
+        }
+        true
+    });
     let mut facts_items: Vec<_> = notes_fact(s, m, p).into_iter().collect();
     let date = meeting_facts(m, p);
     let project = project::reading_chip(s, k, &m.id, p, layer);
     if date.is_some() || project.is_some() {
-        let divider = (date.is_some() && project.is_some()).then(|| roles::COMPACT_SECTION.regular().line("·", p.soft).key("meeting-project-divider").a11y_hidden());
-        facts_items.push(row().min_w(0.0).max_w_full().items_center().gap(4.0).children(date).children(divider).children(project.map(|item| item.shrink())));
+        let divider = (date.is_some() && project.is_some()).then(|| {
+            roles::COMPACT_SECTION
+                .regular()
+                .line("·", p.soft)
+                .key("meeting-project-divider")
+                .a11y_hidden()
+        });
+        facts_items.push(
+            row()
+                .min_w(0.0)
+                .max_w_full()
+                .items_center()
+                .gap(4.0)
+                .children(date)
+                .children(divider)
+                .children(project.map(|item| item.shrink())),
+        );
     }
     facts_items.extend(super::transcribe_again::progress(s, m, p));
     let title = flat(&m.title);
@@ -3284,7 +3315,7 @@ mod tests {
                     let title = element(&rt, "meeting-title");
                     assert_eq!(title.help.as_deref(), Some(name));
                     assert_eq!(title.label.as_deref(), Some(name));
-                    assert_eq!(element(&rt,"meeting-back").radius,8.0);
+                    assert_eq!(element(&rt, "meeting-back").radius, 8.0);
                     assert_eq!(title.rect[3], height, "{width}: {name}");
                     let back = element(&rt, "meeting-back");
                     let (back_x, title_x) = (row_x, row_x + 38.0);
@@ -5727,6 +5758,31 @@ mod tests {
         let chip = element(&rt, &project_key).rect;
         assert!(chip[0] + chip[2] <= pane[0] + pane[2]);
         assert_eq!(chip[3], 20.0);
+
+        assert_eq!(chip[1], element(&rt, "meeting-date").rect[1]);
+        for assigned in [true, false] {
+            if !assigned {
+                rt.update(|s, _| {
+                    s.areas.meeting_projects.get_mut(&ready).unwrap().name = None;
+                });
+                settle_reading(&mut rt);
+                assert_eq!(
+                    element(&rt, &project_key).label.as_deref(),
+                    Some("Add this meeting to a project")
+                );
+            }
+            for keyboard in [false, true] {
+                if keyboard {
+                    section_focus(&mut rt, &project_key);
+                    section_key(&mut rt, Key::Enter);
+                } else {
+                    press_visible(&mut rt, &project_key);
+                }
+                assert_eq!(rt.state.project_menu.as_deref(), Some(ready.as_str()));
+                section_key(&mut rt, Key::Escape);
+                assert!(rt.state.project_menu.is_none());
+            }
+        }
 
         rt.update(|s, _| s.config.features.projects = false);
         settle_reading(&mut rt);

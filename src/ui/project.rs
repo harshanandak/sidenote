@@ -346,14 +346,24 @@ fn chip_with(
     };
     let trigger_row = row()
         .gap(4.0)
-
         .items_center()
         .child(
-            (if quiet {roles::COMPACT_SECTION.regular()} else {roles::META.medium()}).line(
-                    display_name.unwrap_or_else(|| "Add to project".into()),
-                    if quiet {p.body} else if mp.name.is_some() { name_ink } else { p.faint },
-                )
-                .max_w(190.0),
+            (if quiet {
+                roles::COMPACT_SECTION.regular()
+            } else {
+                roles::META.medium()
+            })
+            .line(
+                display_name.unwrap_or_else(|| "Add to project".into()),
+                if quiet {
+                    p.body
+                } else if mp.name.is_some() {
+                    name_ink
+                } else {
+                    p.faint
+                },
+            )
+            .max_w(190.0),
         )
         .children((!quiet && (s.selected.is_some() || s.on_live())).then_some(chevron));
     let menu_id = id.to_string();
@@ -438,9 +448,7 @@ fn chip_with(
         }))
         .child(menu.shrink());
     if guessed && !quiet {
-        wrap = wrap
-            .border(1.0, p.line)
-            .border_dash(4.0, 3.0);
+        wrap = wrap.border(1.0, p.line).border_dash(4.0, 3.0);
     } else if !quiet {
         wrap = wrap.border(1.0, p.line);
     }
