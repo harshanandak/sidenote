@@ -1550,6 +1550,11 @@ fn row_shell(
     line
 }
 
+const KEPT_META: roles::Role = roles::Role {
+    lh: roles::CAPTION.lh,
+    ..roles::SMALL
+};
+
 fn record_row(m: &MemState, r: &MemoryRecord, width: f32, edit_busy: bool, p: Palette) -> El {
     let at_cursor = m.cursor.as_deref() == Some(r.id.as_str());
     let cursor = if m.panel && at_cursor {
@@ -1585,15 +1590,17 @@ fn record_row(m: &MemState, r: &MemoryRecord, width: f32, edit_busy: bool, p: Pa
             rows::Cursor::Rest => rune::Color::TRANSPARENT,
         };
         let row_el = row()
-            .w_full()
+            .mx(-Space::X10)
             .h(Size::MEMORY_KEPT_ROW)
-            .px(Space::X10)
+            .pl(Space::X32)
+            .pr(Space::X10)
             .gap(Space::X10)
             .items_center()
             .radius(corner(Radius::ROW))
             .fill(bg)
             .child(
-                roles::SMALL
+                roles::CAPTION
+                    .regular()
                     .line(
                         &claim,
                         if matches!(cursor, rows::Cursor::Selected) {
@@ -1603,10 +1610,17 @@ fn record_row(m: &MemState, r: &MemoryRecord, width: f32, edit_busy: bool, p: Pa
                         },
                     )
                     .grow(1.0)
-                    .min_w(Space::X0),
+                    .shrink()
+                    .help_when_truncated(&claim),
             )
-            .children((!when.is_empty()).then(|| roles::META.line(when, p.faint)));
+            .children((!when.is_empty()).then(|| KEPT_META.line(when, p.faint)));
+        let row_el = if matches!(cursor, rows::Cursor::Keyboard) {
+            row_el.outline(Elevation::RING_SPREAD, 0.0, p.line)
+        } else {
+            row_el
+        };
         return pressable(row_el)
+            .focus_ring(Elevation::RING_SPREAD, 0.0, p.line)
             .key(format!("mrow-{id}"))
             .label(format!("Open the claim: {claim}"))
             .hover(p.sel)
@@ -1970,13 +1984,12 @@ fn record_list(s: &State, width: f32, p: Palette) -> El {
             let header = pressable(
                 row()
                     .w_full()
-                    .min_h(Size::CONTROL)
-                    .px(Space::X8)
-                    .gap(Space::X6)
+                    .h(Size::MEMORY_KEPT_ROW)
+                    .gap(Space::X10)
                     .items_center()
-                    .child(icons::draw(chevron, icons::INLINE, p.soft))
-                    .child(roles::GROUP.wrap(label, p.ink))
-                    .child(roles::META.medium().wrap(of.len().to_string(), p.faint)),
+                    .child(icons::draw(chevron, Space::X12, p.soft))
+                    .child(roles::CAPTION.wrap(label, p.ink))
+                    .child(KEPT_META.wrap(of.len().to_string(), p.faint)),
             )
             .key(format!("memory-collapse-{group:?}"))
             .label(format!(
@@ -1996,20 +2009,13 @@ fn record_list(s: &State, width: f32, p: Palette) -> El {
                     s.memory.kept_collapsed.push(group);
                 }
             });
-            let mut g = col()
-                .w_full()
-                .mt(roles::GROUP_TOP)
-                .gap(Space::X4)
-                .child(header);
+            let mut g = col().w_full().mt(Space::X10).child(header);
             if collapsed {
                 out = out.child(g);
                 continue;
             }
             let mut rows = col().w_full().key(format!("memory-group-{group:?}"));
-            for (index, r) in of.into_iter().enumerate() {
-                if index > 0 {
-                    rows = rows.child(rows::Density::Rail.separator(width, p));
-                }
+            for r in of {
                 rows = rows.child(super::ask::keep_caret(
                     s,
                     record_row(m, r, width, s.edit_busy, p),
@@ -7885,6 +7891,105 @@ mod refresh_tests {
                     el.text,
                     el.rect
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn kept_rows_align_with_the_group_and_reserve_the_date() {
+        use sidenote::core::ThemeMode;
+
+        crate::test_paths::isolate();
+        let long = "Save the workshop schedule for the next planning session. ".repeat(12);
+        let long = long.trim_end();
+        for width in [1320.0, 360.0] {
+            for dark in [false, true] {
+                let mut state = memory_page_state(true);
+                state.sidebar_open.set(false);
+                state.theme_mode = if dark {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                };
+                let m = &mut state.memory;
+                m.snapshot_loaded = true;
+                m.tab = Tab::Accepted;
+                m.panel = true;
+                m.cursor = Some("chosen".into());
+                m.kept_collapsed.push(KeptGroup::Plans);
+                let mut dated = synthetic_record("dated", RecordType::Decision, "Workshop");
+                dated.text = Some(long.into());
+                dated.last_confirmed = Some("2026-03-12T12:00:00Z".into());
+                let date = parse_day(dated.last_confirmed.as_deref().unwrap())
+                    .unwrap()
+                    .format("%-d %b")
+                    .to_string();
+                m.records = vec![
+                    dated,
+                    synthetic_record("chosen", RecordType::Decision, "Workshop"),
+                    synthetic_record("hidden", RecordType::Commitment, "Workshop"),
+                ];
+                let rt = render_memory_page(state, width);
+                let elements: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).collect();
+                let keyed = |key: &str| {
+                    elements
+                        .iter()
+                        .find(|e| e.key.as_deref() == Some(key))
+                        .unwrap()
+                };
+                let within = |key: &str, label: &str| {
+                    elements
+                        .iter()
+                        .find(|e| {
+                            e.path.split('/').any(|part| part == key)
+                                && e.text.as_deref() == Some(label)
+                        })
+                        .unwrap()
+                };
+                let [left, _, viewport, _] = keyed("memory-scroll").rect;
+                let [x, y, w, h] = keyed("memory-collapse-Decisions").rect;
+                let first = keyed("mrow-dated");
+                let second = keyed("mrow-chosen");
+                assert_eq!(h, 34.0);
+                assert_eq!(first.rect, [x - 10.0, y + h, w + 20.0, 34.0]);
+                assert_eq!(second.rect, [x - 10.0, y + h + 34.0, w + 20.0, 34.0]);
+                assert!(
+                    second.rect[0] >= left && second.rect[0] + second.rect[2] <= left + viewport
+                );
+                assert_eq!(
+                    keyed("memory-collapse-Plans").rect[1],
+                    second.rect[1] + 44.0
+                );
+                assert!(
+                    !elements
+                        .iter()
+                        .any(|e| e.key.as_deref() == Some("mrow-hidden"))
+                );
+                let label = within("memory-collapse-Decisions", "Decisions");
+                let claim = within("mrow-dated", long);
+                let when = within("mrow-dated", &date);
+                let chosen = within("mrow-chosen", "Synthetic workshop reference");
+                assert_eq!(label.rect[0], x + 22.0);
+                assert_eq!(claim.rect[0], label.rect[0]);
+                assert!(claim.text_cut && !claim.wrap && !when.text_cut);
+                assert_eq!(claim.help.as_deref(), Some(long));
+                assert!(claim.rect[0] + claim.rect[2] + 10.0 <= when.rect[0] + 0.5);
+                assert!((when.rect[0] + when.rect[2] - x - w).abs() <= 0.5);
+                let p = theme::palette(dark);
+                assert_eq!(second.fill, p.sel);
+                assert_eq!(second.radius, 8.0);
+                for (el, size, color) in [
+                    (claim, 13.0, p.body),
+                    (chosen, 13.0, p.ink),
+                    (when, 12.0, p.faint),
+                ] {
+                    let style = el.text_style.as_ref().unwrap();
+                    assert_eq!(
+                        (style.size, style.weight, style.line_height),
+                        (size, 400.0, 20.0)
+                    );
+                    assert_eq!(el.text_color, Some(color));
+                }
             }
         }
     }
