@@ -795,6 +795,7 @@ impl State {
         self.request_refresh();
     }
     fn show_company(&mut self, id: Option<String>) {
+        let from = self.question_owner();
         self.companies.open = true;
         // A company removed since it was opened falls back to the list, not its old Ask thread.
         let resolved = id.as_deref().map(|id| self.orgs.resolve_org_id(id).0);
@@ -811,7 +812,7 @@ impl State {
         self.companies.editing = false;
         self.companies.merging = false;
         self.companies.merge_into = None;
-        self.question = TextEdit::default();
+        self.switch_question_draft(from, self.question_owner());
         self.load_saved();
         self.nav_done();
     }

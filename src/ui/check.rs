@@ -566,13 +566,18 @@ impl State {
             return;
         }
         let from_memory = self.memory_open;
+        let diary = self.check_open;
         self.select(id, tx);
         if let Some(stamp) = stamp {
             self.jump(stamp, origin.clone(), tx);
         }
-        self.back = Some(origin);
-        self.check_back = !from_memory;
-        self.memory_back = from_memory;
+        if from_memory {
+            self.back = Some(origin);
+            self.memory_back = true;
+        } else {
+            self.back = None;
+            self.remember_meeting_origin(super::MeetingOrigin::Day { diary, key: origin }, tx);
+        }
     }
 
     fn finding_by_key(&self, key: &str) -> Option<(usize, &Finding)> {

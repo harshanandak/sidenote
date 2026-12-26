@@ -165,6 +165,33 @@ fn saved_page_delete_moves_without_a_confirm_and_offers_eight_second_undo() {
 }
 
 #[test]
+fn deleting_open_meeting_drops_its_ask_draft_and_restores_shared_draft() {
+    if in_parent("deleting_open_meeting_drops_its_ask_draft_and_restores_shared_draft") {
+        return;
+    }
+    let (id, mut rt) = fixture();
+    let shared = "Shared Ask draft";
+    rt.update(|s, _| s.question = rune::TextEdit::new(shared));
+    saved_page(&mut rt, &id);
+    assert!(rt.state.question.text.is_empty());
+    rt.update(|s, _| s.question = rune::TextEdit::new("Open meeting draft"));
+    let hex = hex_status("idle", &id);
+    delete(&mut rt, &id);
+    wait_recycle(&mut rt);
+    hex.join().unwrap();
+    assert!(rt.state.selected.is_none());
+    assert_eq!(rt.state.question.text, shared);
+    assert!(rt.state.question.anchor <= shared.len());
+    assert!(rt.state.question.focus <= shared.len());
+    assert!(
+        !rt.state
+            .ask_settings
+            .question_drafts
+            .contains_key(&crate::ui::ask_settings::QuestionOwner::Meeting(id))
+    );
+}
+
+#[test]
 fn immediate_delete_refuses_busy_unknown_and_unsaved_targets() {
     if in_parent("immediate_delete_refuses_busy_unknown_and_unsaved_targets") {
         return;

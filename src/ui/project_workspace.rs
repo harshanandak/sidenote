@@ -377,6 +377,19 @@ pub(super) fn follow_project_redirects<'a>(s: &'a State, id: &'a str) -> &'a str
     cur
 }
 
+pub(super) fn current_id(s: &State) -> Option<String> {
+    resolve_entry(s).map(|entry| entry.id)
+}
+
+pub(super) fn open_meeting(s: &mut State, id: &str, tx: &mut Tx) {
+    let project = current_id(s);
+    let tab = s.project_workspace.tab;
+    s.select(id, tx);
+    if let Some(id) = project {
+        s.remember_meeting_origin(super::MeetingOrigin::Project { id, tab }, tx);
+    }
+}
+
 fn resolve_entry(s: &State) -> Option<ProjectEntry> {
     let entries = project_entries(s);
     match s.hub.project_id.as_deref() {
@@ -819,7 +832,7 @@ fn meeting_row(m: &Meeting, project_name: &str, p: Palette) -> El {
                     .grow(Space::X1)
                     .radius(corner(Radius::ROW))
                     .hover(p.chip)
-                    .on_press(move |s: &mut State, tx: &mut Tx| s.select(&open_id, tx)),
+                    .on_press(move |s: &mut State, tx: &mut Tx| open_meeting(s, &open_id, tx)),
                 )
                 .child(
                     button("Unlink", ButtonVariant::Ghost, p)
@@ -943,7 +956,7 @@ fn decisions_list(meetings: &[&Meeting], p: Palette) -> El {
                     .key(format!("project-decision-{i}"))
                     .radius(corner(Radius::CARD))
                     .hover(p.chip)
-                    .on_press(move |s: &mut State, tx: &mut Tx| s.select(&mid, tx)),
+                    .on_press(move |s: &mut State, tx: &mut Tx| open_meeting(s, &mid, tx)),
                 ),
             );
         }
@@ -978,7 +991,7 @@ fn decisions_list(meetings: &[&Meeting], p: Palette) -> El {
                     .key(format!("project-open-{i}"))
                     .radius(corner(Radius::CARD))
                     .hover(p.chip)
-                    .on_press(move |s: &mut State, tx: &mut Tx| s.select(&mid, tx)),
+                    .on_press(move |s: &mut State, tx: &mut Tx| open_meeting(s, &mid, tx)),
                 ),
             );
         }

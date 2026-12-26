@@ -841,7 +841,7 @@ impl State {
             messages: to_ask_messages(&thread.messages),
             ..Default::default()
         };
-        self.question = TextEdit::new("");
+        self.clear_question_draft();
         self.ask_errors.remove(&key);
         self.ask_settings.loaded_scope = key;
         self.thread_hidden = false;

@@ -1569,8 +1569,6 @@ fn transcript_panel(
             quiet_button(
                 if s.memory_back {
                     "Back to Memory"
-                } else if s.check_back {
-                    "Back to the check"
                 } else if s.returns_to_answer() {
                     "Back to your answer"
                 } else {
