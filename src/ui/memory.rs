@@ -1649,6 +1649,9 @@ fn proposal_row(s: &State, pp: &PendingProposal, p: Palette) -> El {
         p,
     )
     .min_w(Space::X0)
+    .on_key(move |s: &mut State, event, tx| {
+        selected && event.key == Key::Enter && on_key(s, event, tx)
+    })
 }
 
 fn candidate_row(
@@ -7142,6 +7145,30 @@ mod refresh_tests {
         assert!(rt.state.memory.proposals.is_empty());
         assert_eq!(rt.state.memory.records.len(), 1);
         assert_eq!(rt.state.memory.records[0].id, "memory-acc-once");
+    }
+
+    #[test]
+    fn enter_on_the_open_proposal_row_still_accepts_it() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        let mut pp = sample_proposal();
+        pp.proposal.id = "row-enter".into();
+        file.proposals = vec![pp];
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        press_memory_button(&mut rt, "memory-view-Pending");
+        click_memory_key(&mut rt, "mprop-row-enter");
+        rt.update(|_, tx| tx.focus("mprop-row-enter", true));
+        rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|el| el.focused && el.key.as_deref() == Some("mprop-row-enter"))
+        );
+        memory_key(&mut rt, Key::Enter);
+        wait_memory(&mut rt);
+        assert!(rt.state.memory.proposals.is_empty());
+        assert_eq!(rt.state.memory.records.len(), 1);
     }
 
     #[test]

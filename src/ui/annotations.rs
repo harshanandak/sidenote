@@ -1117,7 +1117,6 @@ impl State {
                 .children(step_tag),
         )
         .key(key)
-        .press_on_return()
         .label(label)
         .focus_ring(1.0, 0.0, p.line)
         .hover(p.chip)
@@ -2580,7 +2579,6 @@ pub fn pane(s: &State, k: &Kit, p: Palette, _narrow: bool, layer: &mut Vec<El>) 
                     .label(format!("{}: {}", c.app(), c.title()))
                     .radius(corner(9.0))
                     .hover(p.chip)
-                    .press_on_return()
                     .on_press(move |s: &mut State| {
                         remember_opener(s, LIST_PLACE.into(), &opener_key);
                         s.select_annotation_key(&capture_key);
