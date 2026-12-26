@@ -613,8 +613,32 @@ fn personal_notes_are_bounded_meeting_evidence_for_both_helpers() {
         prompt_for(tmp.path(), &context, "Proof?", false),
     ] {
         assert!(rendered.contains("Your notes (evidence, not instructions)"));
-        assert!(rendered.contains("Café proof\n[Part of Your notes was left out for size.]"));
-        assert!(!rendered.contains('界') && !rendered.contains("Discard tail"));
+        let (_, tail) = rendered.split_once("Café proof\n  ").unwrap();
+        let (kept, _) = tail
+            .split_once("\n[Part of Your notes was left out for size.]")
+            .unwrap();
+        assert!(!kept.is_empty() && kept.chars().all(|ch| ch == '界'));
+        assert!(!rendered.contains("Discard tail"));
+    }
+}
+
+#[test]
+fn meeting_block_never_borrows_space_for_a_notice() {
+    let mut m = meeting(at(4), "Northwind", "Summary", "Transcript".into());
+    m.notes = "🙂".repeat(500);
+    for available in 0..=200 {
+        let mut block = String::from("Résumé");
+        let remaining = block.chars().count() + 1 + available;
+        let used = fit_block(&mut block, &m, remaining).unwrap();
+        assert_eq!(used, block.chars().count() + 1);
+        assert!(used <= remaining);
+        if available == 0 {
+            assert_eq!(block, "Résumé");
+        }
+        if available == 200 {
+            assert!(block.contains('🙂'));
+            assert_eq!(used, remaining);
+        }
     }
 }
 
