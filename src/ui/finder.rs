@@ -54,13 +54,13 @@ pub struct Finder {
 }
 
 fn contains(haystack: &str, needle: &str) -> bool {
-    haystack.to_lowercase().contains(needle)
+    core::normalize_search_text(haystack).contains(needle)
 }
 
 /// What the palette lists for `query`. Pages and actions come after the meetings when there is
 /// a query, and before them when the box is empty.
 fn entries(s: &State, query: &str) -> Vec<Entry> {
-    let q = query.trim().to_lowercase();
+    let q = core::normalize_search_text(query);
     let typed = !q.is_empty();
     let f = &s.config.features;
 
@@ -1076,5 +1076,45 @@ mod tests {
             );
             assert_eq!(rt.state.meetings[0].title, raw);
         }
+    }
+
+    #[test]
+    fn finder_finds_a_project_by_the_name_shown() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.config.features.projects = true;
+        for name in [
+            "Contoso\nautumn review",
+            "Contoso\r\nautumn review",
+            "Contoso  autumn review",
+        ] {
+            state.areas.catalog.projects.insert(
+                "contoso".into(),
+                core::areas::Project {
+                    schema_version: 1,
+                    id: "contoso".into(),
+                    name: name.into(),
+                    area_id: None,
+                    status: core::areas::Status::Active,
+                    converted_to: None,
+                    extra: Default::default(),
+                },
+            );
+            for typed in ["contoso autumn", "Contoso  autumn"] {
+                assert!(
+                    entries(&state, typed)
+                        .iter()
+                        .any(|e| matches!(&e.target, Target::Project(found) if found == name)),
+                    "{name:?} {typed:?}"
+                );
+            }
+        }
+        let targets = |query: &str| -> Vec<Target> {
+            entries(&state, query)
+                .into_iter()
+                .map(|e| e.target)
+                .collect()
+        };
+        assert_eq!(targets("  "), targets(""));
     }
 }
