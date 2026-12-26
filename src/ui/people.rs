@@ -833,6 +833,7 @@ impl Grouping {
         match self {
             Self::Team => match &person.team {
                 Some(team) => (0, &team.name, team_group_key(&team.id, &team.name)),
+                None if s.people.tab == 1 => (1, "External", UNASSIGNED_KEY.into()),
                 None => (1, UNASSIGNED_LABEL, UNASSIGNED_KEY.into()),
             },
             Self::Organization => {
@@ -1717,6 +1718,7 @@ mod tests {
             data.meetings = s.meetings.clone();
             data.profile = None;
             s.apply_event(Event::Refreshed(crate::ui::refresh::Result {
+                transcript: None,
                 generation: crate::ui::mutation_generation(),
                 options,
                 data: Some(Box::new(data)),
@@ -3103,6 +3105,22 @@ mod tests {
             assert!(rt.find("people-group-unassigned").is_some());
             assert!(rt.find("person-tamsin vale").is_some());
         }
+    }
+
+    #[test]
+    fn external_people_without_a_team_use_the_tab_label() {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| {
+            s.people
+                .prefs
+                .people_sides
+                .insert("tamsin vale".into(), Side::External);
+            s.open_people_tab(1);
+        });
+        settle(&mut rt);
+        let heading = header_texts(&rt, "people-group-unassigned");
+        assert_eq!(heading[0], "External");
+        assert!(rt.find("person-tamsin vale").is_some());
     }
 
     #[test]

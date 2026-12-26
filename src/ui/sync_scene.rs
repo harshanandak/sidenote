@@ -88,6 +88,7 @@ pub fn arrival_scene(s: &mut State) {
         .unwrap();
     let data = super::refresh::Data::read(s.refresh_options());
     s.apply_event(super::Event::Refreshed(super::refresh::Result {
+        transcript: None,
         generation: core::mutation_generation(),
         options: s.refresh_options(),
         data: Some(Box::new(data)),

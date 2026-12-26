@@ -382,7 +382,7 @@ fn meeting_prompt(rules: &str, meeting: &Meeting, messages: &[Message]) -> Promp
 Conversation so far (answer the last message from Me):
 
 ",
-            meeting.summary_raw,
+            meeting.selected_summary_raw(),
             personal_notes(&meeting.notes, super::notes::TYPED_CAP),
             meeting.transcript_raw
         ),
