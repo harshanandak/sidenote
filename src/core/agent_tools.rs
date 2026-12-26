@@ -11,7 +11,7 @@ use meetings_tools::{
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
@@ -1358,6 +1358,38 @@ fn indexed_meetings(index: &KnowledgeIndex) -> Result<Vec<IndexedMeeting>, Strin
         .collect()
 }
 
+fn meeting_changes_by_id(
+    index: &KnowledgeIndex,
+    ids: impl IntoIterator<Item = String>,
+) -> Result<HashMap<String, Change>, String> {
+    let mut unique: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for id in ids {
+        if seen.insert(id.clone()) {
+            unique.push(id);
+        }
+    }
+    if unique.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let refs: Vec<&str> = unique.iter().map(String::as_str).collect();
+    let mut map = HashMap::with_capacity(unique.len());
+    for row in index
+        .list_by_keys(Kind::Meeting, &refs)
+        .map_err(|e| e.to_string())?
+    {
+        if !map.contains_key(&row.key) {
+            let meeting = indexed_meeting(row)?;
+            map.insert(meeting.row.key, meeting.changed);
+        }
+    }
+    Ok(map)
+}
+
+fn payload_status_matches(item_status: &str, status: &str) -> bool {
+    status == "all" || (status == "open" && item_status != "done") || status == item_status
+}
+
 fn required_meta<T: serde::de::DeserializeOwned>(
     index: &KnowledgeIndex,
     key: &str,
@@ -1412,6 +1444,8 @@ fn search_rows_indexed(
     } else {
         Vec::new()
     };
+    let prepared = super::search::PreparedQuery::new(query);
+    let has_query = !prepared.normalized().is_empty();
     let mut rows: Vec<(String, Value)> = Vec::new();
     let mut newest = None;
     if kinds.contains("meeting") {
@@ -1446,12 +1480,16 @@ fn search_rows_indexed(
             ));
         }
     }
-    if people_requested {
+    if people_requested && has_query {
         let mut names = BTreeSet::new();
+        let mut person_changed: HashMap<&str, Change> = HashMap::new();
         for meeting in &meetings {
             for person in &meeting.participants {
-                if !person.trim().is_empty() {
-                    names.insert(person.trim().to_owned());
+                let trimmed = person.trim();
+                if !trimmed.is_empty() {
+                    names.insert(trimmed.to_owned());
+                    let entry = person_changed.entry(trimmed).or_insert(None);
+                    *entry = (*entry).max(meeting.changed);
                 }
             }
         }
@@ -1466,14 +1504,10 @@ fn search_rows_indexed(
             );
         }
         for name in names {
-            if super::search::match_ranges(&name, query).is_empty() {
+            if !prepared.matches_field(&name) {
                 continue;
             }
-            let changed = meetings
-                .iter()
-                .filter(|m| m.participants.iter().any(|p| p.trim() == name))
-                .filter_map(|m| m.changed)
-                .max();
+            let changed = person_changed.get(name.as_str()).copied().flatten();
             let key = people::key(&name);
             if !changed_after(changed, since) {
                 continue;
@@ -1487,6 +1521,7 @@ fn search_rows_indexed(
         }
     }
     if people_on
+        && has_query
         && kinds.contains("organization")
         && let Ok(_companies) = companies::Companies::load(&state_dir())
         && let Ok(orgs) = orgs::OrgsSnapshot::load_lenient(&state_dir())
@@ -1504,7 +1539,7 @@ fn search_rows_indexed(
                 .chain(std::iter::once(company.notes.clone()))
                 .collect::<Vec<_>>()
                 .join("\n");
-            if super::search::match_ranges(&text, query).is_empty() {
+            if !prepared.matches_field(&text) {
                 continue;
             }
             if !changed_after(changed, since) {
@@ -1518,14 +1553,14 @@ fn search_rows_indexed(
             ));
         }
     }
-    if projects_requested {
+    if projects_requested && has_query {
         let names: Vec<String> = required_meta(index, "x:project_names")?;
         let meeting_changed = meetings.iter().filter_map(|m| m.changed).max();
         let changed = live_overrides_changed()?
             .max(StoreChange::Folder(meeting_changed))
             .time();
         for name in names {
-            if super::search::match_ranges(&name, query).is_empty() {
+            if !prepared.matches_field(&name) {
                 continue;
             }
             if !changed_after(changed, since) {
@@ -1539,9 +1574,10 @@ fn search_rows_indexed(
             ));
         }
     }
-    if tasks_on && kinds.contains("task") {
+    if tasks_on && has_query && kinds.contains("task") {
         let ticks: HashMap<String, Change> = required_meta(index, "x:meeting_ticks")?;
         let overrides = live_overrides_changed()?;
+        let mut matched: Vec<(String, String, String)> = Vec::new();
         for hit in index
             .search(query, &[Kind::Task])
             .map_err(|e| e.to_string())?
@@ -1552,20 +1588,25 @@ fn search_rows_indexed(
             let task = payload_str(&payload, "task")?;
             let description = payload_str(&payload, "description")?;
             let text = format!("{title}\n{task}\n{description}");
-            if super::search::match_ranges(&text, query).is_empty() {
+            if !prepared.matches_field(&text) {
                 continue;
             }
-            let meeting_id = payload_str(&payload, "meeting_id")?;
-            let meeting_changed = match index
-                .get(Kind::Meeting, meeting_id)
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .next()
-            {
-                Some(row) => indexed_meeting(row)?.changed,
-                None => None,
-            };
-            let tick = ticks.get(meeting_id).copied().flatten();
+            let meeting_id = payload_str(&payload, "meeting_id")?.to_owned();
+            let id = payload_str(&payload, "id")?.to_owned();
+            matched.push((id, title.to_owned(), meeting_id));
+        }
+        let meeting_changes: HashMap<String, Change> = if !meetings.is_empty() {
+            let mut map = HashMap::with_capacity(meetings.len());
+            for m in &meetings {
+                map.entry(m.row.key.clone()).or_insert(m.changed);
+            }
+            map
+        } else {
+            meeting_changes_by_id(index, matched.iter().map(|(_, _, mid)| mid.clone()))?
+        };
+        for (id, title, meeting_id) in matched {
+            let meeting_changed = meeting_changes.get(&meeting_id).copied().flatten();
+            let tick = ticks.get(&meeting_id).copied().flatten();
             let changed = overrides
                 .max(StoreChange::Folder(meeting_changed.max(tick)))
                 .time();
@@ -1573,7 +1614,6 @@ fn search_rows_indexed(
                 continue;
             }
             newest = newest.max(changed);
-            let id = payload_str(&payload, "id")?;
             rows.push((
                 format!("task:{id}"),
                 json!({"id": format!("task:{id}"), "kind": "task", "title": title,
@@ -2420,10 +2460,98 @@ fn meeting_data(a: &meetings_tools::GetMeeting, access: &Access) -> ToolResult<B
     })
 }
 
-fn task_rows(a: &meetings_tools::Tasks, access: &Access) -> ToolResult<BackendResponse> {
+fn task_rows_indexed(
+    a: &meetings_tools::Tasks,
+    view: View<'_>,
+    since: Option<DateTime<FixedOffset>>,
+    start_time: DateTime<chrono::Utc>,
+) -> Result<BackendResponse, String> {
+    let index = view.index;
     let status = a.status.as_deref().unwrap_or("open");
+    let resolved_project = match a.project.as_deref() {
+        Some(project) => {
+            let projects: super::Projects = required_meta(index, "x:projects")?;
+            Some(projects.resolve(project))
+        }
+        None => None,
+    };
+    let ticks: HashMap<String, Change> = required_meta(index, "x:meeting_ticks")?;
+    let overrides = live_overrides_changed()?;
+    let source_rows = match a.meeting_id.as_deref() {
+        Some(meeting_id) => index.children(Kind::Task, meeting_id),
+        None => index.list(Kind::Task),
+    }
+    .map_err(|e| e.to_string())?;
+    let mut filtered: Vec<(String, String, Value)> = Vec::new();
+    for row in source_rows {
+        let payload: Value =
+            serde_json::from_str(&row.payload).map_err(|_| INDEX_READ_ERROR.to_owned())?;
+        let item_status = payload_str(&payload, "status")?;
+        if !payload_status_matches(item_status, status) {
+            continue;
+        }
+        if a.mine
+            .is_some_and(|mine| mine && payload.get("mine").and_then(Value::as_bool) != Some(true))
+        {
+            continue;
+        }
+        let project = payload_str(&payload, "project")?;
+        if resolved_project.as_deref().is_some_and(|p| project != p) {
+            continue;
+        }
+        let meeting_id = payload_str(&payload, "meeting_id")?.to_owned();
+        if a.meeting_id.as_deref().is_some_and(|id| meeting_id != id) {
+            continue;
+        }
+        let stable_id = payload_str(&payload, "stable_id")?;
+        let key = if stable_id.is_empty() {
+            payload_str(&payload, "id")?.to_owned()
+        } else {
+            json!([meeting_id, stable_id]).to_string()
+        };
+        filtered.push((meeting_id, key, payload));
+    }
+    let meeting_changes =
+        meeting_changes_by_id(index, filtered.iter().map(|(mid, _, _)| mid.clone()))?;
+    let mut newest = None;
+    let mut rows: Vec<(String, Value)> = Vec::with_capacity(filtered.len());
+    for (meeting_id, key, payload) in filtered {
+        let meeting_changed = meeting_changes.get(&meeting_id).copied().flatten();
+        let tick = ticks.get(&meeting_id).copied().flatten();
+        let changed = overrides
+            .max(StoreChange::Folder(meeting_changed.max(tick)))
+            .time();
+        if changed_after(changed, since) {
+            newest = newest.max(changed);
+            rows.push((key, payload));
+        }
+    }
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(BackendResponse::Rows {
+        rows,
+        warnings: view.warnings,
+        next_since: next_since(newest, since, start_time),
+    })
+}
+
+fn task_rows(a: &meetings_tools::Tasks, access: &Access) -> ToolResult<BackendResponse> {
     let start_time = chrono::Utc::now();
     let since = meetings_tools::since_time(a.since.as_deref())?;
+    if matches!(access.scope, ToolScope::AllMeetings) {
+        return Ok(indexed(|view| {
+            task_rows_indexed(a, view, since, start_time)
+        })?);
+    }
+    task_rows_catalog(a, access, since, start_time)
+}
+
+fn task_rows_catalog(
+    a: &meetings_tools::Tasks,
+    access: &Access,
+    since: Option<DateTime<FixedOffset>>,
+    start_time: DateTime<chrono::Utc>,
+) -> ToolResult<BackendResponse> {
+    let status = a.status.as_deref().unwrap_or("open");
     let catalog = Catalog::load()?;
     let authorized = authorize(access, &catalog)?;
     let mut newest = None;
@@ -2639,9 +2767,49 @@ fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<Backen
     })
 }
 
+fn project_rows_indexed(
+    view: View<'_>,
+    since: Option<DateTime<FixedOffset>>,
+    start_time: DateTime<chrono::Utc>,
+) -> Result<BackendResponse, String> {
+    let index = view.index;
+    let names: Vec<String> = required_meta(index, "x:project_names")?;
+    let meeting_changed = indexed_meetings(index)?
+        .into_iter()
+        .filter_map(|m| m.changed)
+        .max();
+    let changed = live_overrides_changed()?
+        .max(StoreChange::Folder(meeting_changed))
+        .time();
+    let keep = !names.is_empty() && changed_after(changed, since);
+    let rows = names
+        .into_iter()
+        .filter(|_| keep)
+        .map(|n| (n.clone(), json!({"name": n})))
+        .collect();
+    Ok(BackendResponse::Rows {
+        rows,
+        warnings: view.warnings,
+        next_since: next_since(keep.then_some(changed).flatten(), since, start_time),
+    })
+}
+
 fn project_rows(a: &meetings_tools::Page, access: &Access) -> ToolResult<BackendResponse> {
     let start_time = chrono::Utc::now();
     let since = meetings_tools::since_time(a.since.as_deref())?;
+    if matches!(access.scope, ToolScope::AllMeetings) {
+        return Ok(indexed(|view| {
+            project_rows_indexed(view, since, start_time)
+        })?);
+    }
+    project_rows_catalog(access, since, start_time)
+}
+
+fn project_rows_catalog(
+    access: &Access,
+    since: Option<DateTime<FixedOffset>>,
+    start_time: DateTime<chrono::Utc>,
+) -> ToolResult<BackendResponse> {
     let catalog = Catalog::load()?;
     let authorized = authorize(access, &catalog)?;
     let mut names = project_names(&catalog.projects, &catalog.all_tasks);
@@ -3882,5 +4050,177 @@ mod tests {
         )
         .unwrap();
         assert_eq!(result["data"]["name"], "Acme", "{result}");
+    }
+
+    #[test]
+    fn list_tasks_and_projects_use_knowledge_index_and_match_catalog() {
+        let _scoped = ScopedState::new();
+        let meetings_root = meetings_dir();
+        let mut transcript = String::with_capacity(200 * 64);
+        for line in 0..200usize {
+            transcript.push_str(&format!(
+                "[00:{:02}:{:02}.000] You (English): Quarterly planning line {line} for Apollo.\n",
+                (line * 2) / 60,
+                (line * 2) % 60
+            ));
+        }
+        for i in 0..40usize {
+            let id = format!("179395560{i:04}-1");
+            let folder = meetings_root.join(&id);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                folder.join("manifest.json"),
+                format!(
+                    r#"{{"title":"Sync {i}","status":"complete","created_at_ms":{}}}"#,
+                    1_793_955_600_000i64 + i as i64 * 60_000
+                ),
+            )
+            .unwrap();
+            let todos: Vec<Value> = (0..8usize)
+                .map(|t| {
+                    json!({
+                        "id": format!("t-{i}-{t}"),
+                        "task": format!("Deliver roadmap item {i}-{t}"),
+                        "title": format!("Roadmap {i}-{t}"),
+                        "owner": if t % 2 == 0 { "Harsha" } else { "Maya" },
+                        "status": if t == 0 { "waiting" } else { "todo" },
+                    })
+                })
+                .collect();
+            let summary = json!({
+                "title": format!("Sync {i}"),
+                "project": if i % 2 == 0 { "Apollo" } else { "Orion" },
+                "people": ["Harsha", "Maya"],
+                "todo": todos,
+            });
+            std::fs::write(folder.join("english-summary.json"), summary.to_string()).unwrap();
+            std::fs::write(folder.join("english-transcript.md"), &transcript).unwrap();
+        }
+        let store = StateStore::default();
+        store
+            .set_tick("1793955600000-1", "Deliver roadmap item 0-1", true)
+            .unwrap();
+
+        let access = Access::local_all();
+        let now = chrono::Utc::now();
+
+        let warm_tasks =
+            call_with_access("list_tasks", json!({"status":"open","limit":50}), &access).unwrap();
+        assert!(!warm_tasks["items"].as_array().unwrap().is_empty());
+
+        for (status, project, meeting_id) in [
+            (Some("open"), None, None),
+            (Some("done"), None, None),
+            (Some("waiting"), None, None),
+            (Some("all"), Some("Apollo"), None),
+            (Some("all"), None, Some("1793955600000-1")),
+        ] {
+            let args = meetings_tools::Tasks {
+                status: status.map(str::to_owned),
+                mine: None,
+                project: project.map(str::to_owned),
+                meeting_id: meeting_id.map(str::to_owned),
+                limit: Some(500),
+                cursor: None,
+                since: None,
+                if_revision: None,
+            };
+            let loads_before = catalog_loads();
+            let indexed_res = indexed(|view| task_rows_indexed(&args, view, None, now)).unwrap();
+            assert_eq!(catalog_loads() - loads_before, 0);
+            let catalog_res = task_rows_catalog(&args, &access, None, now).unwrap();
+            match (indexed_res, catalog_res) {
+                (
+                    BackendResponse::Rows {
+                        rows: a_rows,
+                        next_since: a_since,
+                        ..
+                    },
+                    BackendResponse::Rows {
+                        rows: b_rows,
+                        next_since: b_since,
+                        ..
+                    },
+                ) => {
+                    assert_eq!(a_rows, b_rows);
+                    assert_eq!(a_since, b_since);
+                }
+                _ => panic!("expected row responses"),
+            }
+        }
+
+        let loads_before = catalog_loads();
+        let proj_indexed = indexed(|view| project_rows_indexed(view, None, now)).unwrap();
+        assert_eq!(catalog_loads() - loads_before, 0);
+        let proj_catalog = project_rows_catalog(&access, None, now).unwrap();
+        match (proj_indexed, proj_catalog) {
+            (
+                BackendResponse::Rows {
+                    rows: a_rows,
+                    next_since: a_since,
+                    ..
+                },
+                BackendResponse::Rows {
+                    rows: b_rows,
+                    next_since: b_since,
+                    ..
+                },
+            ) => {
+                assert_eq!(a_rows, b_rows);
+                assert_eq!(a_since, b_since);
+            }
+            _ => panic!("expected row responses"),
+        }
+
+        let search_args = meetings_tools::Search {
+            query: "roadmap".into(),
+            kinds: Some(vec!["task".into(), "project".into(), "person".into()]),
+            limit: Some(500),
+            cursor: None,
+            since: None,
+            if_revision: None,
+        };
+        let search_idx =
+            indexed(|view| search_rows_indexed(&search_args, &access, view, None, now)).unwrap();
+        let search_cat = search_rows_catalog(&search_args, &access, None, now).unwrap();
+        match (search_idx, search_cat) {
+            (
+                BackendResponse::Rows { rows: a_rows, .. },
+                BackendResponse::Rows { rows: b_rows, .. },
+            ) => {
+                assert_eq!(a_rows, b_rows);
+            }
+            _ => panic!("expected row responses"),
+        }
+
+        let bench_args = meetings_tools::Tasks {
+            status: Some("open".into()),
+            mine: None,
+            project: None,
+            meeting_id: None,
+            limit: Some(500),
+            cursor: None,
+            since: None,
+            if_revision: None,
+        };
+        let before_start = std::time::Instant::now();
+        for _ in 0..5 {
+            let _ = task_rows_catalog(&bench_args, &access, None, now).unwrap();
+            let _ = project_rows_catalog(&access, None, now).unwrap();
+        }
+        let before_ms = before_start.elapsed().as_secs_f64() * 1000.0;
+
+        let loads_before_bench = catalog_loads();
+        let after_start = std::time::Instant::now();
+        for _ in 0..5 {
+            let _ = indexed(|view| task_rows_indexed(&bench_args, view, None, now)).unwrap();
+            let _ = indexed(|view| project_rows_indexed(view, None, now)).unwrap();
+        }
+        let after_ms = after_start.elapsed().as_secs_f64() * 1000.0;
+        let warm_loads = catalog_loads() - loads_before_bench;
+        assert_eq!(warm_loads, 0);
+        eprintln!(
+            "10WH agent_tools list_tasks+list_projects 5x (40 meetings, 320 tasks, 200-line transcripts): before={before_ms:.2}ms (10 Catalog::loads) after={after_ms:.2}ms ({warm_loads} Catalog::loads)"
+        );
     }
 }
