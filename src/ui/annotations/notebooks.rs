@@ -1138,15 +1138,83 @@ fn note_page(s: &State, book: &Notebook, width: f32, p: Palette, mut page: El) -
     }
     page
 }
+fn scene_notebook(root: &std::path::Path) -> anyhow::Result<(Notebook, Vec<Input>, Vec<Capture>)> {
+    use std::fs;
+    let directory = tempfile::tempdir_in(root)?;
+    let mut book = Notebook::new("Paper prototypes and Friday review");
+    book.purpose = "Explain the workshop setup and the next review.".into();
+    let mut inputs = Vec::new();
+    let mut captures = Vec::new();
+    for (index, title) in [
+        "Workshop setup",
+        "Materials for the prototype",
+        "Friday review",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let number = index + 1;
+        let folder = directory.path().join(format!("capture-{number}.scrawl"));
+        fs::create_dir(&folder)?;
+        fs::create_dir(folder.join("frames"))?;
+        let mut manifest: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/annotations/synthetic.scrawl/scrawl.json"
+        ))?;
+        manifest["id"] = json!(format!("notebook-synthetic-{number}"));
+        manifest["target"]["windowTitle"] = json!(title);
+        fs::write(folder.join("scrawl.json"), serde_json::to_vec(&manifest)?)?;
+        fs::write(
+            folder.join("frames/frame-01.png"),
+            include_bytes!(
+                "../../../tests/fixtures/annotations/synthetic.scrawl/frames/frame-01.png"
+            ),
+        )?;
+        fs::write(
+            folder.join("frames/frame-02.png"),
+            include_bytes!(
+                "../../../tests/fixtures/annotations/synthetic.scrawl/frames/frame-02.png"
+            ),
+        )?;
+        let capture = annotations::read_capture(&folder)?;
+        let review = capture
+            .data
+            .keyframes
+            .iter()
+            .enumerate()
+            .map(|(i, frame)| ReviewFrame {
+                index: frame.index,
+                included: true,
+                masks: if i == 0 {
+                    vec![media::SYNTHETIC_MASK]
+                } else {
+                    Vec::new()
+                },
+            })
+            .collect::<Vec<_>>();
+        let approved = media::approve(&capture, &review, root)?;
+        let value = note::synthetic_note(&approved);
+        note::validate(&value, &approved).map_err(anyhow::Error::msg)?;
+        note::save(&approved.folder, &value)?;
+        media::publish_latest(root, &approved)?;
+        book.add(&capture);
+        inputs.push(Input {
+            key: media::capture_key(&capture),
+            approved,
+            note: value,
+        });
+        captures.push(capture);
+    }
+    let _ = directory.keep();
+    Ok((book, inputs, captures))
+}
+
 pub(in crate::ui) fn scene(s: &mut State, name: &str) {
     super::scene(s, "annotations-list");
-    let (mut book, inputs, captures) =
-        notebook::synthetic(&s.store.root, 3).expect("synthetic notebooks");
+    let (mut book, inputs, captures) = scene_notebook(&s.store.root).expect("synthetic notebooks");
     let mut doc = notebook::synthetic_document(&book, &inputs).unwrap();
-    if let Ok(bytes) = std::fs::read(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/ui-fixtures/notebook-note.json"),
-    ) && let Ok(mut value) = serde_json::from_slice::<Value>(&bytes)
-    {
+    if let Ok(mut value) = serde_json::from_str::<Value>(include_str!(
+        "../../../tools/ui-fixtures/notebook-note.json"
+    )) {
         if let Some(sections) = value["sections"].as_array_mut() {
             for (section, reference) in sections.iter_mut().zip(&book.captures) {
                 section["capture_key"] = json!(reference.key);
@@ -1196,6 +1264,46 @@ pub(in crate::ui) fn scene(s: &mut State, name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scene_reopens_fresh_bundles() {
+        let root = tempfile::tempdir().unwrap();
+        let (book, inputs, captures) = scene_notebook(root.path()).unwrap();
+        assert_eq!(captures.len(), 3);
+        for capture in captures {
+            let reopened = annotations::read_capture(&capture.folder).unwrap();
+            assert_eq!(reopened.data.id, capture.data.id);
+            assert!(
+                notebook::load_capture_note(root.path(), &reopened)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        notebook::synthetic_document(&book, &inputs).unwrap();
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn scene_bundle_link_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let (_, _, captures) = scene_notebook(root.path()).unwrap();
+        let link = root.path().join("linked.scrawl");
+        let target = &captures[0].folder;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link)
+                .arg(target)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let error = annotations::read_capture(&link).expect_err("linked bundle accepted");
+        assert_eq!(error.to_string(), "Bundle is not a regular folder");
+    }
+
     #[test]
     fn editor_uses_the_image_badge_number_across_frames() {
         let value = json!({"sections":[{"figures":[{}, {"callouts":[{"mark_number":3}]}]}]});
