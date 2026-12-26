@@ -2847,7 +2847,7 @@ fn ask_context_label(s: &State) -> String {
     } else if s.on_memory() {
         "Ask about Memory".into()
     } else {
-        "Ask about your meetings".into()
+        "Ask anything".into()
     }
 }
 

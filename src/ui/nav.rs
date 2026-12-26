@@ -1542,7 +1542,13 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
         });
     if wide {
         trigger = trigger
-            .child(roles::NAV.line(name, p.ink).grow(1.0).min_w(0.0))
+            .child(
+                roles::COMPACT_SECTION
+                    .regular()
+                    .line(name, p.body)
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
             .child(avatar(p, AVATAR_D, SIGNAL_D).absolute(
                 ROW_PAD + (ICON_SLOT - AVATAR_D) / 2.0,
                 (ROW_H - AVATAR_D) / 2.0,

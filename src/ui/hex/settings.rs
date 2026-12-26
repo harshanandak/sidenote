@@ -158,16 +158,16 @@ impl Page {
         Self::Meetings,
         Self::People,
         Self::Prompts,
-        Self::Experimental,
         Self::Tasks,
         Self::Helpers,
         Self::ConnectedApps,
         Self::Hex,
-        Self::Appearance,
         Self::Sync,
+        Self::Appearance,
         Self::Privacy,
         Self::Updates,
         Self::Diagnostics,
+        Self::Experimental,
     ];
     fn subtitle(self) -> Option<&'static str> {
         match self {
@@ -179,13 +179,13 @@ impl Page {
     }
     fn group(self) -> &'static str {
         match self {
-            Self::General | Self::Meetings | Self::Prompts | Self::Experimental | Self::People => {
-                "You and meetings"
-            }
+            Self::General | Self::Meetings | Self::Prompts | Self::People => "You and meetings",
             Self::Tasks => "Your work",
             Self::Helpers | Self::ConnectedApps => "Ask and agents",
             Self::Hex | Self::Appearance | Self::Sync => "This PC",
-            Self::Privacy | Self::Updates | Self::Diagnostics => "Data and maintenance",
+            Self::Privacy | Self::Updates | Self::Diagnostics | Self::Experimental => {
+                "Data and maintenance"
+            }
         }
     }
     fn name(self) -> &'static str {
@@ -1643,6 +1643,7 @@ fn index_for_channel(s: &State, channel: Channel) -> Vec<Destination> {
             dest.words.push_str(&alias.words);
         }
     }
+    entries.sort_by_key(|dest| Page::ALL.iter().position(|page| *page == dest.page));
     entries
 }
 struct LegacyAlias {
@@ -5340,6 +5341,29 @@ pub(in crate::ui) mod tests {
     }
 
     #[test]
+    fn settings_pages_follow_benchmark_before_app_only_pages() {
+        assert_eq!(
+            Page::ALL,
+            [
+                Page::General,
+                Page::Meetings,
+                Page::People,
+                Page::Prompts,
+                Page::Tasks,
+                Page::Helpers,
+                Page::ConnectedApps,
+                Page::Hex,
+                Page::Sync,
+                Page::Appearance,
+                Page::Privacy,
+                Page::Updates,
+                Page::Diagnostics,
+                Page::Experimental,
+            ]
+        );
+    }
+
+    #[test]
     fn groups_headings_follow_spec_order() {
         crate::test_paths::isolate();
         let mut state = State::new();
@@ -5374,13 +5398,7 @@ pub(in crate::ui) mod tests {
         let groups: [(&str, &[Page]); 5] = [
             (
                 "settings-heading-you-and-meetings",
-                &[
-                    Page::General,
-                    Page::Meetings,
-                    Page::People,
-                    Page::Prompts,
-                    Page::Experimental,
-                ],
+                &[Page::General, Page::Meetings, Page::People, Page::Prompts],
             ),
             ("settings-heading-your-work", &[Page::Tasks]),
             (
@@ -5389,11 +5407,16 @@ pub(in crate::ui) mod tests {
             ),
             (
                 "settings-heading-this-pc",
-                &[Page::Hex, Page::Appearance, Page::Sync],
+                &[Page::Hex, Page::Sync, Page::Appearance],
             ),
             (
                 "settings-heading-data-and-maintenance",
-                &[Page::Privacy, Page::Updates, Page::Diagnostics],
+                &[
+                    Page::Privacy,
+                    Page::Updates,
+                    Page::Diagnostics,
+                    Page::Experimental,
+                ],
             ),
         ];
         let mut expected: Vec<String> = Vec::new();
