@@ -85,6 +85,51 @@ function Run-LLM([string]$instruction, [string]$contents, [string]$tag) {
     Invoke-HexCli -Kind translate -InputFile $inputFile -OutputFile $outputFile -Model $Model -TimeoutSeconds $LlmTimeoutSeconds -Stage translate
     return [IO.File]::ReadAllText($outputFile, $utf8).Trim()
 }
+function Publish-MeetingOutput([string]$Target, [string]$Text) {
+    $dirPath = [IO.Path]::GetDirectoryName($Target)
+    $leaf = [IO.Path]::GetFileName($Target)
+    $base = [IO.Path]::GetFileNameWithoutExtension($leaf)
+    $ext = [IO.Path]::GetExtension($leaf)
+    $id = [DateTime]::Now.ToString('yyyyMMddHHmmssfff') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $staged = Join-Path $dirPath ".$leaf.$id.tmp"
+    [IO.File]::WriteAllText($staged, $Text, $utf8)
+    $kept = $false
+    try {
+        [IO.File]::Move($staged, $Target)
+    } catch [IO.IOException] {
+        if (Test-Path -LiteralPath $Target) {
+            $kept = $true
+        } else {
+            Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
+            throw
+        }
+    } catch {
+        Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
+        throw
+    }
+    if ($kept) {
+        $savedPath = $null
+        $altName = $null
+        for ($attempt = 0; $attempt -lt 5; $attempt++) {
+            $altId = [DateTime]::Now.ToString('yyyyMMddHHmmssfff') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+            $candidateName = "$base.new-$altId$ext"
+            $candidatePath = Join-Path $dirPath $candidateName
+            try {
+                [IO.File]::Move($staged, $candidatePath)
+                $altName = $candidateName
+                $savedPath = $candidatePath
+                break
+            } catch [IO.IOException] {
+                if (-not (Test-Path -LiteralPath $candidatePath)) { throw }
+            }
+        }
+        if (-not $savedPath) { throw "Could not save new output beside existing $leaf" }
+        Write-Host "Kept existing $leaf unchanged; saved new output to $altName"
+        return [pscustomobject]@{ Kept = $true; Path = $Target; SavedNew = $savedPath }
+    }
+    Write-Host "Meeting output: $Target"
+    return [pscustomobject]@{ Kept = $false; Path = $Target; SavedNew = $null }
+}
 
     $step = [Diagnostics.Stopwatch]::StartNew()
     if (-not $NotesOnly) {
@@ -222,10 +267,7 @@ function Run-LLM([string]$instruction, [string]$contents, [string]$tag) {
     $transcript = $transcripts -join "`n`n"
     }
     if ($TranscriptOnly) {
-        $target=Join-Path $dir.FullName 'english-transcript.md'
-        $staged=$target+'.part.tmp'
-        [IO.File]::WriteAllText($staged,"# Full English transcript`n`n$transcript`n",$utf8)
-        [IO.File]::Move($staged,$target)
+        [void](Publish-MeetingOutput -Target (Join-Path $dir.FullName 'english-transcript.md') -Text "# Full English transcript`n`n$transcript`n")
         return
     }
     Write-Host 'Creating notes' 
@@ -267,16 +309,11 @@ function Run-LLM([string]$instruction, [string]$contents, [string]$tag) {
     foreach ($o in $outputs) {
         if ($o.Skip) { continue }
         $target = Join-Path $dir.FullName $o.Local
-        if (Test-Path -LiteralPath $target) {
-            $backup = "$target.$([DateTime]::Now.ToString('yyyyMMddHHmmssfff')).bak"
-            Copy-Item -LiteralPath $target -Destination $backup
-            Write-Host "Previous output backed up: $backup"
-        }
-        [IO.File]::WriteAllText($target, $o.Text, $utf8)
-        Write-Host "Meeting output: $target"
+        [void](Publish-MeetingOutput -Target $target -Text $o.Text)
         if (-not $isHex -and -not $isJoined -and $o.Copy) {
-            [IO.File]::WriteAllText((Join-Path $copyDir $o.Copy), $o.Text, $utf8)
-            Write-Host "Documents copy: $(Join-Path $copyDir $o.Copy)"
+            $copyTarget = Join-Path $copyDir $o.Copy
+            [IO.File]::Copy($target, $copyTarget, $false)
+            Write-Host "Documents copy: $copyTarget"
         }
     }
     # The summary is JSON; hex-meeting-render.py writes english-summary.md and the meeting page from it
