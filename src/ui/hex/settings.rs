@@ -1898,18 +1898,11 @@ fn settings_list(s: &State, k: &Kit, p: Palette, width: f32, docked: bool) -> El
                 .label(page.name())
                 .help(page.name())
                 .on_press(move |s: &mut State| {
-                    let tab = s
-                        .hex
-                        .shell
-                        .last_tabs
-                        .get(page.name())
-                        .or_else(|| {
-                            (page == Page::Helpers)
-                                .then(|| s.hex.shell.last_tabs.get("AI helpers"))
-                                .flatten()
-                        })
-                        .copied()
-                        .unwrap_or(0);
+                    let tab = if page == Page::Helpers {
+                        0
+                    } else {
+                        s.hex.shell.last_tabs.get(page.name()).copied().unwrap_or(0)
+                    };
                     navigate(s, page, tab);
                 });
             list = list.child(button);
@@ -4020,11 +4013,7 @@ pub fn pane(
                     }))
                     .child(
                         rune::text(page.name())
-                            .font(if narrow {
-                                crate::ui::theme::display(24.0)
-                            } else {
-                                crate::ui::theme::display(crate::ui::theme::PAGE_TITLE).lh(32.0)
-                            })
+                            .font(crate::ui::theme::display(crate::ui::theme::PAGE_TITLE).lh(32.0))
                             .color(p.ink)
                             .wrap()
                             .key("settings-title")
