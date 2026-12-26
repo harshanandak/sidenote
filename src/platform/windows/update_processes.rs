@@ -257,23 +257,26 @@ fn candidate(
     caller: u32,
     name: String,
     inspect: impl FnOnce() -> io::Result<Option<Blocker>>,
+    refresh: impl FnOnce() -> io::Result<Option<String>>,
 ) -> Option<Blocker> {
     if pid == caller {
         return None;
     }
+    let shipped = |name: &str| {
+        SHIPPED_EXECUTABLES
+            .iter()
+            .any(|shipped| same_name(OsStr::new(shipped), OsStr::new(name)))
+    };
     let mut blocker = match inspect() {
         Ok(result) => result?,
-        Err(_)
-            if SHIPPED_EXECUTABLES
-                .iter()
-                .any(|shipped| same_name(OsStr::new(shipped), OsStr::new(&name))) =>
-        {
-            Blocker {
-                name: String::new(),
-                pid,
-                process: None,
-            }
-        }
+        Err(_) if shipped(&name) => Blocker {
+            name: match refresh() {
+                Ok(current) => current.filter(|name| shipped(name))?,
+                Err(_) => name,
+            },
+            pid,
+            process: None,
+        },
         Err(_) => return None,
     };
     blocker.name = blocker
@@ -295,7 +298,16 @@ pub fn snapshot() -> io::Result<Vec<Blocker>> {
         std::process::id(),
         processes()?,
         open_process,
+        current_name,
     ))
+}
+
+/// The name now held by a PID, which may have been reused since the process list was read.
+fn current_name(pid: u32) -> io::Result<Option<String>> {
+    Ok(processes()?
+        .into_iter()
+        .find(|(id, _, _)| *id == pid)
+        .map(|(_, _, name)| name))
 }
 
 fn snapshot_in(
@@ -303,10 +315,19 @@ fn snapshot_in(
     caller: u32,
     entries: impl IntoIterator<Item = (u32, u32, String)>,
     open: impl Fn(u32, u32) -> io::Result<OwnedHandle>,
+    current_name: impl Fn(u32) -> io::Result<Option<String>>,
 ) -> Vec<Blocker> {
     let mut blockers: Vec<_> = entries
         .into_iter()
-        .filter_map(|(pid, _, name)| candidate(pid, caller, name, || inspect(pid, root, &open)))
+        .filter_map(|(pid, _, name)| {
+            candidate(
+                pid,
+                caller,
+                name,
+                || inspect(pid, root, &open),
+                || current_name(pid),
+            )
+        })
         .collect();
     blockers.sort_by_key(|b| (b.pid, b.process.as_ref().map(|(created, _)| *created)));
     blockers
@@ -354,12 +375,7 @@ pub fn format_blockers(blockers: &[Blocker]) -> String {
             } else {
                 ""
             };
-            let name = if b.name.is_empty() {
-                "process"
-            } else {
-                &b.name
-            };
-            format!("{prefix}{name} (PID {})", b.pid)
+            format!("{prefix}{} (PID {})", b.name, b.pid)
         })
         .collect::<Vec<_>>();
     if ordered.len() > BLOCKER_DISPLAY_LIMIT {
@@ -423,6 +439,7 @@ mod tests {
                 (child.id(), caller, "stale-name.exe".into()),
             ],
             open_process,
+            current_name,
         );
         assert_eq!(blockers.len(), 1);
         let blocker = blockers.pop().unwrap();
@@ -446,8 +463,8 @@ mod tests {
             }
         };
         let row = || [(child.id(), caller, "sidenote.exe".into())];
-        assert!(snapshot_in(&other_root, caller, row(), query_only).is_empty());
-        let blocked = snapshot_in(root, caller, row(), denied_wait);
+        assert!(snapshot_in(&other_root, caller, row(), query_only, current_name).is_empty());
+        let blocked = snapshot_in(root, caller, row(), denied_wait, current_name);
         assert_eq!(blocked.len(), 1);
         assert_eq!(
             blocked[0].name,
@@ -474,13 +491,20 @@ mod tests {
                 (4, 1, "sidenote-sync-worker.exe".into()),
             ]
         };
-        let blockers = snapshot_in(root.path(), 1, rows(), denied);
+        let unchanged = |pid: u32| -> io::Result<Option<String>> {
+            Ok(rows()
+                .into_iter()
+                .find(|(id, _, _)| *id == pid)
+                .map(|(_, _, name)| name))
+        };
+        let blockers = snapshot_in(root.path(), 1, rows(), denied, unchanged);
         assert_eq!(blockers.iter().map(|b| b.pid).collect::<Vec<_>>(), [2, 4]);
-        let formatted = format_blockers(&blockers);
-        assert!(formatted.contains("could not inspect process (PID 2)"));
-        assert!(!formatted.contains("SIDENOTE.exe"));
+        assert!(format_blockers(&blockers).contains("could not inspect SIDENOTE.exe (PID 2)"));
         let unavailable_root = root.path().join("missing");
-        assert_eq!(snapshot_in(&unavailable_root, 1, rows(), denied).len(), 2);
+        assert_eq!(
+            snapshot_in(&unavailable_root, 1, rows(), denied, unchanged).len(),
+            2
+        );
     }
 
     #[test]
@@ -565,6 +589,7 @@ mod tests {
                     |_| Err(io::ErrorKind::NotFound.into()),
                 )
             },
+            || unreachable!(),
         );
         let blocker = kept.expect("process inside app folder must not be dropped");
         assert_eq!(blocker.pid, caller);
@@ -584,6 +609,7 @@ mod tests {
                     |_| Err(io::ErrorKind::NotFound.into()),
                 )
             },
+            || unreachable!(),
         );
         assert!(sibling.is_none());
     }
@@ -593,14 +619,23 @@ mod tests {
         let caller = std::process::id();
         let denied = |_, _| Err(io::ErrorKind::PermissionDenied.into());
         let root = Path::new(r"C:\Fabrikam\current");
-        let blockers = snapshot_in(root, 1, [(2, 1, "SIDENOTE.exe".into())], denied);
-        assert_eq!(blockers.len(), 1);
-        assert!(blockers[0].name.is_empty());
-        assert!(blockers[0].process.is_none());
-        let formatted = format_blockers(&blockers);
-        assert!(formatted.contains("could not inspect process (PID 2)"));
-        assert!(!formatted.contains("SIDENOTE.exe"));
-        assert!(!formatted.contains("MCP connection"));
+        let listed = || [(2, 1, "SIDENOTE.exe".into())];
+        let named = |current: fn(u32) -> io::Result<Option<String>>| {
+            snapshot_in(root, 1, listed(), denied, current)
+                .into_iter()
+                .map(|b| b.name)
+                .collect::<Vec<_>>()
+        };
+        assert!(named(|_| Ok(Some("contoso.exe".into()))).is_empty());
+        assert!(named(|_| Ok(None)).is_empty());
+        assert_eq!(
+            named(|_| Ok(Some("sidenote-sync-worker.exe".into()))),
+            ["sidenote-sync-worker.exe"]
+        );
+        assert_eq!(
+            named(|_| Err(io::ErrorKind::PermissionDenied.into())),
+            ["SIDENOTE.exe"]
+        );
 
         let other_app = candidate(
             caller,
@@ -615,6 +650,7 @@ mod tests {
                     |_| Err(io::ErrorKind::NotFound.into()),
                 )
             },
+            || unreachable!(),
         );
         assert!(other_app.is_none());
 
