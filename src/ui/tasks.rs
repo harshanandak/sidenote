@@ -2778,11 +2778,12 @@ fn duplicate_title_details(s: &State, view: &TaskView) -> HashMap<RowId, String>
             .collect();
         let varies: [bool; 4] =
             std::array::from_fn(|column| facts.iter().any(|fact| fact[column] != facts[0][column]));
+        let meeting = flat(meeting);
         let mut seen: HashMap<String, usize> = HashMap::new();
         for (task, own) in tasks.iter().zip(&facts) {
             let mut parts: Vec<&str> = Vec::new();
             if !meeting.is_empty() {
-                parts.push(meeting);
+                parts.push(&meeting);
             }
             for (fact, varies) in own.iter().zip(varies) {
                 if varies {
@@ -3836,11 +3837,12 @@ fn advanced_meta(s: &State, t: &TaskItem, p: Palette) -> El {
         ));
     } else if let Some(m) = s.meetings.iter().find(|m| m.id == t.meeting_id) {
         let id = m.id.clone();
+        let title = flat(&m.title);
         facts = facts.child(meta_fact(
             "Source",
             pressable(
                 roles::SMALL
-                    .wrap(&m.title, p.ink)
+                    .wrap(title.as_str(), p.ink)
                     .grow(1.0)
                     .min_w(0.0)
                     .shrink(),
@@ -3849,7 +3851,7 @@ fn advanced_meta(s: &State, t: &TaskItem, p: Palette) -> El {
             .min_w(0.0)
             .shrink()
             .key(format!("tsrc-meet-{}-{}", t.meeting_id, t.index))
-            .label(format!("Open the meeting {}", m.title))
+            .label(format!("Open the meeting {title}"))
             .radius(corner(5.0))
             .hover(p.chip)
             .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_meeting(&id, tx)),
@@ -3859,7 +3861,7 @@ fn advanced_meta(s: &State, t: &TaskItem, p: Palette) -> El {
         facts = facts.child(meta_fact(
             "Source",
             roles::SMALL
-                .wrap(&t.meeting_title, p.soft)
+                .wrap(flat(&t.meeting_title), p.soft)
                 .grow(1.0)
                 .min_w(0.0)
                 .shrink(),
@@ -4277,6 +4279,7 @@ fn source_link(s: &State, t: &TaskItem, p: Palette) -> El {
         return roles::META.wrap("The meeting is no longer on this computer.", p.soft);
     };
     let id = m.id.clone();
+    let title = flat(&m.title);
     // The shared panel supplies the card-coloured footer and its outline.
     cards::panel(p).child(
         pressable(
@@ -4288,12 +4291,12 @@ fn source_link(s: &State, t: &TaskItem, p: Palette) -> El {
                         .min_w(0.0)
                         .grow(1.0)
                         .gap(2.0)
-                        .child(roles::NAME.line(&m.title, p.ink))
+                        .child(roles::NAME.line(title.as_str(), p.ink))
                         .child(roles::META.wrap("Open meeting", p.soft)),
                 ),
         )
         .key("task-source-link")
-        .label(format!("Open source meeting: {}", m.title))
+        .label(format!("Open source meeting: {title}"))
         .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_meeting(&id, tx)),
     )
 }
@@ -4925,13 +4928,15 @@ fn redo_older_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                 .started
                 .map(|d| d.format("%-d %b %Y").to_string())
                 .unwrap_or_default();
-            menu = menu.item(MenuItem::new(format!("{} ({date})", m.title)).on_select(
-                move |s: &mut State| {
-                    s.tasks.redo_menu = false;
-                    s.tasks.redo_confirm = Some(id.clone());
-                    s.tasks.redo_problem = None;
-                },
-            ));
+            menu = menu.item(
+                MenuItem::new(format!("{} ({date})", flat(&m.title))).on_select(
+                    move |s: &mut State| {
+                        s.tasks.redo_menu = false;
+                        s.tasks.redo_confirm = Some(id.clone());
+                        s.tasks.redo_problem = None;
+                    },
+                ),
+            );
         }
     }
     menu.build(k, layer)
@@ -4966,8 +4971,7 @@ fn redo_older_control(s: &State, _k: &Kit, p: Palette, _layer: &mut Vec<El>) -> 
             .meetings
             .iter()
             .find(|m| m.id == *id)
-            .map(|m| m.title.as_str())
-            .unwrap_or("this meeting");
+            .map_or_else(|| "this meeting".into(), |m| flat(&m.title));
         let id = id.clone();
         out = out.child(super::widgets::banner("Rebuild tasks?", format!("Rebuild tasks for {title}? The transcript, summary and your typed notes go to your agent again. Your changes are kept only when tasks can be matched."), super::widgets::BannerKind::Info, p)
             .child(row().flex_wrap().gaps(8.0, 8.0)
@@ -9859,5 +9863,45 @@ mod tests {
             s.apply_event(event);
         }
         assert_eq!(s.tasks.names, ["Boreal"]);
+    }
+
+    #[test]
+    fn task_meeting_links_and_menus_put_the_title_on_one_line() {
+        use crate::ui::list::{TITLED_MEETING, assert_titles_on_one_line};
+        assert_titles_on_one_line(
+            &[
+                "Supplier catch up",
+                "Open the meeting Supplier catch up",
+                "Open source meeting: Supplier catch up",
+                "Supplier catch up (12 Nov 2026)",
+                "Supplier catch up, copy 2",
+            ],
+            |s| {
+                s.tasks.who = Who::Everyone;
+                s.tasks.redo_menu = true;
+                s.tasks.redo_confirm = Some(TITLED_MEETING.into());
+            },
+            |s, _| {
+                let p = crate::ui::theme::palette(true);
+                let k = crate::ui::theme::kit(&p);
+                let task = &s.tasks.all[0];
+                let gone = TaskItem {
+                    meeting_id: "gone".into(),
+                    ..task.clone()
+                };
+                let mut layer = Vec::new();
+                let menu = redo_older_menu(s, &k, p, &mut layer);
+                let confirm = redo_older_control(s, &k, p, &mut layer);
+                let same = duplicate_title_details(s, &s.tasks.arranged());
+                col()
+                    .child(advanced_meta(s, task, p))
+                    .child(advanced_meta(s, &gone, p))
+                    .child(source_link(s, task, p))
+                    .children(same.into_values().map(|text| roles::META.wrap(text, p.ink)))
+                    .children(confirm)
+                    .child(menu)
+                    .children(layer)
+            },
+        );
     }
 }
