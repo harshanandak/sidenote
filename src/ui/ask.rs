@@ -3430,12 +3430,12 @@ fn overlay_at(
     let token_width = (input_room.max(0.0) / 3.0).min(ORDINARY_ASK_WIDTH / 4.0);
     let project = matches!(s.hub.open, Some(super::nav::HubPage::ProjectDetail))
         && matches!(s.active_scoped_ask(), Some(AskScope::Project(_)));
-    let fits = |room: f32| {
-        rune::text::measure_line_metrics(&ask_label, input_style(), Some(room.max(1.0))).len() == 1
+    let fits = |label: &str, room: f32| {
+        rune::text::measure_line_metrics(label, input_style(), Some(room.max(1.0))).len() == 1
     };
     let room = input_room - Space::X12;
-    let (pill, input_token) = if project && (compact || !fits(room - token_width)) {
-        if !fits(room) {
+    let (pill, input_token) = if project && (compact || !fits(&ask_label, room - token_width)) {
+        if !fits(&ask_label, room) {
             ask_label = "Ask about this project".into();
         }
         let token_row = row()
@@ -3448,9 +3448,14 @@ fn overlay_at(
     } else {
         (pill, scope_token(s, p, token_width))
     };
+    let placeholder = if lead.is_some() && s.ask_current_live() && !fits(&ask_label, room) {
+        "Ask here"
+    } else {
+        ask_label.as_str()
+    };
     let input = TextInput::new(&s.question)
         .plain()
-        .placeholder(format!("\u{2009}{ask_label}"))
+        .placeholder(format!("\u{2009}{placeholder}"))
         .label(ask_label)
         .height(DOCK_BUTTON)
         .animate_edit_layout()
