@@ -1492,7 +1492,10 @@ mod tests {
                 let rect = |key| rt.presented(key).unwrap().0;
                 let (title, page) = (rect("people-title"), rect("people-page"));
                 assert!(title[0] >= page[0] && title[0] < page[0] + page[2]);
-                assert!(title[0] + title[2] <= rect("people-teams")[0]);
+                assert!(
+                    title[0] + title[2] <= page[0] + page[2]
+                        && title[1] + title[3] <= rect("people-grouping")[1]
+                );
                 let (x, y) = rt.find("nav-home").unwrap();
                 rt.pointer_move(x, y);
                 rt.pointer_down(x, y);

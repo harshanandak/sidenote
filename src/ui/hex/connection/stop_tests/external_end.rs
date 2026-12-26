@@ -279,6 +279,7 @@ fn failed_save_retains_ownership_and_retries_only_a_matching_record() {
         let root = core::state_dir();
         let path = root.join("local/meeting-parts").join(format!("{id}.json"));
         let lock = path.with_extension("lock");
+        state.finish_progress();
         fs::remove_file(&lock).unwrap();
         fs::create_dir(&lock).unwrap();
         report(&api, &mut state, "idle", None);
