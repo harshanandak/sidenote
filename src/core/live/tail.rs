@@ -454,41 +454,4 @@ mod tests {
         assert_eq!(bumped_parsed, 0);
         assert_eq!(bumped_rows.len(), 3_060);
     }
-
-    #[test]
-    #[ignore = "benchmark"]
-    fn measure_live_rolling_tail() {
-        use std::hint::black_box;
-
-        let temp = tempfile::tempdir().unwrap();
-        let folder = temp.path();
-        let cache = Mutex::new(Vec::new());
-        let (buf, snapshots) = rolling_fixture(3_000, 60);
-        let names = SpeakerNames::default();
-        let _ = parse_cached_in(&cache, folder, buf.as_bytes());
-
-        let before_start = std::time::Instant::now();
-        let mut expected_last = Vec::new();
-        for snap in &snapshots {
-            expected_last = black_box(super::super::parse_named_rolling(black_box(snap), &names));
-        }
-        let before_ms = before_start.elapsed().as_secs_f64() * 1000.0;
-
-        let after_start = std::time::Instant::now();
-        let mut total_parsed = 0usize;
-        let mut actual_last = Vec::new();
-        for snap in &snapshots {
-            let (rows, parsed) =
-                black_box(parse_cached_in(&cache, folder, black_box(snap.as_bytes())));
-            total_parsed += parsed;
-            actual_last = black_box(rows.into_iter().map(|l| l.label(&names)).collect());
-        }
-        let after_ms = after_start.elapsed().as_secs_f64() * 1000.0;
-
-        assert_eq!(total_parsed, 60);
-        assert_eq!(actual_last, expected_last);
-        eprintln!(
-            "10WH live_rolling_tail 60x appends on 3000-line transcript: before={before_ms:.2}ms (181830 JSON parses) after={after_ms:.2}ms ({total_parsed} JSON parses)"
-        );
-    }
 }
