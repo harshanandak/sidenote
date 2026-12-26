@@ -10,6 +10,7 @@ use rune_kit::{Placement, Popover};
 use sidenote::core::{self, TaskItem, TaskStatus, Urgency};
 use std::{borrow::Cow, collections::BTreeSet, rc::Rc};
 
+const SUMMARY_INDENT: f32 = 16.0;
 const MARKER: f32 = 16.0;
 const POINT_GAP: f32 = 9.0;
 const RAIL_GROUP_CAP: usize = 3;
@@ -521,7 +522,21 @@ fn point(s: &State, pt: &Point, origin: String, timed: bool, p: Palette) -> El {
     let source_key = format!("meeting-source-{origin}");
     let decided = pt.kind == "decided";
     let reply = pt.kind == "response";
-    let ink = if reply { p.body } else { p.ink };
+    let ink = if decided { p.ink } else { p.body };
+    let mark = if reply {
+        el().size(5.0, 5.0).radius(2.5).border(1.0, p.mark)
+    } else {
+        widgets::dot(5.0, p.mark)
+    };
+    let height = READ.style().line_height;
+    let marker =
+        el().size(SUMMARY_INDENT, height)
+            .child(mark.key(format!("meeting-bullet-{origin}")).pin(
+                Some(3.0),
+                Some(10.0 * height / READ.lh),
+                None,
+                None,
+            ));
     let body = (if decided { READ.bold() } else { READ })
         .wrap(&pt.text, ink)
         .key(format!("meeting-point-text-{origin}"))
@@ -530,15 +545,14 @@ fn point(s: &State, pt: &Point, origin: String, timed: bool, p: Palette) -> El {
     let mut line = row()
         .key(key)
         .w_full()
-        .gap(POINT_GAP)
         .py(if reply { 1.0 } else { 2.0 })
-        .pl(if reply { MARKER + POINT_GAP } else { 0.0 })
+        .pl(if reply { SUMMARY_INDENT } else { 0.0 })
         .radius(corner(6.0))
         .items_start()
         // Pointing at the line, or keyboard focus on its time, tints the row and shows the time.
         .hover(p.chip)
         .hover_group()
-        .child(bullet(&pt.kind, &origin, p))
+        .child(marker)
         .child(body.grow(1.0).min_w(0.0));
     if timed && let Some(at) = pt.at.iter().find(|at| core::seconds(at).is_some()) {
         let time = at.clone();
@@ -564,7 +578,7 @@ fn point(s: &State, pt: &Point, origin: String, timed: bool, p: Palette) -> El {
         line = line.child(if super::phone(s) {
             pill.pin(None, Some(3.0), Some(6.0), None)
         } else {
-            pill.mr(6.0)
+            pill.ml(POINT_GAP).mr(6.0)
         });
     }
     if s.back.as_deref() == Some(&origin) {
@@ -2188,16 +2202,66 @@ mod tests {
         let text_x = |key| element(&rt, key).rect[0];
         assert_eq!(
             text_x("meeting-point-text-pt-0-1") - text_x("meeting-point-text-pt-0-0"),
-            25.0
+            16.0
         );
 
         // At this width the reply fits on one line at 13 px and wraps at 13.5 px.
-        rt.set_viewport((370.0, 600.0), 1.0);
+        rt.set_viewport((352.0, 600.0), 1.0);
         rt.update(|s, _| s.sidebar_open.set(false));
         rt.settle_all();
         rt.frame(0.0);
         let reply = element(&rt, "meeting-point-text-pt-0-1");
         assert_eq!(reply.rect[3], 44.0);
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn saved_summary_keeps_markers_on_the_first_line_and_tasks_aligned() {
+        if reading_test_in_parent("saved_summary_keeps_markers_on_the_first_line_and_tasks_aligned")
+        {
+            return;
+        }
+        let id = next_step_fixture(9821, true);
+        let path = core::meetings_dir().join(&id).join("english-summary.json");
+        let mut summary: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        summary["topics"][0]["points"] = serde_json::json!([
+            {"type": "decided", "text": "Bring maps.", "at": ["00:06"]},
+            {"type": "response", "text": "M ".repeat(65)}
+        ]);
+        std::fs::write(path, summary.to_string()).unwrap();
+        for width in [1320.0, 360.0] {
+            let mut rt = reading_page_at(Some(&id), (width, 1200.0), None);
+            rt.update(|s, _| await_next_steps(s));
+            settle_reading(&mut rt);
+            let rect = |key: &str| element(&rt, key).rect;
+            let left = rect("meeting-point-pt-0-0")[0];
+            for (i, indent) in [(0, 16.0), (1, 32.0)] {
+                let text = rect(&format!("meeting-point-text-pt-0-{i}"));
+                let [x, y, w, h] = rect(&format!("meeting-bullet-pt-0-{i}"));
+                assert_eq!(text[0] - left, indent);
+                assert_eq!((x - text[0], y - text[1], w, h), (-13.0, 10.0, 5.0, 5.0));
+            }
+            let [x, _, w, _] = rect("meeting-source-pt-0-0");
+            assert!(x >= left && x + w <= width);
+            assert_eq!(rect("meeting-next-step-state-0")[0], left);
+            assert_eq!(rect("meeting-next-step-owner-0")[0] - left, 25.0);
+            let [x, y, w, h] = rect("meeting-point-text-pt-0-1");
+            assert!(h >= 44.0);
+            let first_glyph = |line: f32| {
+                rt.instances
+                    .iter()
+                    .filter(|g| {
+                        g.params[1] == rune::render::KIND_GLYPH
+                            && (x - 2.0..x + w).contains(&g.rect[0])
+                            && (y + line..y + line + 22.0).contains(&g.rect[1])
+                    })
+                    .map(|g| g.rect[0])
+                    .min_by(f32::total_cmp)
+                    .unwrap()
+            };
+            assert_eq!(first_glyph(0.0), first_glyph(22.0));
+        }
         isolated_process::acknowledge_pass();
     }
 
@@ -2258,7 +2322,7 @@ mod tests {
     fn element(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
         rt.elements()
             .into_iter()
-            .find(|element| element.key.as_deref() == Some(key))
+            .find(|element| !element.exiting && element.key.as_deref() == Some(key))
             .unwrap_or_else(|| panic!("missing {key}"))
     }
 
