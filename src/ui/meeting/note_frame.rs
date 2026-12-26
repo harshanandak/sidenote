@@ -37,19 +37,23 @@ impl NoteFrame<'_> {
         } else {
             self.title_action.self_center()
         };
-        let mut title_text = text(self.title)
-            .font(title_style())
-            .color(p.ink)
-            .wrap()
-            .wrap_anywhere()
-            .max_lines(2)
-            .key(key("title"))
-            .help(self.title)
-            .focusable(true)
-            .tab_index(-1)
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0);
+        let title = text(self.title);
+        let mut title_text = if self.key_prefix == "meeting" {
+            title.font(title_style().lh(31.0)).label(self.title)
+        } else {
+            title.font(title_style())
+        }
+        .color(p.ink)
+        .wrap()
+        .wrap_anywhere()
+        .max_lines(2)
+        .key(key("title"))
+        .help(self.title)
+        .focusable(true)
+        .tab_index(-1)
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0);
         if let Some(overhang) = self.back_overhang {
             title_text = title_text.ml(overhang - (Size::NAV + Space::X8));
         }
@@ -250,8 +254,8 @@ mod tests {
                     (left, pane[2] - 32.0, 48.0, left, left + 38.0)
                 };
                 let more_x = left + content_width - 28.0;
-                let view_y = title_y + 32.0 + 4.0 + 20.0 + 14.0;
-                let status_y = view_y + 28.0;
+                let view_y = title_y + 31.0 + 4.0 + 20.0 + 14.0;
+                let status_y = view_y + 26.0;
                 let status = [left, status_y, content_width, status_height];
                 let (header_x, header_width) = if desktop {
                     (left - 38.0, content_width + 38.0)
@@ -274,35 +278,35 @@ mod tests {
                             status_y + status_height + 16.0 - 48.0,
                         ],
                     ),
-                    ("meeting-title-row", [row_x, title_y, row_w, 32.0]),
+                    ("meeting-title-row", [row_x, title_y, row_w, 31.0]),
                     ("meeting-back", [back_x, title_y + 1.0, 30.0, 30.0]),
                     (
                         "meeting-title",
-                        [title_x, title_y, more_x - title_x - 8.0, 32.0],
+                        [title_x, title_y, more_x - title_x - 8.0, 31.0],
                     ),
                     (
                         "meeting-facts-row",
-                        [left, title_y + 36.0, content_width, 20.0],
+                        [left, title_y + 35.0, content_width, 20.0],
                     ),
-                    ("meeting-view-row", [left, view_y, content_width, 28.0]),
+                    ("meeting-view-row", [left, view_y, content_width, 26.0]),
                     ("meeting-status-slot", status),
                 ] {
                     assert_eq!(rect(key), expected, "{width}, {stamp}: {key}");
                 }
-                let more_y = title_y + if desktop { 2.0 } else { 0.0 };
+                let more_y = title_y + if desktop { (31.0 - 28.0) / 2.0 } else { 0.0 };
                 assert_eq!(
                     rect(&format!("more-meeting-{id}-button")),
                     [more_x, more_y, 28.0, 28.0]
                 );
                 let view = rect("meeting-view");
-                assert_eq!((view[0], view[1], view[3]), (left, view_y, 28.0));
+                assert_eq!((view[0], view[1], view[3]), (left, view_y, 26.0));
                 assert!(rt.find("segment1").is_none());
                 assert!(rt.find("meeting-view-label-1").is_none());
                 let label_width: f32 = [0, 2]
                     .into_iter()
                     .map(|index| rect(&format!("meeting-view-label-{index}"))[2])
                     .sum();
-                let view_width = label_width + 2.0 * 24.0 + 4.0 + 2.0;
+                let view_width = label_width + 2.0 * 20.0 + 4.0 + 1.0;
                 assert!((view[2] - view_width).abs() < 0.01, "{width}: {view:?}");
 
                 if status_height > 0.0 {

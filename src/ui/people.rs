@@ -5,7 +5,7 @@ use super::kit::segmented::{SegmentedVariant, segment, segment_label, segmented_
 use super::kit::tabs::{tab, tabs_row};
 use super::kit::tokens::{Elevation, Motion, Radius, Size, Space};
 use super::widgets::{
-    ButtonRole, COLUMN, SIDE_GUTTER, button, pressable, spaced_caps,
+    COLUMN, SIDE_GUTTER, pressable, spaced_caps,
     state::{empty_state, error_state, loading_state},
     wide_page_shell_with_outset,
 };
@@ -29,6 +29,13 @@ use std::path::Path;
 
 #[cfg(test)]
 mod fixture;
+
+#[cfg(test)]
+pub(super) fn tap_menu_item(rt: &mut rune::Runtime<State>, key: &str) {
+    fixture::tap(rt, "people-grouping");
+    fixture::tap(rt, key);
+}
+
 mod pane;
 
 #[cfg(all(test, feature = "tear-model"))]
@@ -54,7 +61,6 @@ const MEETINGS_CELL: f32 = 46.0;
 const TASKS_CELL: f32 = 46.0;
 const LAST_SEEN_CELL: f32 = 56.0;
 const OPEN_CELL: f32 = 30.0;
-const HEADER_ROW_AT: f32 = 480.0;
 // The saved Our team and External tabs are 0 and 1. The retired import tab was 2.
 const EVERYONE: usize = 3;
 pub(super) const TO_CONFIRM: usize = 4;
@@ -98,6 +104,7 @@ pub struct TeamExpansion {
     folded: bool,
 }
 pub struct PeopleUi {
+    roster_cache: std::cell::RefCell<Option<Box<CachedRoster>>>,
     history_pages: std::cell::RefCell<pane::HistoryPages>,
     pub affiliations: core::people::Affiliations,
     pub tab: usize,
@@ -163,6 +170,7 @@ impl PeopleUi {
     ) -> Self {
         let notice = meetings.and_then(|meetings| freeze(root, meetings, prefs, config));
         Self {
+            roster_cache: Default::default(),
             history_pages: Default::default(),
             affiliations: core::people::Affiliations::identity(config),
             tab: prefs
@@ -632,13 +640,18 @@ pub fn person_row(
             None => {}
         }
     }
-    let size = if on_people_page { 24.0 } else { 34.0 };
+    let (avatar_name, size) = if on_people_page {
+        let first = person.name.split_whitespace().next();
+        (first.unwrap_or_default(), 24.0)
+    } else {
+        (person.name.as_str(), 34.0)
+    };
     let identity = row()
         .min_w(if compact { 190.0 } else { PERSON_MIN })
         .grow(1.0)
         .gap(Space::X12)
         .items_center()
-        .child(avatar_sized(&person.name, size, p))
+        .child(avatar_sized(avatar_name, size, p))
         .child(name);
     let date = person
         .last_seen
@@ -827,6 +840,7 @@ impl Grouping {
         match self {
             Self::Team => match &person.team {
                 Some(team) => (0, &team.name, team_group_key(&team.id, &team.name)),
+                None if s.people.tab == 1 => (1, "External", UNASSIGNED_KEY.into()),
                 None => (1, UNASSIGNED_LABEL, UNASSIGNED_KEY.into()),
             },
             Self::Organization => {
@@ -953,37 +967,37 @@ fn tabs(s: &State, p: Palette, people: &[Person]) -> El {
 
 fn manage_actions(s: &State, p: Palette) -> El {
     let teams_open = s.people.teams_open || s.people.team_editor.is_some();
-    let manage_teams = button("Teams", "people-teams", ButtonRole::Ghost, p)
-        .expanded(teams_open)
+    let toggle = move |s: &mut State, tx: &mut rune::Tx| {
+        if s.edit_busy {
+            return;
+        }
+        s.more_menu = None;
+        if teams_open {
+            teams::cancel(s);
+        }
+        s.people.teams_open = !teams_open;
+        tx.focus("people-grouping", tx.by_keys());
+    };
+    let companies = |s: &mut State, _: &mut rune::Tx| {
+        s.more_menu = None;
+        s.open_company(None);
+    };
+    col()
         .child(
-            icons::draw(
-                if teams_open {
-                    &icons::CHEVRON_DOWN
-                } else {
-                    &icons::CHEVRON_RIGHT
-                },
-                icons::INLINE,
-                p.soft,
-            )
-            .a11y_hidden(),
+            menu_row("Teams", p, None, None, None)
+                .key("people-teams")
+                .expanded(teams_open)
+                .button_disabled(s.edit_busy)
+                .on_press(toggle)
+                .on_key(plain_enter(toggle)),
         )
-        .button_disabled(s.edit_busy)
-        .on_press(move |s: &mut State| {
-            if teams_open {
-                teams::cancel(s);
-            }
-            s.people.teams_open = !teams_open;
-        });
-    row()
-        .key("people-actions")
-        .items_center()
-        .gap(Space::X12)
-        .flex_wrap()
-        .child(manage_teams)
-        .children((s.people.tab != 0).then(|| {
-            button("All companies", "people-companies", ButtonRole::Ghost, p)
-                .on_press(|s: &mut State| s.open_company(None))
-        }))
+        .child(
+            menu_row("All companies", p, None, None, None)
+                .key("people-companies")
+                .on_press(companies)
+                .on_key(plain_enter(companies)),
+        )
+        .child(menu_separator(p))
 }
 
 const CONFIRM_NAME: roles::Role = roles::Role {
@@ -1228,7 +1242,6 @@ fn list(
     let tab = s.people.tab;
     let body = held.filter(|room| open || *room >= COLUMN);
     let compact = body.map_or(width, |room| room + 2.0 * SIDE_GUTTER) < COLUMN + 2.0 * SIDE_GUTTER;
-    let head_w = held.map_or(width, |room| room + 2.0 * SIDE_GUTTER);
     let query = core::normalize_search_text(&s.people.search.text);
     let filtered = filtered_people(s, people, tab, &query);
     let count = filtered.len();
@@ -1256,48 +1269,20 @@ fn list(
         .font(display(PAGE_TITLE).lh(32.0))
         .color(p.ink)
         .wrap();
-    let narrow = s.narrow.get() || head_w < HEADER_ROW_AT;
-    let new_note = super::list::new_note("people-new", p, narrow);
-    let head = if head_w < HEADER_ROW_AT {
-        let title_row = row()
-            .key("people-title-row")
-            .w_full()
-            .items_center()
-            .gap(Space::X8)
-            .child(title.grow(1.0).min_w(Space::X0))
-            .child(new_note);
-        let title_stack = col()
-            .key("screen-header")
-            .child(title_row)
-            .child(meta.mt(Space::X4));
-        col()
-            .w_full()
-            .child(title_stack)
-            .child(manage_actions(s, p).mt(Space::X8))
-    } else {
-        let title_stack = col()
-            .key("screen-header")
-            .child(title)
-            .child(meta.mt(Space::X4));
-        row()
-            .w_full()
-            .flex_wrap()
-            .gap(Space::X12)
-            .items_start()
-            .child(title_stack.grow(1.0).min_w(Space::X0))
-            .child(
-                row()
-                    .items_center()
-                    .gap(Space::X12)
-                    .flex_wrap()
-                    .child(manage_actions(s, p))
-                    .child(new_note),
-            )
-    };
+    let head = col()
+        .key("screen-header")
+        .w_full()
+        .items_start()
+        .child(title)
+        .child(meta.key("people-meta").mt(3.0))
+        .children(
+            (!nav::shows_titlebar_new(s))
+                .then(|| super::list::new_note("people-new", p, s.narrow.get())),
+        );
     let head = head.max_w(held.unwrap_or(Size::PAGE_MAX));
     let doc = col()
         .px(Space::X10)
-        .pt(22.0)
+        .pt(Space::X8)
         .pb(32.0)
         .child(head.mb(Space::X14))
         .child(section(
@@ -1324,7 +1309,100 @@ pub(super) fn waiting_count(s: &State) -> usize {
     if !s.config.ask_when_unsure {
         return 0;
     }
-    roster(s).iter().filter(|person| person.suggested).count()
+    cached_roster(s)
+        .iter()
+        .filter(|person| person.suggested)
+        .count()
+}
+
+struct RosterMeeting {
+    id: String,
+    device: Option<String>,
+    started: Option<chrono::DateTime<chrono::Local>>,
+    people: Vec<String>,
+}
+
+struct CachedRoster {
+    meetings: Vec<RosterMeeting>,
+    owners: Vec<String>,
+    teams: Vec<core::Team>,
+    existing: Option<BTreeSet<String>>,
+    since: Option<i64>,
+    sides: BTreeMap<String, Side>,
+    affiliations: core::people::Affiliations,
+    domains: Vec<String>,
+    links: BTreeMap<String, core::companies::PersonLink>,
+    people: std::rc::Rc<[Person]>,
+}
+
+fn open_owners(s: &State) -> impl Iterator<Item = &String> {
+    s.tasks
+        .all
+        .iter()
+        .filter(|t| !t.done)
+        .filter_map(|t| t.owner.as_ref())
+}
+
+impl CachedRoster {
+    fn matches(&self, s: &State) -> bool {
+        let prefs = &s.people.prefs;
+        self.since == prefs.people_since_ms
+            && self.existing == prefs.people_existing_meetings
+            && self.sides == prefs.people_sides
+            && self.domains == s.config.team_domains
+            && self.links == s.companies.data.catalog.people
+            && self.teams == s.tasks.teams.teams
+            && self.affiliations == s.people.affiliations
+            && self.meetings.len() == s.meetings.len()
+            && self.meetings.iter().zip(&s.meetings).all(|(old, m)| {
+                old.id == m.id
+                    && old.device == m.device
+                    && old.started == m.started
+                    && old.started.map(|d| d.date_naive()) == m.started.map(|d| d.date_naive())
+                    && old.people == m.summary.people
+            })
+            && self.owners.iter().eq(open_owners(s))
+    }
+}
+
+fn cached_roster(s: &State) -> std::rc::Rc<[Person]> {
+    cached_roster_with(s, roster)
+}
+
+fn cached_roster_with(
+    s: &State,
+    build: impl FnOnce(&State) -> Vec<Person>,
+) -> std::rc::Rc<[Person]> {
+    let mut slot = s.people.roster_cache.borrow_mut();
+    if let Some(cache) = slot.as_ref()
+        && cache.matches(s)
+    {
+        return cache.people.clone();
+    }
+    let people: std::rc::Rc<[Person]> = build(s).into();
+    let prefs = &s.people.prefs;
+    *slot = Some(Box::new(CachedRoster {
+        meetings: s
+            .meetings
+            .iter()
+            .map(|m| RosterMeeting {
+                id: m.id.clone(),
+                device: m.device.clone(),
+                started: m.started,
+                people: m.summary.people.clone(),
+            })
+            .collect(),
+        owners: open_owners(s).cloned().collect(),
+        teams: s.tasks.teams.teams.clone(),
+        existing: prefs.people_existing_meetings.clone(),
+        since: prefs.people_since_ms,
+        sides: prefs.people_sides.clone(),
+        affiliations: s.people.affiliations.clone(),
+        domains: s.config.team_domains.clone(),
+        links: s.companies.data.catalog.people.clone(),
+        people: people.clone(),
+    }));
+    people
 }
 
 pub(super) fn roster_for(
@@ -1370,7 +1448,7 @@ fn section<'a>(
     let label = format!("Group: {}", s.people.grouping.label());
     let open = s.more_menu.as_deref() == Some("people-group-menu");
     if open {
-        let mut menu = col();
+        let mut menu = manage_actions(s, p);
         for (choice, name) in Grouping::OPTIONS {
             let select = move |s: &mut State, tx: &mut rune::Tx| {
                 s.people.grouping = choice;
@@ -1444,8 +1522,8 @@ fn section<'a>(
     let controls = controls
         .child(tabs)
         .child(rune::el().grow(1.0))
-        .child(search_input)
-        .child(group);
+        .child(group)
+        .child(search_input);
     let unsure: Vec<_> = if s.config.ask_when_unsure {
         people.iter().filter(|person| person.suggested).collect()
     } else {
@@ -1602,7 +1680,18 @@ fn section<'a>(
                                 12.0,
                                 p.faint,
                             ))
-                            .child(roles::CAPTION.line(display.to_uppercase(), p.ink).shrink())
+                            .child(
+                                roles::CAPTION
+                                    .line(
+                                        if key == UNASSIGNED_KEY {
+                                            display.clone()
+                                        } else {
+                                            display.to_uppercase()
+                                        },
+                                        p.ink,
+                                    )
+                                    .shrink(),
+                            )
                             .child(roles::META.line(group.len().to_string(), p.faint)),
                     )
                     .mx(-Space::X6)
@@ -1640,7 +1729,7 @@ fn section<'a>(
                             .px(Space::X6)
                             .radius(Radius::ROW)
                             .hover(p.chip)
-                            .child(roles::CONTROL.line(label.clone(), p.soft)),
+                            .child(roles::CONTROL.line(label.clone(), p.link.unwrap_or(p.ink))),
                     )
                     .key(&button_key)
                     .label(label)
@@ -1729,6 +1818,7 @@ mod tests {
             data.meetings = s.meetings.clone();
             data.profile = None;
             s.apply_event(Event::Refreshed(crate::ui::refresh::Result {
+                transcript: None,
                 generation: crate::ui::mutation_generation(),
                 options,
                 data: Some(Box::new(data)),
@@ -2601,7 +2691,7 @@ mod tests {
         for rect in [tabs, search] {
             assert!(((rect[1] + rect[3] / 2.0) - (group[1] + group[3] / 2.0)).abs() < 1.0);
         }
-        assert!(tabs[0] + tabs[2] <= search[0] && search[0] + search[2] <= group[0]);
+        assert!(tabs[0] + tabs[2] <= group[0] && group[0] + group[2] <= search[0]);
         rt.update(|s, _| {
             s.people.grouping = Grouping::Meetings;
             s.people.search = TextEdit::new("Design Person 30");
@@ -2984,7 +3074,7 @@ mod tests {
             "TASKS",
             "DELIVERY",
             "DESIGN",
-            "UNASSIGNED (NO TEAM)",
+            "Unassigned (no team)",
         ] {
             assert!(
                 elements.iter().any(|e| e.text.as_deref() == Some(text)),
@@ -3011,9 +3101,11 @@ mod tests {
         press(&mut rt, "settings-tab-3", Key::Text(" ".into()));
         assert_eq!(rt.state.people.tab, EVERYONE);
         step(&mut rt, Key::Tab);
-        focus(&rt, "Search people");
-        step(&mut rt, Key::Tab);
         focus(&rt, "Group: Team");
+        step(&mut rt, Key::Tab);
+        focus(&rt, "Search people");
+        rt.update(|_, tx| tx.focus("people-grouping", true));
+        settle(&mut rt);
         let checked = |rt: &Runtime<State>, id: &str| {
             rt.accessibility_tree()
                 .nodes
@@ -3034,7 +3126,7 @@ mod tests {
             assert!(rt.find(id).is_some());
         }
         assert_eq!(rt.state.people.grouping, Grouping::None);
-        tap(&mut rt, "people-companies");
+        crate::ui::people::tap_menu_item(&mut rt, "people-companies");
         assert!(rt.state.companies.open);
         step(&mut rt, Key::Escape);
         assert!(rt.find("people-roster").is_some());
@@ -3042,6 +3134,28 @@ mod tests {
         let prefs = core::UiPrefs::load(&rt.state.store.root);
         assert_eq!(prefs.settings_tabs.get("People"), Some(&EVERYONE));
         isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn people_management_menu_supports_keyboard_and_returns_focus() {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.on_key = Some(crate::ui::on_key);
+        rt.set_tab_visits_controls(true);
+        for open in [true, false] {
+            press(&mut rt, "people-grouping", Key::Enter);
+            step(&mut rt, Key::Home);
+            assert_eq!(visible_focus(&rt).label.as_deref(), Some("Teams"));
+            step(&mut rt, Key::Enter);
+            assert_eq!(rt.find("team-add").is_some(), open);
+            assert!(fixture::focused(&rt, "people-grouping"));
+        }
+        step(&mut rt, Key::Enter);
+        step(&mut rt, Key::Home);
+        step(&mut rt, Key::Down);
+        assert_eq!(visible_focus(&rt).label.as_deref(), Some("All companies"));
+        step(&mut rt, Key::Enter);
+        assert!(rt.state.companies.open);
+        assert!(rt.find("companies-title").is_some());
     }
 
     #[test]
@@ -3071,7 +3185,7 @@ mod tests {
                     .all(|e| e.rect[0] >= 0.0 && e.rect[0] + e.rect[2] <= width)
             );
             assert!(rt.find("team-add").is_none());
-            tap(&mut rt, "people-teams");
+            crate::ui::people::tap_menu_item(&mut rt, "people-teams");
             assert!(rt.find("team-add").is_some());
             rt.update(|s, _| {
                 s.tasks.teams.teams[0].name = "Research".into();
@@ -3091,6 +3205,22 @@ mod tests {
             assert!(rt.find("people-group-unassigned").is_some());
             assert!(rt.find("person-tamsin vale").is_some());
         }
+    }
+
+    #[test]
+    fn external_people_without_a_team_use_the_tab_label() {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| {
+            s.people
+                .prefs
+                .people_sides
+                .insert("tamsin vale".into(), Side::External);
+            s.open_people_tab(1);
+        });
+        settle(&mut rt);
+        let heading = header_texts(&rt, "people-group-unassigned");
+        assert_eq!(heading[0], "External");
+        assert!(rt.find("person-tamsin vale").is_some());
     }
 
     #[test]
@@ -3116,7 +3246,11 @@ mod tests {
             ] {
                 assert_eq!(
                     header_texts(&rt, key),
-                    texts.map(str::to_uppercase),
+                    if key == "people-group-unassigned" {
+                        texts.map(str::to_owned)
+                    } else {
+                        texts.map(str::to_uppercase)
+                    },
                     "{key}"
                 );
             }
@@ -3185,6 +3319,10 @@ mod tests {
             .find(|e| e.path.starts_with(&prefix) && e.rect[2] == 24.0 && e.rect[3] == 24.0)
             .expect("first avatar");
         assert_eq!(avatar.rect[0], title_x);
+        let avatar_prefix = format!("{}/", avatar.path);
+        assert!(elements.iter().any(|e| {
+            !e.exiting && e.path.starts_with(&avatar_prefix) && e.text.as_deref() == Some("D")
+        }));
         let first = rect("person-delivery person 00");
         let second = rect("person-delivery person 01");
         assert_eq!(first[3], 36.0);
@@ -3368,6 +3506,18 @@ mod tests {
                 .unwrap();
             assert_eq!(button.role, "button");
             assert_eq!(button.label.as_deref(), Some(label));
+            let dark = rt
+                .state
+                .theme_mode
+                .is_dark(rune::Env::default().system_dark);
+            let p = crate::ui::page_palette(&rt.state, dark);
+            let prefix = format!("{}/", button.path);
+            assert!(rt.elements().iter().any(|e| {
+                !e.exiting
+                    && e.path.starts_with(&prefix)
+                    && e.text.as_deref() == Some(label)
+                    && e.text_color == Some(p.link.unwrap_or(p.ink))
+            }));
             assert_eq!(button.rect[3], 30.0);
             assert!(button.rect[2] < Size::SEARCH_W);
         };
@@ -3735,11 +3885,12 @@ mod tests {
     }
 
     #[test]
-    fn people_new_note_shows_once_and_invokes_ctrl_n() {
+    fn people_header_fits_and_the_only_new_note_reports_listener_status() {
         use rune::{Key, KeyEvent, Mods};
         use sidenote::core::ThemeMode;
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
-            for width in [1280.0, 390.0] {
+            let mut desktop = None;
+            for width in [1320.0, 1280.0, 390.0, 360.0] {
                 let mut rt = fixture(width, 900.0);
                 rt.update(|s, _| {
                     s.theme_mode = mode;
@@ -3751,19 +3902,44 @@ mod tests {
                 let matches = rt
                     .elements()
                     .into_iter()
-                    .filter(|e| e.key.as_deref() == Some("people-new"))
+                    .filter(|e| {
+                        e.role == "button"
+                            && e.label
+                                .as_deref()
+                                .is_some_and(|label| label.starts_with("New note"))
+                    })
                     .count();
                 assert_eq!(matches, 1, "mode={mode:?} width={width}");
-                let btn = rt.presented("people-new").unwrap().0;
+                let btn = rt.presented(nav::TITLEBAR_NEW_MEETING).unwrap().0;
                 assert!(btn[2] > 0.0 && btn[3] > 0.0);
                 assert!(btn[0] + btn[2] <= width + 0.5);
-                if width < HEADER_ROW_AT {
-                    let title = rt.presented("people-title").unwrap().0;
-                    assert!(title[0] + title[2] <= btn[0] + 0.5);
-                } else {
-                    let actions = rt.presented("people-actions").unwrap().0;
-                    assert!(actions[0] + actions[2] <= btn[0] + 0.5);
+                let keys = [
+                    "people-title",
+                    "people-meta",
+                    "settings-tab-3",
+                    "settings-tab-0",
+                    "settings-tab-1",
+                    "settings-tab-4",
+                    "people-grouping",
+                    "people-search",
+                ];
+                let sizes = keys.map(|key| {
+                    let [_, _, w, h] = rt.presented(key).unwrap().0;
+                    [w.round(), h.round()]
+                });
+                assert_eq!(*desktop.get_or_insert(sizes), sizes, "header at {width}");
+                for key in keys {
+                    let [x, y, w, h] = rt.presented(key).unwrap().0;
+                    assert!(
+                        x >= 0.0
+                            && x + w <= width + 0.5
+                            && w > 0.0
+                            && h > 0.0
+                            && y >= btn[1] + btn[3] - 0.5,
+                        "{key} at {width}"
+                    );
                 }
+                assert_eq!(rt.presented("people-search").unwrap().0[2], 170.0);
             }
         }
         for trigger in [None, Some(Key::Enter), Some(Key::Text(" ".into()))] {
@@ -3782,9 +3958,9 @@ mod tests {
             rt.settle_all();
             rt.frame(0.0);
             match trigger {
-                None => tap(&mut rt, "people-new"),
+                None => tap(&mut rt, nav::TITLEBAR_NEW_MEETING),
                 Some(ref k) => {
-                    rt.update(|_, tx| tx.focus("people-new", true));
+                    rt.update(|_, tx| tx.focus(nav::TITLEBAR_NEW_MEETING, true));
                     rt.key(KeyEvent {
                         key: k.clone(),
                         mods: Mods::default(),
@@ -3796,8 +3972,11 @@ mod tests {
             assert!(rt.state.more_menu.is_none());
             assert!(rt.find("notes-new-actions-menu").is_none());
             assert_eq!(
-                rt.state.toast.as_ref().map(|(text, _)| text.as_str()),
-                Some("Checking the meeting listener"),
+                rt.elements()
+                    .iter()
+                    .filter(|e| e.text.as_deref() == Some("Checking the meeting listener"))
+                    .count(),
+                1,
                 "trigger={trigger:?}"
             );
             assert!(!rt.state.hex_record_busy() && !rt.state.on_live());

@@ -432,12 +432,13 @@ fn request(
         WINHTTP_FLAG_SECURE
     };
     let start = clock();
-    let default = start.saturating_add(15_000);
+    let upload = call.method == "PUT";
+    let default = start.saturating_add(if upload { 105_000 } else { 15_000 });
     let deadline = call
         .deadline
         .map_or(default, |deadline| deadline.at_ms.min(default));
-    let timeout = || {
-        let ms = deadline.saturating_sub(clock()).clamp(0, 5000);
+    let timeout = |cap| {
+        let ms = deadline.saturating_sub(clock()).clamp(0, cap);
         (ms > 0).then_some(ms as i32)
     };
     // These buffers outlive the synchronous calls; each handle is closed in reverse order.
@@ -450,8 +451,9 @@ fn request(
             ptr::null(),
             0,
         ))?;
-        let ms = timeout()?;
-        if WinHttpSetTimeouts(session.0.as_ptr(), ms, ms, ms, ms) == 0 {
+        let ms = timeout(5000)?;
+        let send_ms = if upload { timeout(100_000)? } else { ms };
+        if WinHttpSetTimeouts(session.0.as_ptr(), ms, ms, send_ms, ms) == 0 {
             return None;
         }
         let connection = handle(WinHttpConnect(
@@ -495,7 +497,7 @@ fn request(
         {
             return None;
         }
-        let ms = timeout()?;
+        let ms = timeout(if upload { 100_000 } else { 5000 })?;
         if WinHttpSetTimeouts(raw, ms, ms, ms, ms) == 0
             || WinHttpReceiveResponse(raw, ptr::null_mut()) == 0
             || clock() >= deadline
@@ -520,7 +522,7 @@ fn request(
         let mut bytes = Zeroizing::new([0u8; 4096]);
         loop {
             let mut read = 0;
-            let ms = timeout()?;
+            let ms = timeout(5000)?;
             if WinHttpSetTimeouts(raw, ms, ms, ms, ms) == 0
                 || WinHttpReadData(
                     raw,

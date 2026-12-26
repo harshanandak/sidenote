@@ -17,7 +17,7 @@ concurrency:
 env:
   CARGO_PROFILE_DEV_DEBUG: '0'
   # Bump when build settings or the workload of a cache job change.
-  CARGO_CACHE_SCHEMA: v6
+  CARGO_CACHE_SCHEMA: v7
   VAD_WAV_URL: https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/test_silero_vad.wav
   VAD_WAV_SHA256: 89f17d9c94c4b31eb320f424628bcbc920abaddbee6e2760fd868bfb1d9a2e47
   ORT_TARBALL_URL: https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/sherpa-onnx-v2.0.1-linux-x64-shared-no-tts.tar.bz2
@@ -372,12 +372,15 @@ jobs:
           retention-days: 7
       # The stable-asr shard is the single writer for the shared Linux cache key;
       # the other shards stay restore-only so they cannot race the save.
-      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
-        if: >-
+      - name: Prune Cargo cache
+        if: &linux-cache-writer >-
           success() && github.event_name == 'push' &&
           github.ref == 'refs/heads/main' &&
           steps.cargo-cache.outputs.cache-hit != 'true' &&
           matrix.shard == 'stable-asr'
+        run: python3 -I tools/ci_prune_cargo.py
+      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        if: *linux-cache-writer
         with:
           path: *cargo-cache-paths
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
@@ -431,6 +434,7 @@ jobs:
         run: ./tools/dependency_notices_proof.ps1
       - shell: pwsh
         run: ./tools/idle_soak_proof.ps1
+      - run: python3 -I tools/ci_prune_cargo.py --self-test
       - name: Check CI cache and queue contract
         run: |
           python3 -m venv "$RUNNER_TEMP/ci-cache-contract"
@@ -806,6 +810,9 @@ jobs:
           cargo clippy --workspace --locked --all-targets --features dev,asr-runtime -- -D warnings
       # The library-asr shard is the single writer for the shared Windows cache key;
       # the other shards stay restore-only so they cannot race the save.
+      - name: Prune Cargo cache
+        if: *windows-cache-writer
+        run: python -I tools/ci_prune_cargo.py
       - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         if: *windows-cache-writer
         with:
@@ -897,11 +904,15 @@ jobs:
           $expected = @($source -match '^\s*#\[test\]').Count - @($source -match '^\s*#\[ignore\b').Count
           $passed = ($output | Select-String '^test result: ok\. (\d+) passed' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value } | Measure-Object -Sum).Sum
           if ($expected -lt 1 -or $passed -lt $expected) { throw "sidenote-asr ran $passed tests; its source has $expected" }
-      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
-        if: >-
+      - name: Prune Cargo cache
+        if: &windows-asr-msvc-cache-writer >-
           success() && github.event_name == 'push' &&
           github.ref == 'refs/heads/main' &&
           steps.cargo-cache.outputs.cache-hit != 'true'
+        working-directory: source
+        run: python -I tools/ci_prune_cargo.py
+      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        if: *windows-asr-msvc-cache-writer
         with:
           path: |
             ~/.cargo/registry

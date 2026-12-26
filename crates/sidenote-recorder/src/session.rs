@@ -3391,6 +3391,37 @@ mod tests {
     }
 
     #[test]
+    fn recovery_saves_warnings_before_publishing_and_retries_without_text() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = abandoned(root.path());
+        let dir = folder.path();
+        let mut m = read_manifest(dir);
+        m.extra.insert("sidenote_recorder".into(), true.into());
+        folder.write_manifest(&m).unwrap();
+        fs::write(dir.join("system.wav"), [7; 100]).unwrap();
+        let blocker = dir.join("transcript.ndjson.tmp");
+        fs::create_dir(&blocker).unwrap();
+        recover_fixture(root.path());
+        let pending = read_manifest(dir);
+        assert_eq!(pending.status, MeetingStatus::Transcribing);
+        assert!(
+            pending.extra["transcription_warnings"]
+                .to_string()
+                .contains("system.wav")
+        );
+        assert!(!dir.join("transcript.ndjson").exists());
+        fs::remove_dir(blocker).unwrap();
+        recover_fixture(root.path());
+        let complete = read_manifest(dir);
+        assert_eq!(complete.status, MeetingStatus::Complete);
+        assert_eq!(
+            complete.extra["transcription_warnings"],
+            pending.extra["transcription_warnings"]
+        );
+        assert!(dir.join("transcript.ndjson").is_file());
+    }
+
+    #[test]
     fn recovery_uses_only_the_healthy_track_in_a_marked_recording() {
         let root = tempfile::tempdir().unwrap();
         let folder = abandoned(root.path());

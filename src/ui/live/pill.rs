@@ -469,6 +469,11 @@ pub(super) fn view(
     } else {
         ""
     };
+    let announcement = if status == RecordingStatus::Recording && time_label.is_empty() {
+        format!("Recording · {elapsed}")
+    } else {
+        time_label.to_owned()
+    };
     let time = text(elapsed)
         .key("recording-pill-time")
         .font(style)
@@ -477,7 +482,7 @@ pub(super) fn view(
             RecordingStatus::Unknown => p.warn,
             _ => p.soft,
         })
-        .label(time_label)
+        .label(announcement)
         .help(time_label)
         .preserve_focus_on_press(true);
     let time = match tap {

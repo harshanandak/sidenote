@@ -417,6 +417,33 @@ fn a_relay_error_shows_only_on_sync() {
 }
 
 #[test]
+fn a_failed_relay_switch_still_warns_when_returning_to_sync() {
+    if !Page::Sync.visible(CHANNEL) {
+        return;
+    }
+    const ERROR: &str = "Could not save relay preview settings.";
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("local")).unwrap();
+    std::fs::write(root.path().join("local/relay"), b"blocked").unwrap();
+    let mut rt = open_page(Page::Sync, 0, (1280.0, 3000.0));
+    rt.update(|s, _| s.store.root = root.path().to_path_buf());
+    settle(&mut rt);
+    assert!(!says(&rt, ERROR));
+    tap_appearance(&mut rt, "relay-preview-toggle");
+    assert!(says(&rt, ERROR));
+
+    rt.update(|s, _| navigate(s, Page::Appearance, 0));
+    settle(&mut rt);
+    assert_eq!(active(&rt.state), (Page::Appearance, 0));
+    assert!(!says(&rt, ERROR));
+
+    rt.update(|s, _| navigate(s, Page::Sync, 0));
+    settle(&mut rt);
+    assert_eq!(active(&rt.state), (Page::Sync, 0));
+    assert!(says(&rt, ERROR));
+}
+
+#[test]
 fn a_recorder_problem_names_what_failed() {
     crate::test_paths::isolate();
     let s = State::new();

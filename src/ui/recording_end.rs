@@ -72,7 +72,9 @@ pub(super) fn reconcile_accepted_status(state: &mut State, sent: Instant) {
     if !ended || status.protocol != PROTOCOL {
         return;
     }
-    match meeting_parts::end_in_hex(&core::state_dir(), id, part) {
+    let (id, part) = (id.to_owned(), part.to_owned());
+    state.finish_progress();
+    match meeting_parts::end_in_hex(&core::state_dir(), &id, &part) {
         Ok(Some(saved)) => {
             state.apply_hex_recording_end(saved);
             state.hex.error.take_if(|error| *error == SAVE_ERROR);

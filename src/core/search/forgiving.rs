@@ -32,10 +32,12 @@ impl Term {
         if word.starts_with(&self.spelling) {
             return Some((1, 0));
         }
-        if self.limit == 0
-            || word.chars().count().abs_diff(self.letters.len()) > self.limit
-            || word.chars().any(char::is_numeric)
-        {
+        let (word_len, has_digit) = if word.is_ascii() {
+            (word.len(), word.bytes().any(|b| b.is_ascii_digit()))
+        } else {
+            (word.chars().count(), word.chars().any(char::is_numeric))
+        };
+        if self.limit == 0 || word_len.abs_diff(self.letters.len()) > self.limit || has_digit {
             return None;
         }
         let edits = buffer.distance(&self.letters, word, self.limit);
@@ -133,39 +135,61 @@ impl Matcher {
             edits += distance;
             best.push(word);
         }
+        if cutoff.is_some_and(|bound| (tier, 0, edits) >= bound) {
+            return None;
+        }
         let mut matches: Vec<Option<Found<'_>>> = self.terms.iter().map(|_| None).collect();
+        let mut remaining_terms = matches.len();
+        let mut min_found_source = u8::MAX;
         for (text, source) in meeting
             .search_fields()
             .take_while(|(_, s)| transcript || *s != SearchSource::Transcript)
         {
-            if source == SearchSource::Transcript
-                && cutoff.is_some_and(|bound| (tier, source as u8, edits) >= bound)
-                && matches.iter().all(Option::is_none)
-            {
-                return None;
+            if source == SearchSource::Transcript {
+                let worst_source = min_found_source.min(source as u8);
+                if cutoff.is_some_and(|bound| (tier, worst_source, edits) >= bound) {
+                    return None;
+                }
             }
             for (start, word) in words(text) {
-                self.lower.clear();
                 if word.is_ascii() {
-                    self.lower.push_str(word);
-                    self.lower.make_ascii_lowercase();
+                    for (target, slot) in best.iter().zip(&mut matches) {
+                        if slot.is_none()
+                            && word.len() == target.len()
+                            && word.eq_ignore_ascii_case(target)
+                        {
+                            *slot = Some(Found {
+                                text,
+                                source,
+                                range: start..start + word.len(),
+                            });
+                            min_found_source = min_found_source.min(source as u8);
+                            remaining_terms -= 1;
+                        }
+                    }
                 } else {
+                    self.lower.clear();
                     for lower in word.chars().flat_map(char::to_lowercase) {
                         self.lower
                             .push(if lower == '\u{3c2}' { '\u{3c3}' } else { lower });
                     }
-                }
-                for (target, slot) in best.iter().zip(&mut matches) {
-                    if slot.is_none() && self.lower == *target {
-                        *slot = Some(Found {
-                            text,
-                            source,
-                            range: start..start + word.len(),
-                        });
+                    for (target, slot) in best.iter().zip(&mut matches) {
+                        if slot.is_none() && self.lower == *target {
+                            *slot = Some(Found {
+                                text,
+                                source,
+                                range: start..start + word.len(),
+                            });
+                            min_found_source = min_found_source.min(source as u8);
+                            remaining_terms -= 1;
+                        }
                     }
                 }
+                if remaining_terms == 0 {
+                    break;
+                }
             }
-            if matches.iter().all(Option::is_some) {
+            if remaining_terms == 0 {
                 break;
             }
         }

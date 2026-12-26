@@ -355,16 +355,16 @@ fn person_history() {
             rt.set_full_keyboard_access(false);
             rt.set_tab_visits_controls(false);
             tap(&mut rt, "people-search");
-            for key in [
-                Key::Text("Priya".into()),
-                Key::Tab,
-                Key::Tab,
-                Key::Tab,
-                Key::Enter,
-            ] {
+            for key in [Key::Text("Priya".into()), Key::Tab, Key::Tab] {
                 rt.key(key.into());
                 settle(&mut rt);
             }
+            assert!(focused(
+                &rt,
+                &format!("person-open-{}", name.to_lowercase())
+            ));
+            rt.key(Key::Enter.into());
+            settle(&mut rt);
         } else {
             assert!(rt.find("person-more-meetings-4").is_some());
             tap(&mut rt, &format!("person-open-{}", name.to_lowercase()));
@@ -486,13 +486,13 @@ fn person_history() {
 fn opening_and_closing_the_team_pane_moves_nothing_on_the_page() {
     for width in [1536.0, 1320.0] {
         let mut rt = fixture(width, 900.0);
-        tap(&mut rt, "people-teams");
+        crate::ui::people::tap_menu_item(&mut rt, "people-teams");
         settle(&mut rt);
         let place = |rt: &Runtime<State>| {
             [
                 "team-edit-0",
-                "people-teams",
-                "people-new",
+                "people-title",
+                "people-meta",
                 "settings-tabs",
                 "people-search",
                 "people-grouping",
@@ -548,13 +548,13 @@ fn the_people_header_keeps_its_place_at_medium_widths() {
         rt.set_viewport((page_w + nav_w, 900.0), 1.0);
         settle(&mut rt);
         assert_eq!(rt.state.app_w.get() - ui::nav::width(&rt.state), page_w);
-        tap(&mut rt, "people-teams");
+        crate::ui::people::tap_menu_item(&mut rt, "people-teams");
         settle(&mut rt);
         let place = |rt: &Runtime<State>| {
             [
                 "people-title",
-                "people-teams",
-                "people-new",
+                "people-meta",
+                ui::nav::TITLEBAR_NEW_MEETING,
                 "settings-tab-0",
             ]
             .map(|key| {
@@ -572,8 +572,11 @@ fn the_people_header_keeps_its_place_at_medium_widths() {
         assert_eq!(rt.state.people.covering.get(), !beside, "at {page_w}");
         if beside {
             assert_eq!(place(&rt), before, "open at {page_w}");
-            let new = rt.presented("people-new").unwrap().0;
-            assert!(new[0] + new[2] <= panel[0], "{new:?} under {panel:?}");
+            let search = rt.presented("people-search").unwrap().0;
+            assert!(
+                search[0] + search[2] <= panel[0],
+                "{search:?} under {panel:?}"
+            );
         }
         tap(&mut rt, "people-panel-close");
         settle(&mut rt);
@@ -585,13 +588,22 @@ fn the_people_header_keeps_its_place_at_medium_widths() {
 #[test]
 fn team_editor_advanced_toggle_keeps_name_focus_and_text() {
     let mut rt = fixture(1320.0, 900.0);
-    tap(&mut rt, "people-teams");
+    crate::ui::people::tap_menu_item(&mut rt, "people-teams");
     tap(&mut rt, "team-edit-0");
     rt.update(|s, tx| {
         s.tasks.team_name = TextEdit::new("Draft team");
         tx.focus("team-name", true);
     });
     settle(&mut rt);
+    assert!(focused(&rt, "team-name"));
+    tap(&mut rt, "people-grouping");
+    assert!(rt.find("people-teams").is_some());
+    assert_eq!(rt.state.tasks.team_name.text, "Draft team");
+    rt.key(Key::Escape.into());
+    settle(&mut rt);
+    assert!(rt.find("people-teams").is_none());
+    assert_eq!(rt.state.tasks.team_name.text, "Draft team");
+    tap(&mut rt, "team-name");
     assert!(focused(&rt, "team-name"));
     for advanced in [true, false] {
         rt.update(|s, _| {
@@ -608,7 +620,7 @@ fn team_editor_advanced_toggle_keeps_name_focus_and_text() {
 #[test]
 fn team_editor_footer_buttons_are_natural_width_inside_panel() {
     let mut rt = fixture(1320.0, 900.0);
-    tap(&mut rt, "people-teams");
+    crate::ui::people::tap_menu_item(&mut rt, "people-teams");
     tap(&mut rt, "team-edit-0");
     rt.update(|s, _| {
         if let Some(editor) = &mut s.people.team_editor {
@@ -1023,6 +1035,45 @@ fn unsure_fixture(width: f32, height: f32) -> (tempfile::TempDir, Runtime<State>
     rt.on_key = Some(ui::on_key);
     settle(&mut rt);
     (root, rt)
+}
+
+#[test]
+fn chooser_names_the_person_and_full_current_company_at_both_widths() {
+    let (root, mut rt) = unsure_fixture(1320.0, WHOLE_LIST_HEIGHT);
+    open_person(&mut rt, "jamie");
+    let long = "Cedar".repeat(32);
+    for company in [None, Some("Cedar"), Some(long.as_str())] {
+        if let Some(name) = company {
+            let store = core::TaskStore::new(root.path().to_path_buf());
+            store.update_org("cedar", |o| o.name = name.into()).unwrap();
+            rt.update(|s, _| {
+                s.orgs = store.orgs_snapshot().unwrap();
+                s.companies.data = Companies::link(
+                    root.path(),
+                    "Jamie",
+                    core::companies::LinkIntent::Assign("cedar".into()),
+                    None,
+                )
+                .unwrap();
+            });
+        }
+        let expected = format!(
+            "Choose company for Jamie. Current company: {}",
+            company.unwrap_or("No company")
+        );
+        for width in [1320.0, 360.0] {
+            rt.set_viewport((width, 820.0), 1.0);
+            settle(&mut rt);
+            assert_eq!(
+                rt.elements()
+                    .iter()
+                    .find(|el| el.key.as_deref() == Some("person-card-company"))
+                    .and_then(|el| el.label.as_deref()),
+                Some(expected.as_str()),
+                "width {width}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1738,4 +1789,67 @@ fn person_pane_puts_meeting_titles_on_one_line() {
                 .child(ui::roles::META.wrap(often, p.soft))
         },
     );
+}
+
+#[test]
+fn roster_reuses_unchanged_inputs_and_tracks_in_place_edits() {
+    use super::super::{cached_roster_with, roster};
+    let mut rt = fixture(1320.0, 820.0);
+    rt.update(|s, _| {
+        seed(
+            s,
+            "Tavi Vale",
+            "Studio",
+            &["Brief"; 5],
+            "tavi@studio.example",
+        );
+        let builds = std::cell::Cell::new(0);
+        let draw = |s: &State| {
+            cached_roster_with(s, |s| {
+                builds.set(builds.get() + 1);
+                roster(s)
+            })
+        };
+        let first = draw(s);
+        assert!(!first.is_empty());
+        draw(s);
+        draw(s);
+        assert_eq!(builds.get(), 1);
+        let change = |s: &mut State, edit: fn(&mut State)| {
+            let before = builds.get();
+            edit(s);
+            let next = draw(s);
+            assert_eq!(builds.get(), before + 1);
+            assert!(std::rc::Rc::ptr_eq(&next, &draw(s)));
+            next
+        };
+        let next = change(s, |s| s.meetings[0].summary.people.push("Miro Venn".into()));
+        assert!(next.iter().any(|p| p.name == "Miro Venn"));
+        change(s, |s| s.meetings[0].id.push('2'));
+        change(s, |s| s.meetings[0].device = Some("other".into()));
+        change(s, |s| s.meetings[0].started = None);
+        change(s, |s| s.tasks.teams.teams[0].name.push('2'));
+        change(s, |s| s.tasks.all[0].done = !s.tasks.all[0].done);
+        change(s, |s| {
+            s.tasks.all.iter_mut().find(|t| !t.done).unwrap().owner = Some("Miro Venn".into())
+        });
+        change(s, |s| s.people.affiliations.your_name.push('Z'));
+        change(s, |s| s.config.team_domains.push("studio.example".into()));
+        change(s, |s| s.companies.data.catalog.people.clear());
+        change(s, |s| {
+            s.people
+                .prefs
+                .people_sides
+                .insert("tavi vale".into(), core::people::Side::External);
+        });
+        change(s, |s| {
+            s.people
+                .prefs
+                .people_existing_meetings
+                .as_mut()
+                .unwrap()
+                .insert("local/3".into());
+        });
+        assert!(change(s, |s| s.people.prefs.people_since_ms = None).is_empty());
+    });
 }

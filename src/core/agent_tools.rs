@@ -4080,7 +4080,7 @@ mod tests {
                         "id": format!("t-{i}-{t}"),
                         "task": format!("Deliver roadmap item {i}-{t}"),
                         "title": format!("Roadmap {i}-{t}"),
-                        "owner": if t % 2 == 0 { "Harsha" } else { "Maya" },
+                        "owner": if t % 2 == 0 { "Mira" } else { "Maya" },
                         "status": if t == 0 { "waiting" } else { "todo" },
                     })
                 })
@@ -4088,7 +4088,7 @@ mod tests {
             let summary = json!({
                 "title": format!("Sync {i}"),
                 "project": if i % 2 == 0 { "Apollo" } else { "Orion" },
-                "people": ["Harsha", "Maya"],
+                "people": ["Mira", "Maya"],
                 "todo": todos,
             });
             std::fs::write(folder.join("english-summary.json"), summary.to_string()).unwrap();

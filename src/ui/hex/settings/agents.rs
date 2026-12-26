@@ -40,7 +40,7 @@ impl AgentStatus {
 
     fn color(self, p: Palette) -> Color {
         match self {
-            Self::Ready => p.ok,
+            Self::Ready => p.link.unwrap_or(p.ok),
             Self::NotSignedIn | Self::CheckFailed | Self::NoModels => p.warn,
             Self::NotInstalled | Self::NotSetUp | Self::NotReachable => p.faint,
             Self::Installed | Self::Checking => p.soft,
@@ -209,17 +209,16 @@ fn agent_rows(s: &State) -> Vec<AgentRow> {
 
 fn status_badge(item: &AgentRow, p: Palette) -> El {
     let color = item.status.color(p);
+    let (dot, label) = if item.status == AgentStatus::Ready {
+        (Space::X7, roles::SMALL.bold())
+    } else {
+        (Space::X6, roles::SMALL.medium())
+    };
     row()
         .items_center()
         .gap(Space::X6)
-        .child(
-            col()
-                .w(Space::X6)
-                .h(Space::X6)
-                .radius(Radius::PILL)
-                .fill(color),
-        )
-        .child(roles::SMALL.medium().line(item.status.label(), color))
+        .child(col().w(dot).h(dot).radius(Radius::PILL).fill(color))
+        .child(label.line(item.status.label(), color))
         .key(format!("agent-status-{}", item.id))
 }
 
@@ -326,22 +325,26 @@ fn switch_confirm_bar(index: usize, p: Palette) -> El {
 
 fn agents_group(s: &State, p: Palette) -> El {
     let mut list = col().w_full();
-    for item in agent_rows(s) {
+    let mut rows = agent_rows(s);
+    rows.sort_by_key(|item| item.id == "opencode");
+    for item in rows {
         let mut title = row()
             .items_center()
             .flex_wrap()
-            .gap(Space::X8)
+            .gap(Space::X6)
             .child(cards::settings_title(item.name, p));
         if item.is_default {
             title = title.child(
-                roles::META
-                    .medium()
-                    .line("Default", p.ink)
-                    .px(Space::X6)
-                    .py(Space::X1)
-                    .radius(Radius::SWITCH)
-                    .fill(p.chip)
-                    .key(format!("agent-default-{}", item.id)),
+                roles::Role {
+                    size: 11.0,
+                    ..roles::SMALL.medium()
+                }
+                .line("Default", p.button_ink)
+                .h(Space::X18)
+                .px(Space::X7)
+                .radius(Space::X9)
+                .fill(p.button_fill)
+                .key(format!("agent-default-{}", item.id)),
             );
         }
         let copy =
@@ -365,7 +368,7 @@ fn agents_group(s: &State, p: Palette) -> El {
     card("Agents", list, p).key(ai_notes::AGENT_LIST)
 }
 
-fn meeting_notes_row(s: &State, p: Palette) -> El {
+fn meeting_notes_row(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let (label, detail, action) = match &s.ai_notes.settings {
         None => (
             "Not loaded",
@@ -375,10 +378,29 @@ fn meeting_notes_row(s: &State, p: Palette) -> El {
         ),
         Some(settings) => {
             if let Some(helper) = ai_notes::summary_agent(settings) {
+                let options: Vec<_> = ai_notes::HELPERS
+                    .into_iter()
+                    .filter(|h| h.offered() && s.ai_notes.found.contains(&(*h, true)))
+                    .map(|h| h.name())
+                    .collect();
+                let select = super::work_select(
+                    s,
+                    "summary-agent",
+                    "Meeting notes",
+                    &options,
+                    Some(helper.name()),
+                )
+                .disabled(options.is_empty() || s.ai_notes.pending.is_some())
+                .on_choose(|s: &mut State, value: &str, _| {
+                    s.hex.select_open = None;
+                    if let Some(index) = ai_notes::HELPERS.iter().position(|h| h.name() == value) {
+                        s.choose_notes_helper(index);
+                    }
+                });
                 (
                     helper.name(),
-                    "Summaries, tasks and memory after each meeting.",
-                    roles::CONTROL.line(helper.name(), p.ink),
+                    "Summaries, tasks and memory after each meeting",
+                    super::fit_select(s, select, k, p, layer),
                 )
             } else if settings.engine == "scripts" && settings.script.is_some() {
                 (
@@ -408,10 +430,8 @@ fn meeting_notes_row(s: &State, p: Palette) -> El {
 }
 
 fn assignments_group(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
-    let mut body = col()
-        .w_full()
-        .child(ask_settings::assignment_rows(s, k, p, layer))
-        .child(meeting_notes_row(s, p));
+    let notes = meeting_notes_row(s, k, p, layer);
+    let mut body = ask_settings::assignment_rows(s, k, p, layer, notes);
     if let Some(model_row) = ai_notes::summary_model_row(s, k, p, layer) {
         body = body.child(model_row);
     }
@@ -514,6 +534,28 @@ mod tests {
     }
 
     #[test]
+    fn framed_agents_and_assignments_come_first() {
+        for dark in [false, true] {
+            let rt = mount(state_with_agents(), 1280.0, dark);
+            let y = |key: &str| rt.presented(key).expect(key).0[1];
+            assert!(y("agent-local-row") < y("notes-helper-2"));
+            assert!(y("ask-agent-row") < y("ai-notes-settings"));
+            assert!(y("ai-notes-settings") < y("ask-model-row"));
+            assert!(rt.presented("summary-agent-trigger").is_some());
+            for copy in [
+                "Questions in the Ask bar and chats",
+                "Summaries, tasks and memory after each meeting",
+            ] {
+                assert!(
+                    rt.elements()
+                        .iter()
+                        .any(|el| el.text.as_deref() == Some(copy))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn each_agent_status_shows_expected_words() {
         let mut s = state_with_agents();
         s.ai_notes.found = ai_notes::HELPERS.map(|helper| (helper, true)).to_vec();
@@ -586,6 +628,63 @@ mod tests {
 
         s.ask_settings.connection.settings.base_url = sidenote::core::provider::LOCAL_URL.into();
         assert_eq!(local_agent_row(&s, None).status, AgentStatus::NotReachable);
+    }
+
+    #[test]
+    fn default_and_status_badges_fit_in_both_themes() {
+        for width in [1320.0, 360.0] {
+            for dark in [false, true] {
+                let p = crate::ui::theme::palette(dark);
+                let mut s = state_with_agents();
+                s.app_w.set(width);
+                s.runner = None;
+                let mut rt = mount(s, width, dark);
+                assert!(!rt.elements().iter().filter(|e| !e.exiting).any(|e| {
+                    e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("agent-default-"))
+                }));
+                rt.state.runner = Some("Claude".into());
+                rt.state
+                    .ai_notes
+                    .test_results
+                    .insert(0, "Worked in 2 s.".into());
+                rt.frame(0.0);
+                rt.settle_all();
+                rt.frame(0.0);
+                let elements: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).collect();
+                let keyed = |key: &str| {
+                    elements
+                        .iter()
+                        .find(|e| e.key.as_deref() == Some(key))
+                        .unwrap()
+                };
+                let badge = keyed("agent-default-claude");
+                assert_eq!(badge.rect[3], 18.0);
+                assert_eq!(badge.radius, 9.0);
+                assert_eq!(badge.fill, p.button_fill);
+                assert_eq!(badge.text_color, Some(p.button_ink));
+                for (key, label, size, color) in [
+                    ("agent-status-claude", "Ready", 7.0, p.link.unwrap_or(p.ok)),
+                    ("agent-status-codex", "Not installed", 6.0, p.faint),
+                ] {
+                    let status = keyed(key);
+                    let prefix = format!("{}/", status.path);
+                    let mut children = elements.iter().filter(|e| e.path.starts_with(&prefix));
+                    let dot = children.next().unwrap();
+                    let text = children.next().unwrap();
+                    assert_eq!(&dot.rect[2..], &[size, size]);
+                    assert_eq!(dot.fill, color);
+                    assert_eq!(text.text.as_deref(), Some(label));
+                    assert_eq!(text.text_color, Some(color));
+                    assert_eq!(text.rect[0] - dot.rect[0] - size, 6.0);
+                    let [x, y, w, h] = badge.rect;
+                    let [sx, sy, sw, sh] = status.rect;
+                    assert!(sx + sw <= width + 1.0);
+                    assert!(x + w <= sx || sx + sw <= x || y + h <= sy || sy + sh <= y);
+                }
+            }
+        }
     }
 
     #[test]

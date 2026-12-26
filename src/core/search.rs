@@ -234,7 +234,8 @@ fn snippet_end(text: &str, end: usize) -> usize {
 pub fn make_snippet(text: &str, query: &str) -> Snippet {
     PreparedQuery::new(query).make_snippet(text)
 }
-fn snippet_with_ranges(text: &str, ranges: Vec<Range<usize>>) -> Snippet {
+fn snippet_with_ranges(text: &str, ranges: impl AsRef<[Range<usize>]>) -> Snippet {
+    let ranges = ranges.as_ref();
     let Some(first) = ranges.first() else {
         return Snippet {
             text: text.chars().take(140).collect(),
@@ -254,7 +255,7 @@ fn snippet_with_ranges(text: &str, ranges: Vec<Range<usize>>) -> Snippet {
         if end < text.len() { "..." } else { "" }
     );
     let matches = ranges
-        .into_iter()
+        .iter()
         .filter(|r| r.start >= start && r.end <= end)
         .map(|r| r.start - start + prefix.len()..r.end - start + prefix.len())
         .collect();
@@ -289,20 +290,20 @@ impl From<&str> for SearchText {
 
 impl SearchText {
     pub(super) fn from_normalized(text: String, source_ends: [usize; 3]) -> Self {
-        let mut distinct = std::collections::BTreeMap::new();
-        for (start, word) in forgiving::words(&text) {
-            distinct.entry(word).or_insert(start..start + word.len());
-        }
-        let words = distinct.into_values().collect();
+        let mut words: Vec<Range<usize>> = forgiving::words(&text)
+            .map(|(start, word)| start..start + word.len())
+            .collect();
+        words.sort_unstable_by(|a, b| {
+            text[a.clone()]
+                .cmp(&text[b.clone()])
+                .then_with(|| a.start.cmp(&b.start))
+        });
+        words.dedup_by(|b, a| text[a.clone()] == text[b.clone()]);
         Self {
             text,
-            words,
+            words: words.into_boxed_slice(),
             source_ends,
         }
-    }
-
-    fn vocabulary(&self) -> impl Iterator<Item = &str> {
-        self.words.iter().map(|range| &self.text[range.clone()])
     }
 
     pub fn contains(&self, query: &str) -> bool {
@@ -310,26 +311,19 @@ impl SearchText {
     }
 
     fn contains_normalized(&self, query: &str) -> bool {
-        for (_, term) in forgiving::words(query) {
-            if !self.vocabulary().any(|word| word.contains(term)) {
-                return false;
-            }
-            if term == query {
-                return true;
-            }
-        }
         self.text.contains(query)
     }
 
     fn partial_tier(&self, query: &str) -> Option<u8> {
         let tier = forgiving::words(query)
             .map(|(_, term)| {
-                if self.vocabulary().any(|word| word == term) {
-                    0
-                } else if self.vocabulary().any(|word| word.starts_with(term)) {
-                    1
-                } else {
-                    2
+                let idx = self
+                    .words
+                    .partition_point(|range| &self.text[range.clone()] < term);
+                match self.words.get(idx).map(|range| &self.text[range.clone()]) {
+                    Some(word) if word == term => 0,
+                    Some(word) if word.starts_with(term) => 1,
+                    _ => 2,
                 }
             })
             .max()?;
@@ -447,7 +441,7 @@ pub struct SearchIndexVersion {
 pub struct SearchIndex {
     version: SearchIndexVersion,
     catalog: Arc<Vec<Meeting>>,
-    documents: Vec<DocumentGrams>,
+    documents: std::sync::OnceLock<Vec<DocumentGrams>>,
 }
 
 const UNIGRAM_WORDS: usize = 4;
@@ -490,7 +484,38 @@ fn trigrams(text: &str) -> impl Iterator<Item = (usize, u64)> + '_ {
 
 impl SearchIndex {
     pub fn from_meetings(catalog: Arc<Vec<Meeting>>, version: SearchIndexVersion) -> Self {
-        let documents = catalog
+        let index = Self::deferred(catalog, version);
+        index.signatures();
+        index
+    }
+
+    pub fn deferred(catalog: Arc<Vec<Meeting>>, version: SearchIndexVersion) -> Self {
+        Self {
+            version,
+            catalog,
+            documents: Default::default(),
+        }
+    }
+
+    pub fn matches_catalog(&self, meetings: &[Meeting]) -> bool {
+        self.catalog.len() == meetings.len()
+            && self.catalog.iter().zip(meetings).all(|(a, b)| {
+                a.id == b.id
+                    && Arc::ptr_eq(&a.lines, &b.lines)
+                    && a.title == b.title
+                    && a.notes == b.notes
+                    && a.summary_raw == b.summary_raw
+                    && (!a.lines.is_empty() || a.transcript_raw == b.transcript_raw)
+            })
+    }
+
+    fn signatures(&self) -> &[DocumentGrams] {
+        self.documents
+            .get_or_init(|| Self::build_signatures(&self.catalog))
+    }
+
+    fn build_signatures(catalog: &[Meeting]) -> Vec<DocumentGrams> {
+        catalog
             .iter()
             .map(|meeting| {
                 let mut short = [0; UNIGRAM_WORDS + BIGRAM_WORDS];
@@ -511,12 +536,20 @@ impl SearchIndex {
                 }
                 DocumentGrams { short, long }
             })
-            .collect();
-        Self {
-            version,
-            catalog,
-            documents,
-        }
+            .collect()
+    }
+
+    fn candidate(&self, i: usize, normalized: &str, required: &[(usize, u64)]) -> bool {
+        let doc = &self.signatures()[i];
+        let signature: &[u64] = if normalized.len() < 3 {
+            &doc.short
+        } else {
+            &doc.long
+        };
+        required
+            .iter()
+            .all(|&(word, bit)| signature[word] & bit != 0)
+            && (normalized.len() < 2 || self.catalog[i].search.contains_normalized(normalized))
     }
 
     pub fn version(&self) -> SearchIndexVersion {
@@ -532,7 +565,7 @@ impl SearchIndex {
             misses: Vec::new(),
             partials: Vec::new(),
             fallback: None,
-            documents: 0..self.documents.len(),
+            documents: 0..self.catalog.len(),
             prepared,
             required,
         }
@@ -566,19 +599,9 @@ impl Iterator for SearchQuery<'_> {
         let exact = self.documents.find_map(|document| {
             self.misses.push(document);
             let meeting = &self.index.catalog[document];
-            let document = &self.index.documents[document];
-            let signature: &[u64] = if self.prepared.normalized.len() < 3 {
-                &document.short
-            } else {
-                &document.long
-            };
-            if self
-                .required
-                .iter()
-                .any(|&(word, bit)| signature[word] & bit == 0)
-                // A unigram hit is exact for the cache. Hashed hits still need verification.
-                || (self.prepared.normalized.len() >= 2
-                    && !meeting.search.contains_normalized(&self.prepared.normalized))
+            if !self
+                .index
+                .candidate(document, &self.prepared.normalized, &self.required)
             {
                 return None;
             }
@@ -671,5 +694,165 @@ fn streaming_ranges_and_snippets_match_byte_map() {
                 snippet_with_ranges(&text, expected)
             );
         }
+    }
+}
+
+#[cfg(test)]
+fn reference_search_words(text: &str) -> Vec<Range<usize>> {
+    let mut distinct = std::collections::BTreeMap::new();
+    for (start, word) in forgiving::words(text) {
+        distinct.entry(word).or_insert(start..start + word.len());
+    }
+    distinct.into_values().collect()
+}
+
+#[cfg(test)]
+fn reference_search_contains(search: &SearchText, query: &str) -> bool {
+    for (_, term) in forgiving::words(query) {
+        if !search
+            .words
+            .iter()
+            .any(|range| search.text[range.clone()].contains(term))
+        {
+            return false;
+        }
+        if term == query {
+            return true;
+        }
+    }
+    search.text.contains(query)
+}
+
+#[cfg(test)]
+fn reference_search_partial_tier(search: &SearchText, query: &str) -> Option<u8> {
+    let tier = forgiving::words(query)
+        .map(|(_, term)| {
+            if search
+                .words
+                .iter()
+                .any(|range| &search.text[range.clone()] == term)
+            {
+                0
+            } else if search
+                .words
+                .iter()
+                .any(|range| search.text[range.clone()].starts_with(term))
+            {
+                1
+            } else {
+                2
+            }
+        })
+        .max()?;
+    (tier > 0).then_some(tier)
+}
+
+#[cfg(test)]
+fn sample_search_corpus() -> String {
+    let mut body = String::with_capacity(60_000);
+    for i in 0..3000 {
+        body.push_str(&format!(
+            "quarter milestone{i} budget planning roadmap_{} alpha beta\n",
+            i % 400
+        ));
+    }
+    normalize_search_text(&body)
+}
+
+#[test]
+fn search_text_matches_btree_and_linear_reference() {
+    let normalized = sample_search_corpus();
+    let end = normalized.len();
+    let expected_words = reference_search_words(&normalized);
+    let fast = SearchText::from_normalized(normalized, [end; 3]);
+    assert_eq!(&*fast.words, expected_words.as_slice());
+
+    let ascii_queries = [
+        "",
+        "!!!",
+        "budget",
+        "budg",
+        "udge",
+        "milestone2999",
+        "milestone299",
+        "milestone9999",
+        "roadmap_399",
+        "budget planning",
+        "budget\nplanning",
+        "alpha!",
+        "missingword",
+    ];
+    for q in ascii_queries {
+        assert_eq!(
+            fast.contains_normalized(q),
+            reference_search_contains(&fast, q),
+            "contains mismatch for {q:?}"
+        );
+        assert_eq!(
+            fast.partial_tier(q),
+            reference_search_partial_tier(&fast, q),
+            "partial_tier mismatch for {q:?}"
+        );
+    }
+
+    let unicode_body = concat!(
+        "\u{130}stanbul i\u{307}stanbul \u{130}ZM\u{130}R ",
+        "\u{39f}\u{394}\u{39f}\u{3a3} \u{3c3}\u{3a3}\u{3c2} \u{3bf}\u{3b4}\u{3cc}\u{3c2}\n",
+        "\u{6771}\u{4eac} \u{4f1a}\u{8b70} \u{30d7}\u{30ed}\u{30b8}\u{30a7}\u{30af}\u{30c8}\n",
+        "\u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940} \u{92c}\u{948}\u{920}\u{915}\u{964}\u{92f}\u{94b}\u{91c}\u{928}\u{93e} ",
+        "\u{c24}\u{c46}\u{c32}\u{c41}\u{c17}\u{c41} \u{c38}\u{c2e}\u{c3e}\u{c35}\u{c47}\u{c36}\u{c02}\n",
+        "\u{2014}alpha\u{2013} \u{201c}beta\u{201d} \u{2018}gamma\u{2019} (delta), epsilon. [zeta]; eta:theta/iota",
+    );
+    let unicode_norm = normalize_search_text(unicode_body);
+    let unicode_end = unicode_norm.len();
+    let expected_unicode = reference_search_words(&unicode_norm);
+    let unicode_fast = SearchText::from_normalized(unicode_norm, [unicode_end; 3]);
+    assert_eq!(&*unicode_fast.words, expected_unicode.as_slice());
+
+    let unicode_queries = [
+        "\u{130}stanbul",
+        "i\u{307}stan",
+        "stan",
+        "\u{3bf}\u{3b4}\u{3cc}\u{3c2}",
+        "\u{3c3}\u{3a3}\u{3c2}",
+        "\u{3c2}",
+        "\u{6771}\u{4eac}",
+        "\u{4f1a}\u{8b70}",
+        "\u{6771}\u{4eac} \u{4f1a}\u{8b70}",
+        "\u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940}",
+        "\u{92c}\u{948}\u{920}\u{915}",
+        "\u{92f}\u{94b}\u{91c}\u{928}\u{93e}",
+        "\u{92c}\u{948}\u{920}\u{915}\u{964}\u{92f}\u{94b}\u{91c}\u{928}\u{93e}",
+        "\u{c24}\u{c46}\u{c32}\u{c41}\u{c17}\u{c41}",
+        "\u{c38}\u{c2e}\u{c3e}\u{c35}\u{c47}\u{c36}\u{c02}",
+        "alpha",
+        "alph",
+        "beta",
+        "gamma",
+        "delta",
+        "epsilon",
+        "zeta",
+        "eta",
+        "theta",
+        "iota",
+        "\u{2014}alpha\u{2013}",
+        "\u{201c}beta\u{201d}",
+        "\u{2018}gamma\u{2019}",
+        "(delta),",
+        "eta:theta",
+        "missing_\u{936}\u{92c}\u{94d}\u{926}",
+    ];
+    for raw in unicode_queries {
+        let q = normalize_search_text(raw);
+        assert_eq!(
+            unicode_fast.contains_normalized(&q),
+            reference_search_contains(&unicode_fast, &q),
+            "unicode contains mismatch for {raw:?} ({q:?})"
+        );
+        assert_eq!(
+            unicode_fast.partial_tier(&q),
+            reference_search_partial_tier(&unicode_fast, &q),
+            "unicode partial_tier mismatch for {raw:?} ({q:?})"
+        );
     }
 }

@@ -4,10 +4,7 @@ use super::meeting_state::recording_elapsed_secs;
 use super::*;
 use crate::ui::{
     ask::DOCK_BUTTON,
-    kit::{
-        motion::AMBIENT_FPS,
-        tokens::{Size, Space},
-    },
+    kit::tokens::{Size, Space},
     widgets::{ButtonDisabled, ButtonRole, button},
 };
 use rune_motion::{Beat, Easing, Sequence, StepPosition};
@@ -220,7 +217,11 @@ fn generate_control_blocked(s: &State, control: &meeting_state::Control) -> bool
     let meeting_state::Control::Generate(id) = control else {
         return false;
     };
-    if s.notes_blocked_by_parts(id) {
+    if s.notes_blocked_by_parts(id)
+        || s.current().is_some_and(|m| {
+            &m.id == id && crate::ui::meeting::transcribe_again::notes_blocked(s, m)
+        })
+    {
         return true;
     }
     if let Some(saved) = s.meetings.iter().find(|m| &m.id == id)
@@ -286,39 +287,38 @@ fn flat_logo(logo: El) -> El {
 
 const STEP: Easing = Easing::Steps(1, StepPosition::End);
 
-const WAVE_STEP: f64 = 0.04;
+const WAVE_FPS: f32 = 25.0;
+const WAVE_STEP: f64 = 1.0 / WAVE_FPS as f64;
 const WAVE_CYCLE: f64 = frame_time(pill::WAVE_FRAME_COUNT);
 
 const fn frame_time(i: usize) -> f64 {
     (i as f64) * WAVE_STEP
 }
 
-const fn wave_beats(i: usize) -> [Beat; 4] {
+/// Both sides of a handoff use the same 40 ms interval so Rune rounds
+/// their step progress identically, including the last-to-first handoff.
+const fn wave_beats(i: usize) -> [Beat; 5] {
+    let off = Beat::new(WAVE_CYCLE).opacity(0.0).easing(STEP);
     if i == 0 {
         [
             Beat::new(0.0).opacity(1.0),
             Beat::new(frame_time(1)).opacity(0.0).easing(STEP),
-            Beat::new(WAVE_CYCLE).opacity(0.0).easing(STEP),
-            Beat::new(WAVE_CYCLE).opacity(0.0).easing(STEP),
-        ]
-    } else if i == pill::WAVE_FRAME_COUNT - 1 {
-        [
-            Beat::new(0.0).opacity(0.0),
-            Beat::new(frame_time(i)).opacity(1.0).easing(STEP),
-            Beat::new(WAVE_CYCLE).opacity(0.0).easing(STEP),
-            Beat::new(WAVE_CYCLE).opacity(0.0).easing(STEP),
+            Beat::new(frame_time(pill::WAVE_FRAME_COUNT - 1)).opacity(0.0),
+            Beat::new(WAVE_CYCLE).opacity(1.0).easing(STEP),
+            off,
         ]
     } else {
         [
             Beat::new(0.0).opacity(0.0),
+            Beat::new(frame_time(i - 1)).opacity(0.0),
             Beat::new(frame_time(i)).opacity(1.0).easing(STEP),
             Beat::new(frame_time(i + 1)).opacity(0.0).easing(STEP),
-            Beat::new(WAVE_CYCLE).opacity(0.0).easing(STEP),
+            off,
         ]
     }
 }
 
-const fn build_wave_beats() -> [[Beat; 4]; pill::WAVE_FRAME_COUNT] {
+const fn build_wave_beats() -> [[Beat; 5]; pill::WAVE_FRAME_COUNT] {
     let mut table = [wave_beats(0); pill::WAVE_FRAME_COUNT];
     let mut i = 1;
     while i < pill::WAVE_FRAME_COUNT {
@@ -328,14 +328,18 @@ const fn build_wave_beats() -> [[Beat; 4]; pill::WAVE_FRAME_COUNT] {
     table
 }
 
-static WAVE_FRAME_BEATS: [[Beat; 4]; pill::WAVE_FRAME_COUNT] = build_wave_beats();
+static WAVE_FRAME_BEATS: [[Beat; 5]; pill::WAVE_FRAME_COUNT] = build_wave_beats();
 
-fn wave_frame_beats(i: usize) -> &'static [Beat] {
-    if i == 0 || i == pill::WAVE_FRAME_COUNT - 1 {
-        &WAVE_FRAME_BEATS[i][..3]
+fn wave_sequence(i: usize) -> Sequence {
+    let start = usize::from(i == 1);
+    let end = if i == 0 || i == pill::WAVE_FRAME_COUNT - 1 {
+        4
     } else {
-        &WAVE_FRAME_BEATS[i]
-    }
+        5
+    };
+    Sequence::new(&WAVE_FRAME_BEATS[i][start..end])
+        .repeating()
+        .fps(WAVE_FPS)
 }
 
 const TIP_PULSE: &[Beat] = &[
@@ -363,11 +367,7 @@ fn wave_graphic(p: Palette, status: RecordingStatus, reduced_motion: bool) -> El
     if animate {
         for i in 0..pill::WAVE_FRAME_COUNT {
             let icon = pill::wave_frame(i, p, status)
-                .sequence(
-                    Sequence::new(wave_frame_beats(i))
-                        .repeating()
-                        .fps(AMBIENT_FPS),
-                )
+                .sequence(wave_sequence(i))
                 .absolute(0.0, 0.0);
             wave = wave.child(icon);
         }
@@ -376,7 +376,7 @@ fn wave_graphic(p: Palette, status: RecordingStatus, reduced_motion: bool) -> El
     }
     let tip = pill::tip_icon(p, status);
     let tip = if animate {
-        tip.sequence(Sequence::new(TIP_PULSE).repeating().fps(AMBIENT_FPS))
+        tip.sequence(Sequence::new(TIP_PULSE).repeating().fps(WAVE_FPS))
     } else {
         tip
     };
@@ -855,16 +855,11 @@ fn generate_pressed(s: &mut State, id: &str) {
     if !s.on_live() {
         return;
     }
-    let refused = s
-        .hex
-        .notes_error
-        .take_if(|(meeting, _)| meeting == id)
-        .map(|(_, error)| error)
-        .or_else(|| {
-            s.hex
-                .error
-                .take_if(|error| Some(*error) != earlier && *error != hex::stop::FINISHING)
-        });
+    let refused = s.hex.notes_error.remove(id).or_else(|| {
+        s.hex
+            .error
+            .take_if(|error| Some(*error) != earlier && *error != hex::stop::FINISHING)
+    });
     if let Some(live) = s.live.as_mut() {
         live.generate_refused = refused;
     }
@@ -1035,20 +1030,7 @@ pub(in crate::ui) fn live_status_line(s: &State, p: Palette) -> El {
                     .key("live-microphone-silent")
                     .role("status"),
             ),
-            meeting_state::MeetingState::Recording => {
-                let label = match elapsed {
-                    Some(seconds) if seconds > 0 => {
-                        format!("Recording \u{b7} {}", stamp(seconds))
-                    }
-                    _ => "Recording".to_owned(),
-                };
-                Some(
-                    roles::SMALL
-                        .wrap(label, p.soft)
-                        .key("live-status-text")
-                        .role("status"),
-                )
-            }
+            meeting_state::MeetingState::Recording => None,
             meeting_state::MeetingState::Paused => Some(
                 roles::SMALL
                     .wrap(with_time("Paused"), p.soft)
@@ -1461,6 +1443,14 @@ mod tests {
         rt.frame(0.0);
     }
 
+    /// Plays a second of real frames. `settle_all` sends a list that follows its end back to it,
+    /// so it cannot be used once a reader has scrolled away.
+    fn play_second(rt: &mut Runtime<State>) {
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
     fn tabbed_live(lines: &[(u64, bool, &str)]) -> Runtime<State> {
         crate::test_paths::isolate();
         let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
@@ -1477,6 +1467,7 @@ mod tests {
             Env::default(),
             TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
+        rt.frame(0.0);
         rt.settle_all();
         rt.frame(0.0);
         rt
@@ -1595,6 +1586,7 @@ mod tests {
         let mut feed = Feed {
             lines: vec![LiveLine {
                 seconds: 4,
+                subsec_ms: None,
                 you: true,
                 speaker: None,
                 text: "one two".into(),
@@ -1635,6 +1627,90 @@ mod tests {
             "empty region was {}",
             region.rect[3]
         );
+    }
+
+    #[test]
+    fn long_live_transcript_builds_a_window_and_follows_only_at_bottom() {
+        let wrapped = "An invented sentence about a blue garden gate. ".repeat(9);
+        let lines = (0..4000)
+            .map(|i| {
+                (
+                    i,
+                    true,
+                    if i % 3 == 0 {
+                        wrapped.as_str()
+                    } else {
+                        "Short."
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut rt = tabbed_live(&lines);
+        rt.update(|_, tx| tx.scroll_into_view("live-view-transcript"));
+        settle_transcript(&mut rt);
+        TRANSCRIPT_BUILDS.set(0);
+        click(&mut rt, "live-view-transcript");
+        let builds = TRANSCRIPT_BUILDS.get();
+        assert!((1..512).contains(&builds), "{builds} row builds");
+        let append = |rt: &mut Runtime<State>| {
+            rt.update(|s, _| {
+                let live = s.live.as_mut().unwrap();
+                let mut feed = live.feed.lock().unwrap();
+                let seconds = feed.lines.len() as u64;
+                feed.lines.push(LiveLine {
+                    seconds,
+                    subsec_ms: Some(0),
+                    you: true,
+                    speaker: None,
+                    text: format!("New words at {seconds}"),
+                });
+                feed.version += 1;
+                live.shown_version = feed.version;
+            });
+        };
+        assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(true));
+        append(&mut rt);
+        play_second(&mut rt);
+        assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(true));
+        let last = transcript_element(&rt, "live-line-4000-true-false-ms0-0");
+        assert!(last.visible[3] >= last.rect[3] - 0.5 && last.rect[3] > 0.0);
+        rt.update(|_, tx| tx.focus(TRANSCRIPT_SCROLL, true));
+        settle_transcript(&mut rt);
+        for wheel in [false, true] {
+            rt.update(|_, tx| tx.scroll_to_bottom_instant(TRANSCRIPT_SCROLL));
+            settle_transcript(&mut rt);
+            assert_eq!(rt.scroll_pinned(TRANSCRIPT_SCROLL), Some(true));
+            if wheel {
+                let [x, y, w, h] = transcript_element(&rt, TRANSCRIPT_SCROLL).visible;
+                rt.wheel(x + w / 2.0, y + h / 2.0, 300.0);
+            } else {
+                rt.key(rune::Key::PageUp.into());
+            }
+            play_second(&mut rt);
+            assert_eq!(
+                rt.scroll_pinned(TRANSCRIPT_SCROLL),
+                Some(false),
+                "wheel {wheel}"
+            );
+            assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(false));
+            let anchor = rt
+                .elements()
+                .into_iter()
+                .find(|el| {
+                    !el.exiting
+                        && el.visible[3] > 0.0
+                        && el
+                            .key
+                            .as_deref()
+                            .is_some_and(|k| k.starts_with("live-line-"))
+                })
+                .unwrap();
+            append(&mut rt);
+            play_second(&mut rt);
+            assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(false));
+            let after = transcript_element(&rt, anchor.key.as_deref().unwrap());
+            assert!((after.rect[1] - anchor.rect[1]).abs() < 0.5);
+        }
     }
 
     #[test]
@@ -1875,6 +1951,7 @@ mod tests {
                 if feed.lines.is_empty() {
                     feed.lines.push(LiveLine {
                         seconds: 1,
+                        subsec_ms: None,
                         you: true,
                         speaker: None,
                         text: "An invented transcript line. ".repeat(12),
@@ -2353,6 +2430,11 @@ mod tests {
                     let capsule = transcript_element(&rt, "recording-logo-pill");
                     let ask = transcript_element(&rt, "ask-pill");
                     let (c, a) = (capsule.rect, ask.rect);
+                    let pane = transcript_element(&rt, "live-pane").rect;
+                    let notes = transcript_element(&rt, "live-notes").rect;
+                    assert_eq!((a[2], a[3]), (640.0, 48.0), "{context}");
+                    assert_eq!(a[0], notes[0], "{context}");
+                    assert!((a[0] + a[2] / 2.0 - pane[0] - pane[2] / 2.0).abs() <= 0.5);
                     assert_eq!((c[3], capsule.radius), (32.0, 16.0), "{context}");
                     assert!(
                         c[0] >= a[0] && c[0] + c[2] <= a[0] + a[2],
@@ -2431,6 +2513,35 @@ mod tests {
     }
 
     #[test]
+    fn wave_handoffs_cover_the_cycle_once_in_order() {
+        use rune_motion::{LoopSpec, LoopTrack};
+        let tracks: Vec<_> = (0..pill::WAVE_FRAME_COUNT)
+            .map(|i| LoopTrack::new(LoopSpec::sequence(wave_sequence(i)), 0.0))
+            .collect();
+        assert_eq!(tracks.len(), 60);
+        assert_eq!(tracks[0].frame_interval(), Some(0.04));
+        let check = |at: f64, expected: usize| {
+            for (i, track) in tracks.iter().enumerate() {
+                let opacity = track.pose(at, false).unwrap().opacity;
+                assert_eq!(
+                    opacity,
+                    if i == expected { 1.0 } else { 0.0 },
+                    "t={at} frame={i}"
+                );
+            }
+        };
+        for ms in 0..=2400 {
+            check(ms as f64 / 1000.0, ms / 40 % 60);
+        }
+        for i in 1..=60 {
+            let edge = frame_time(i);
+            check(edge - 1e-8, i - 1);
+            check(edge.next_down(), i % 60);
+            check(edge.next_up(), i % 60);
+        }
+    }
+
+    #[test]
     fn only_the_recording_wave_moves() {
         use RecordingStatus::{Paused, Recording, Unknown};
         for (scene, reduced, status) in [
@@ -2445,6 +2556,7 @@ mod tests {
                 let mut seen = crate::ui::ask_switch_tests::hex_engine_recording();
                 let session = state.live.as_ref().unwrap().session.clone().unwrap();
                 seen.recording.as_mut().unwrap().id = Some(session.parts[0].id.clone());
+                seen.recording.as_mut().unwrap().elapsed_seconds = Some(754);
                 state.hex.status = Some(Ok(seen));
             }
             assert_eq!(status_of(&state), status);
@@ -2480,6 +2592,17 @@ mod tests {
                     continue;
                 }
                 let frame = active_wave_frame(&rt, &format!("{status:?} step={step}"));
+                if step == 30 && status == Recording && !reduced {
+                    let timer = "recording-pill-time";
+                    let before = transcript_element(&rt, timer).text;
+                    rt.update(|s, _| {
+                        let session = s.live.as_mut().unwrap().session.as_mut().unwrap();
+                        session.parts[0].duration_ms = 755_000;
+                    });
+                    rt.frame(0.0);
+                    assert_ne!(before, transcript_element(&rt, timer).text);
+                    assert_eq!(active_wave_frame(&rt, "timer tick"), frame);
+                }
                 seen_frames.insert(frame);
                 if step == 0 {
                     first_frame = Some(frame);
@@ -3240,16 +3363,27 @@ mod tests {
         ];
         lines.extend((5..517).map(|i| (i, true, "An invented transcript line")));
         let mut rt = navigate_to_live(Live::scene(Phase::Recording, None).scene_feed(&lines));
-        rt.update(|s, _| s.live.as_mut().unwrap().tab = LiveTab::Transcript);
+        rt.update(|s, _| {
+            let live = s.live.as_mut().unwrap();
+            live.tab = LiveTab::Transcript;
+            let mut feed = live.feed.lock().unwrap();
+            feed.lines[0].subsec_ms = Some(800);
+            feed.version += 1;
+        });
         settle_transcript(&mut rt);
+        rt.update(|_, tx| tx.focus(TRANSCRIPT_SCROLL, true));
+        settle_transcript(&mut rt);
+        rt.key(rune::Key::Home.into());
+        play_second(&mut rt);
+        let path_of = |rt: &Runtime<State>, text: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|el| !el.exiting && el.text.as_deref() == Some(text))
+                .unwrap_or_else(|| panic!("missing {text}"))
+                .path
+        };
         let paths = |rt: &Runtime<State>| {
-            ["First retained line", "Second retained line"].map(|text| {
-                rt.elements()
-                    .into_iter()
-                    .find(|el| el.text.as_deref() == Some(text))
-                    .unwrap()
-                    .path
-            })
+            ["First retained line", "Second retained line"].map(|text| path_of(rt, text))
         };
         let before = paths(&rt);
         rt.update(|s, _| {
@@ -3258,6 +3392,7 @@ mod tests {
                 0,
                 LiveLine {
                     seconds: 1,
+                    subsec_ms: None,
                     you: true,
                     speaker: None,
                     text: "An earlier line".into(),
@@ -3265,13 +3400,84 @@ mod tests {
             );
             feed.version += 1;
         });
-        settle_transcript(&mut rt);
+        play_second(&mut rt);
+        assert!(transcript_element(&rt, TRANSCRIPT_SCROLL).focused);
         assert_eq!(paths(&rt), before);
         assert!(
             rt.elements()
                 .iter()
-                .any(|el| el.text.as_deref() == Some("An earlier line"))
+                .any(|el| !el.exiting && el.text.as_deref() == Some("An earlier line"))
         );
+        rt.update(|s, _| {
+            let mut feed = s.live.as_ref().unwrap().feed.lock().unwrap();
+            feed.lines.insert(
+                1,
+                LiveLine {
+                    seconds: 3,
+                    subsec_ms: Some(100),
+                    you: true,
+                    speaker: None,
+                    text: "Same second earlier".into(),
+                },
+            );
+            feed.version += 1;
+        });
+        play_second(&mut rt);
+        assert_eq!(paths(&rt), before);
+        rt.update(|s, _| {
+            let mut feed = s.live.as_ref().unwrap().feed.lock().unwrap();
+            feed.lines.remove(1);
+            feed.version += 1;
+        });
+        play_second(&mut rt);
+        assert_eq!(paths(&rt), before);
+        rt.update(|s, _| {
+            let mut feed = s.live.as_ref().unwrap().feed.lock().unwrap();
+            feed.lines[1].text = "First retained line grown".into();
+            feed.version += 1;
+        });
+        play_second(&mut rt);
+        assert_eq!(path_of(&rt, "First retained line grown"), before[0]);
+        assert_eq!(path_of(&rt, "Second retained line"), before[1]);
+        rt.update(|s, _| {
+            let mut feed = s.live.as_ref().unwrap().feed.lock().unwrap();
+            feed.lines.insert(
+                1,
+                LiveLine {
+                    seconds: 3,
+                    subsec_ms: None,
+                    you: true,
+                    speaker: None,
+                    text: "Markdown survivor".into(),
+                },
+            );
+            feed.version += 1;
+        });
+        play_second(&mut rt);
+        let md_survivor = path_of(&rt, "Markdown survivor");
+        rt.update(|s, _| {
+            let mut feed = s.live.as_ref().unwrap().feed.lock().unwrap();
+            feed.lines.insert(
+                1,
+                LiveLine {
+                    seconds: 3,
+                    subsec_ms: None,
+                    you: true,
+                    speaker: None,
+                    text: "Markdown earlier".into(),
+                },
+            );
+            feed.version += 1;
+        });
+        play_second(&mut rt);
+        assert_eq!(path_of(&rt, "Markdown survivor"), md_survivor);
+        rt.update(|s, _| {
+            let mut feed = s.live.as_ref().unwrap().feed.lock().unwrap();
+            feed.lines.remove(1);
+            feed.version += 1;
+        });
+        play_second(&mut rt);
+        assert_eq!(path_of(&rt, "Markdown survivor"), md_survivor);
         isolated_process::acknowledge_pass();
     }
 
@@ -3596,6 +3802,7 @@ mod tests {
             .lines
             .push(LiveLine {
                 seconds: 1,
+                subsec_ms: None,
                 you: false,
                 speaker: None,
                 text: "An invented transcript line".into(),
@@ -3739,6 +3946,7 @@ mod tests {
                 .lines
                 .push(LiveLine {
                     seconds: 1,
+                    subsec_ms: None,
                     you: false,
                     speaker: None,
                     text: "An invented transcript line".into(),
@@ -3941,7 +4149,7 @@ mod tests {
 
         rt.update(|s, _| {
             s.hex.error = None;
-            s.hex.notes_error = Some((
+            s.hex.notes_error.insert(
                 s.live
                     .as_ref()
                     .unwrap()
@@ -3951,7 +4159,7 @@ mod tests {
                     .id
                     .clone(),
                 super::super::PART_FINISHING_WAIT,
-            ));
+            );
         });
         rt.settle_all();
         rt.frame(0.0);
@@ -4118,7 +4326,10 @@ mod tests {
         assert!(!state.hex_has_finishing(other));
         assert!(!state.hex_finishing_failed(other));
         assert!(!state.hex_finishing_transcript(other));
-        state.hex.notes_error = Some((other.into(), super::super::PART_FINISHING_WAIT));
+        state
+            .hex
+            .notes_error
+            .insert(other.into(), super::super::PART_FINISHING_WAIT);
         assert!(state.hex_finishing_failed(other));
         let rt = render_finishing(state);
         assert_eq!(

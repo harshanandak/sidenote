@@ -254,15 +254,15 @@ fn suppressed_catalog_request_shows_that_the_summary_was_not_queued() {
     );
     assert!(!state.ai_notes.jobs.contains_key(ID));
     assert_eq!(
-        state.hex.notes_error,
-        Some((ID.into(), "The meeting summary was not queued."))
+        state.hex.notes_error.get(ID).copied(),
+        Some("The meeting summary was not queued.")
     );
 }
 
 #[test]
-fn skipped_catalog_reply_replaces_another_meetings_warning() {
+fn skipped_catalog_reply_preserves_another_meetings_warning() {
     if isolated_api_test(
-        "summary_admission::skipped_catalog_reply_replaces_another_meetings_warning",
+        "summary_admission::skipped_catalog_reply_preserves_another_meetings_warning",
     ) {
         return;
     }
@@ -272,14 +272,52 @@ fn skipped_catalog_reply_replaces_another_meetings_warning() {
     suppress_meeting();
     let reply = catalog_request(&mut state, Request::MakeNotes);
     assert_eq!(admission(&reply), &Admission::Skipped);
-    state.hex.notes_error = Some(("200-2".into(), "Previous summary warning."));
+    state
+        .hex
+        .notes_error
+        .insert("200-2".into(), "Previous summary warning.");
 
+    state.hex.notes_error.insert(ID.into(), "Earlier warning.");
     state.apply_event(reply);
 
     assert_eq!(
-        state.hex.notes_error,
-        Some((ID.into(), "The meeting summary was not queued."))
+        state.hex.notes_error.get(ID).copied(),
+        Some("The meeting summary was not queued.")
     );
+    assert_eq!(state.hex.notes_error.len(), 2);
+    state.selected = Some("200-2".into());
+    let mut rt = rune::Runtime::new(
+        state,
+        |s, _| {
+            rune_kit::root(
+                rune::col().children(error_bar(s, crate::ui::theme::palette(false))),
+                Vec::new(),
+            )
+        },
+        (900.0, 160.0),
+        rune::Env::default(),
+    );
+    rt.settle_all();
+    for (id, message) in [
+        ("200-2", "Previous summary warning."),
+        (ID, "The meeting summary was not queued."),
+    ] {
+        rt.update(|s, _| s.selected = Some(id.into()));
+        rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(message))
+        );
+        let (x, y) = rt.find("hex-error-dismiss").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.2);
+        assert!(!rt.state.hex.notes_error.contains_key(id));
+        assert!(rt.find("hex-error").is_none());
+    }
+    assert!(rt.state.hex.notes_error.is_empty());
 }
 
 fn suppress_meeting() {
@@ -333,11 +371,8 @@ fn catalog_acknowledgement_shows_worker_wake_failure_for_its_meeting() {
     assert_eq!(state.ai_notes.jobs[ID].generation, Some(generation));
     assert_eq!(state.ai_notes.jobs[ID].state, JobState::Queued);
     assert_eq!(
-        state.hex.notes_error,
-        Some((
-            ID.into(),
-            "Summary queued. The notes worker could not start."
-        ))
+        state.hex.notes_error.get(ID).copied(),
+        Some("Summary queued. The notes worker could not start.")
     );
 }
 
@@ -369,7 +404,7 @@ fn old_generate_failure_keeps_a_later_catalog_admission() {
         .unwrap();
     assert_eq!(saved.phase, meeting_parts::Phase::Ended);
     assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
-    assert!(state.hex.notes_error.is_none());
+    assert!(state.hex.notes_error.is_empty());
     assert_eq!(notes::status(ID), Some(JobState::Queued));
 }
 
@@ -441,11 +476,8 @@ fn generate_keeps_the_summary_queued_when_worker_wake_fails() {
     assert_eq!(state.ai_notes.jobs[ID].state, JobState::Queued);
     assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
     assert_eq!(
-        state.hex.notes_error,
-        Some((
-            ID.into(),
-            "Summary queued. The notes worker could not start."
-        ))
+        state.hex.notes_error.get(ID).copied(),
+        Some("Summary queued. The notes worker could not start.")
     );
 }
 
@@ -464,7 +496,7 @@ fn busy_generate_failure_is_reconciled_after_the_claim_releases() {
 
     state.apply_event(failure);
     assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
-    assert!(state.hex.notes_error.is_none());
+    assert!(state.hex.notes_error.is_empty());
     let (_, _, due) = state.deferred_notes_failures[ID];
     drop(claim);
 
@@ -521,7 +553,7 @@ fn skipped_generate_does_not_restore_a_suppressed_meeting() {
     ));
     state.apply_event(reply);
     assert!(!state.pending_notes_submissions.contains_key(ID));
-    assert!(state.hex.notes_error.is_none());
+    assert!(state.hex.notes_error.is_empty());
     assert!(
         meeting_parts::read(&core::state_dir(), ID)
             .unwrap()
@@ -550,11 +582,8 @@ fn catalog_admission_clears_wake_warning_on_retry() {
     submission.wake = Err(io::Error::other("synthetic wake failure"));
     state.apply_event(failure);
     assert_eq!(
-        state.hex.notes_error,
-        Some((
-            ID.into(),
-            "Summary queued. The notes worker could not start."
-        ))
+        state.hex.notes_error.get(ID).copied(),
+        Some("Summary queued. The notes worker could not start.")
     );
 
     let retry = catalog_request(&mut state, Request::TryAgain);
@@ -567,8 +596,22 @@ fn catalog_admission_clears_wake_warning_on_retry() {
             ..
         }
     ));
+    state
+        .hex
+        .notes_error
+        .insert("200-2".into(), "Other warning.");
     state.apply_event(retry);
-    assert_eq!(state.hex.notes_error, None);
+    assert_eq!(
+        state.hex.notes_error,
+        HashMap::from([("200-2".into(), "Other warning.")])
+    );
+    state.hex.notes_error.insert(ID.into(), "Another warning.");
+    state.clear_deleted_live(&["200-2".to_owned()].into_iter().collect());
+    assert_eq!(
+        state.hex.notes_error,
+        HashMap::from([(ID.into(), "Another warning.")])
+    );
+    assert!(HexState::default().notes_error.is_empty());
 }
 
 #[test]
@@ -580,7 +623,7 @@ fn catalog_admission_preserves_paused_save_warning() {
     prepare();
     enable_app_notes(&mut state);
     let reply = catalog_request(&mut state, Request::MakeNotes);
-    let warning = Some((ID.into(), "Could not save paused meeting."));
+    let warning = HashMap::from([(ID.into(), "Could not save paused meeting.")]);
     state.hex.notes_error = warning.clone();
 
     state.apply_event(reply);

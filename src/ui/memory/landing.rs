@@ -66,19 +66,9 @@ pub(super) fn search(s: &State, k: &Kit, p: Palette) -> El {
     field
 }
 
-pub(super) fn filter_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
+pub(super) fn filter_menu(s: &State, k: &Kit, trigger: El, layer: &mut Vec<El>) -> El {
     let m = &s.memory;
     let open = m.filter_menu;
-    let trigger = crate::ui::widgets::button(
-        "Filter \u{25be}",
-        "memory-filter",
-        crate::ui::widgets::ButtonRole::Secondary,
-        p,
-    )
-    .expanded(open)
-    .on_press(move |s: &mut State| {
-        s.memory.filter_menu = !s.memory.filter_menu;
-    });
     let mut menu = Menu::new("memory-filter-menu")
         .trigger(trigger)
         .open(open)
@@ -151,13 +141,12 @@ pub(super) fn filter_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -
     menu.build(k, layer)
 }
 
-pub(super) fn chips(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
+pub(super) fn chips(s: &State, p: Palette) -> El {
     let m = &s.memory;
     let mut active = row()
         .flex_wrap()
         .gap(crate::ui::kit::tokens::Space::X6)
-        .items_center()
-        .child(filter_menu(s, k, p, layer));
+        .items_center();
     let mut any = false;
     if let Some(kind) = m.kind {
         any = true;
@@ -211,8 +200,18 @@ pub(super) fn chips(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             }),
         );
     }
-    if m.person.is_some() {
+    if let Some(person) = &m.person {
         any = true;
+        active = active.child(
+            button(
+                format!("Person: {} ×", m.owner_name(person)),
+                "memory-clear-person",
+                true,
+                p,
+            )
+            .label(format!("Remove person filter: {person}"))
+            .on_press(|s: &mut State| ledger::choose_person(s, None)),
+        );
     }
     if m.meeting.is_some() {
         any = true;

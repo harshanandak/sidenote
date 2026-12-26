@@ -87,7 +87,7 @@ pub(crate) fn stateful_shell(
 }
 
 /// How much of a disabled button still shows. Its label stays readable in every theme.
-const DISABLED_OPACITY: f32 = 0.8;
+pub(crate) const DISABLED_OPACITY: f32 = 0.8;
 
 /// Fades a control as one layer, so its label never fades into its own fill. It keeps its colour:
 /// a grey filter brings a bright accent and its label to the same grey.
@@ -197,22 +197,7 @@ mod tests {
                 (colour[i] * DISABLED_OPACITY + page[i] * (1.0 - DISABLED_OPACITY)).round() as u8
             }))
         };
-        let light = [
-            LightTheme::Olive,
-            LightTheme::OliveSoft,
-            LightTheme::Sage,
-            LightTheme::Lime,
-            LightTheme::Rose,
-        ]
-        .map(|t| theme::palette_for(false, t, DarkTheme::default()));
-        let dark = [
-            DarkTheme::OliveCharcoal,
-            DarkTheme::OliveLayers,
-            DarkTheme::Charcoal,
-            DarkTheme::Lime,
-            DarkTheme::Rose,
-        ]
-        .map(|t| theme::palette_for(true, LightTheme::default(), t));
+        let pages = theme::builtin_palettes().map(|(page, _)| page);
         let custom = [[255, 0, 0], [118, 118, 118], [0, 128, 255], [255, 255, 0]]
             .into_iter()
             .flat_map(|accent| {
@@ -226,19 +211,24 @@ mod tests {
                     )
                 })
             });
-        for (index, p) in light.into_iter().chain(dark).chain(custom).enumerate() {
+        for (index, p) in pages.chain(custom).enumerate() {
             for (name, variant) in [
                 ("primary", ButtonVariant::Primary),
                 ("neutral", ButtonVariant::Neutral),
+                ("danger", ButtonVariant::Danger),
+                ("ghost", ButtonVariant::Ghost),
             ] {
                 let paint = paint(variant, p);
-                let fill = if paint.fill.a == 0.0 {
-                    p.bg
-                } else {
-                    paint.fill
-                };
-                let contrast = theme::contrast_ratio(faded(paint.ink, p.bg), faded(fill, p.bg));
-                assert!(contrast >= 3.0, "theme {index} {name}: {contrast:.2}:1");
+                for bg in [p.bg, p.card, p.raised] {
+                    let fill = if paint.fill.a == 0.0 { bg } else { paint.fill };
+                    let contrast = theme::contrast_ratio(faded(paint.ink, bg), faded(fill, bg));
+                    assert!(contrast >= 3.0, "theme {index} {name}: {contrast:.2}:1");
+                }
+                if variant == ButtonVariant::Ghost {
+                    let contrast =
+                        theme::contrast_ratio(faded(paint.ink, p.bg), faded(p.chip, p.bg));
+                    assert!(contrast >= 3.0, "theme {index} New note: {contrast:.2}:1");
+                }
             }
         }
     }

@@ -74,15 +74,31 @@ pub(super) struct ProjectEntry {
 }
 
 /// Resolves a project's optional color token to a palette color.
-pub(super) fn project_dot_color(token: Option<&str>, active: bool, p: Palette) -> Color {
+pub(super) fn project_dot_color(token: Option<&str>, id: &str, p: Palette) -> Color {
     match token {
         Some("accent" | "green" | "olive" | "ok" | "teal" | "mint") => p.ok,
         Some("warn" | "amber" | "orange") => p.warn,
         Some("danger" | "red" | "rose") => p.danger,
         Some("open" | "blue" | "sky") => p.open,
-        _ if active => p.ok,
-        _ => p.faint,
+        _ => {
+            let markers = [p.ok, p.warn, p.danger, p.open];
+            markers[usize::from(blake3::hash(id.as_bytes()).as_bytes()[0]) % markers.len()]
+        }
     }
+}
+
+pub(super) fn named_project_dot_color(s: &State, name: &str, p: Palette) -> Color {
+    let catalog = &s.areas.catalog;
+    let project_id = catalog.project(&s.tasks.projects, name).map_or_else(
+        || core::areas::project_id(name),
+        |project| project.id.clone(),
+    );
+    let token = catalog
+        .project_meta
+        .get(&project_id)
+        .and_then(|meta| meta.core.as_ref())
+        .and_then(|core| core.data.color_token.as_deref());
+    project_dot_color(token, &project_id, p)
 }
 
 /// Collects live, non-retired projects for both the sidebar switcher and the directory.
@@ -358,11 +374,15 @@ fn create_card(s: &State, k: &Kit, p: Palette) -> El {
         .child(actions)
 }
 
+fn description_line(text: &str, p: Palette) -> Option<El> {
+    (!text.trim().is_empty()).then(|| roles::SMALL.wrap(text.to_owned(), p.soft))
+}
+
 fn project_card(entry: &ProjectEntry, p: Palette) -> El {
     let open_id = entry.id.clone();
     let pin_id = entry.id.clone();
     let next_pinned = !entry.pinned;
-    let dot_color = project_dot_color(entry.color_token.as_deref(), entry.active, p);
+    let dot_color = project_dot_color(entry.color_token.as_deref(), &entry.id, p);
     let status_label = if entry.active { "Active" } else { "Quiet" };
     let mut stats = vec![
         format!(
@@ -388,11 +408,6 @@ fn project_card(entry: &ProjectEntry, p: Palette) -> El {
         stats.push(format!("{} overdue", entry.overdue_tasks));
     }
     let stats_line = stats.join(" \u{b7} ");
-    let subtitle = if entry.description.is_empty() {
-        "No description yet".to_string()
-    } else {
-        entry.description.clone()
-    };
     let pin_btn = button(
         if entry.pinned { "Pinned" } else { "Pin" },
         if entry.pinned {
@@ -409,26 +424,23 @@ fn project_card(entry: &ProjectEntry, p: Palette) -> El {
         .w_full()
         .items_center()
         .gap(Space::X8)
-        .child(dot(Space::X8, dot_color).a11y_hidden())
+        .child(dot(9.0, dot_color).a11y_hidden())
         .child(roles::NAME.line(entry.name.clone(), p.ink).grow(Space::X1))
         .child(chip(status_label, ChipVariant::Quiet, p))
         .child(pin_btn);
 
-    let open_row = pressable(
-        col()
-            .w_full()
-            .gap(Space::X6)
-            .child(header)
-            .child(roles::SMALL.wrap(subtitle, p.soft))
-            .child(roles::META.line(
-                stats_line,
-                if entry.overdue_tasks > 0 {
-                    p.warn
-                } else {
-                    p.faint
-                },
-            )),
-    )
+    let mut body = col().w_full().gap(Space::X6).child(header);
+    if let Some(line) = description_line(&entry.description, p) {
+        body = body.child(line);
+    }
+    let open_row = pressable(body.child(roles::META.line(
+        stats_line,
+        if entry.overdue_tasks > 0 {
+            p.warn
+        } else {
+            p.faint
+        },
+    )))
     .key(format!("project-card-{}", entry.id))
     .label(format!("Open project {}", entry.name))
     .px(Space::X16)
@@ -603,6 +615,47 @@ mod tests {
     use super::*;
     use crate::ui::nav::Page;
     use sidenote::core::StateStore;
+
+    #[test]
+    fn project_markers_follow_identity_and_saved_tokens() {
+        crate::test_paths::isolate();
+        for dark in [false, true] {
+            let p = crate::ui::theme::palette(dark);
+            let marker = |id| project_dot_color(None, id, p);
+            let before = ["alpha", "beta"].map(marker);
+            let after = ["gamma", "beta", "delta", "alpha"].map(marker);
+            assert_eq!(before, [after[3], after[1]]);
+            assert!(
+                (0..32).any(|n| project_dot_color(None, &format!("project-{n}"), p) != before[0])
+            );
+            let state = State::new();
+            let id = core::areas::project_id("Moonflower");
+            assert_eq!(
+                named_project_dot_color(&state, "Moonflower", p),
+                project_dot_color(None, &id, p)
+            );
+            for id in ["alpha", "beta"] {
+                for (token, expected) in [
+                    ("green", p.ok),
+                    ("amber", p.warn),
+                    ("red", p.danger),
+                    ("blue", p.open),
+                ] {
+                    assert_eq!(project_dot_color(Some(token), id, p), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn blank_descriptions_have_no_row() {
+        for dark in [false, true] {
+            let p = crate::ui::theme::palette(dark);
+            assert!(description_line("", p).is_none());
+            assert!(description_line("  \t", p).is_none());
+            assert!(description_line("Launch notes", p).is_some());
+        }
+    }
 
     #[test]
     fn directory_creates_project_and_opens_project_detail() {

@@ -86,6 +86,21 @@ pub(super) fn checked_path(root: &Path, id: &str) -> io::Result<PathBuf> {
     }
     Ok(root.join(format!("{id}.json")))
 }
+#[cfg(test)]
+thread_local! {
+    static SYNC_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn note_sync_load() {
+    SYNC_LOADS.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(test)]
+fn take_sync_loads() -> usize {
+    SYNC_LOADS.with(|count| count.replace(0))
+}
+
 impl StateStore {
     pub fn new(root: PathBuf) -> Self {
         Self { root }
@@ -93,7 +108,29 @@ impl StateStore {
     /// Reads the merged view. Peer files and legacy inputs are never rewritten.
     pub fn load(&self, id: &str) -> io::Result<Saved> {
         checked_path(&self.root, id)?;
+        #[cfg(test)]
+        note_sync_load();
         super::sync_state::load(&self.root, &format!("{id}.json"))
+    }
+    pub fn load_many<'a>(
+        &self,
+        ids: impl IntoIterator<Item = &'a str>,
+    ) -> Vec<(&'a str, io::Result<Saved>)> {
+        let index = super::sync_state::StoreIndex::scan(&self.root).ok();
+        ids.into_iter()
+            .map(|id| {
+                let result = checked_path(&self.root, id).and_then(|_| {
+                    let store = format!("{id}.json");
+                    if index.as_ref().is_some_and(|idx| !idx.may_exist(&store)) {
+                        return Ok(Saved::default());
+                    }
+                    #[cfg(test)]
+                    note_sync_load();
+                    super::sync_state::load(&self.root, &store)
+                });
+                (id, result)
+            })
+            .collect()
     }
     /// Import snapshot additions. Explicit tick/history operations handle removals.
     pub fn save(&self, id: &str, saved: &Saved) -> io::Result<()> {
@@ -208,4 +245,88 @@ pub fn read_saved(id: &str) -> io::Result<Saved> {
 }
 pub fn save(id: &str, saved: &Saved) -> io::Result<()> {
     StateStore::default().save(id, saved)
+}
+
+#[cfg(test)]
+mod load_many_tests {
+    use super::*;
+
+    fn seed_stores() -> (tempfile::TempDir, StateStore, Vec<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StateStore::new(dir.path().to_path_buf());
+        let ids: Vec<String> = (0..200).map(|i| format!("179395560{i:04}-1")).collect();
+        for id in &ids[..10] {
+            store.set_tick(id, "Follow up", true).unwrap();
+        }
+        std::fs::write(
+            dir.path().join(format!("{}.json", ids[10])),
+            r#"{"checked":["Legacy task"],"messages":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(format!(
+                "{}.sync-conflict-20260101-120000-DEV.json",
+                ids[11]
+            )),
+            r#"{"checked":["Conflict task"],"messages":[]}"#,
+        )
+        .unwrap();
+        (dir, store, ids)
+    }
+
+    #[test]
+    fn load_many_matches_load_across_empty_journaled_legacy_and_conflict_stores() {
+        let (_dir, store, ids) = seed_stores();
+        let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+
+        take_sync_loads();
+        let actual: Vec<Saved> = store
+            .load_many(id_refs.iter().copied())
+            .into_iter()
+            .map(|(_, r)| r.unwrap())
+            .collect();
+        let after_loads = take_sync_loads();
+
+        let expected: Vec<Saved> = id_refs.iter().map(|id| store.load(id).unwrap()).collect();
+        let before_loads = take_sync_loads();
+
+        assert_eq!(before_loads, 200);
+        assert_eq!(after_loads, 12);
+        assert_eq!(actual, expected);
+        assert!(actual[0].checked.contains("Follow up"));
+        assert!(actual[10].checked.contains("Legacy task"));
+        assert!(actual[11].checked.contains("Conflict task"));
+        assert!(actual[12].checked.is_empty());
+
+        let invalid = store.load_many(["../bad", "unsupported-store"]);
+        assert_eq!(invalid.len(), 2);
+        assert!(invalid[0].1.is_err());
+        assert!(invalid[1].1.is_err());
+    }
+
+    #[test]
+    fn load_many_matches_load_inside_refresh_scope() {
+        let (_dir, store, ids) = seed_stores();
+        let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let _scope = crate::core::file_reads::Scope::begin();
+
+        take_sync_loads();
+        let expected: Vec<Saved> = id_refs.iter().map(|id| store.load(id).unwrap()).collect();
+        let before_loads = take_sync_loads();
+
+        let actual: Vec<Saved> = store
+            .load_many(id_refs.iter().copied())
+            .into_iter()
+            .map(|(_, r)| r.unwrap())
+            .collect();
+        let after_loads = take_sync_loads();
+
+        assert_eq!(before_loads, 200);
+        assert_eq!(after_loads, 12);
+        assert_eq!(actual, expected);
+        assert!(actual[0].checked.contains("Follow up"));
+        assert!(actual[10].checked.is_empty());
+        assert!(actual[11].checked.is_empty());
+        assert!(actual[12].checked.is_empty());
+    }
 }

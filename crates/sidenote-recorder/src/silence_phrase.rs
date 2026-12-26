@@ -13,7 +13,7 @@
 //! loses it.
 //!
 //! A breath or room noise left after the last word decodes as "Thank
-//! you." or "Okay." Real speech says these too, so they are only dropped
+//! you." or "Okay." Real speech says these too, so a lone phrase is only dropped
 //! as the whole text of a piece the speech detector heard nothing in.
 
 /// Credits seen appended to transcripts, matched case-insensitively on their
@@ -192,6 +192,18 @@ const SILENCE_PHRASES: &[&str] = &[
     "Gracias",
     "Спасибо",
 ];
+
+/// A detector can mistake room noise for speech. People do say "Okay. Thank
+/// you. Bye.", so a part it heard speech in is only dropped when it says
+/// thanks in all three languages, which is how invented text looks (#1867).
+pub fn discard_decoded_part(unheard: bool, text: &str) -> bool {
+    if !is_silence_phrase(text) {
+        return false;
+    }
+    let tokens = tokens_of(text);
+    let says = |word: &str| tokens.iter().any(|token| *token == fold(word));
+    unheard || (says("Gracias") && says("Спасибо") && (says("Thank") || says("Thanks")))
+}
 
 /// Whether `text` is entirely made of silence phrases, matched on
 /// its letters and digits alone, case-insensitively.

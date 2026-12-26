@@ -644,7 +644,7 @@ fn steps_card(s: &State, k: &Kit, p: Palette, statuses: &BTreeMap<String, FieldS
         .gap(Space::X6)
         .mt(Space::X16)
         .key("engine-steps")
-        .child(group_title("Optional steps", p))
+        .child(group_title("After transcription", p))
         .child(panel(p).child(rows))
 }
 /// The one-time import of script settings is not wired to anything yet.
@@ -762,9 +762,10 @@ fn field_row(
     let engine = &s.hex.shell.engine;
     let config = engine.base.as_ref().unwrap_or(&s.config);
     let mut copy = copy_column(p, key, (name, help), field.status_key(), statuses);
-    if routed(config, field)
-        && !in_use(field.status_key())
+    if !in_use(field.status_key())
         && let Some(status) = statuses.get(field.status_key())
+        && (field.language().is_some()
+            || !matches!(status.validation, Validation::Valid | Validation::Empty))
     {
         let (line, warn) = status_text(field.status_key(), status);
         let color = if warn { p.warn } else { p.soft };
@@ -813,7 +814,18 @@ fn group(
     statuses: &BTreeMap<String, FieldStatus>,
 ) -> El {
     let mut rows = col().w_full();
+    if key == "engine-transcription" {
+        rows = rows.child(
+            roles::SMALL
+                .wrap(NOT_USED, p.soft)
+                .px(Space::X16)
+                .py(Space::X10),
+        );
+    }
     for field in fields.iter().filter(|field| field.visible(&s.config)) {
+        if *field == Field::Threads {
+            rows = rows.child(group_title("Transcription limits", p).mt(Space::X12));
+        }
         rows = rows.child(field_row(s, k, p, *field, statuses));
     }
     let engine = &s.hex.shell.engine;
@@ -822,11 +834,18 @@ fn group(
         footer = footer.child(roles::SMALL.wrap(error, p.warn).role("alert"));
     }
     footer = footer.child(
-        action(format!("Save {}", title.to_lowercase()), p)
-            .key(format!("{key}-save"))
-            .self_start()
-            .button_disabled(!engine.dirty(fields))
-            .on_press(move |s: &mut State| save(s, fields)),
+        action(
+            if key == "engine-transcription" {
+                "Save transcription".to_owned()
+            } else {
+                format!("Save {}", title.to_lowercase())
+            },
+            p,
+        )
+        .key(format!("{key}-save"))
+        .self_start()
+        .button_disabled(!engine.dirty(fields))
+        .on_press(move |s: &mut State| save(s, fields)),
     );
     col()
         .w_full()
@@ -926,6 +945,70 @@ fn notes_extras(s: &State, p: Palette, st: &BTreeMap<String, FieldStatus>) -> Ve
     any.then_some(lines).into_iter().collect()
 }
 
+pub(super) fn advanced_target(key: &str) -> bool {
+    Field::STEP_MODELS
+        .into_iter()
+        .chain(Field::PROMPTS)
+        .any(|field| field.key() == key)
+        || Step::ALL.into_iter().any(|step| step.key() == key)
+        || key == "engine-import"
+}
+
+fn pipeline(s: &State, p: Palette) -> El {
+    let language = match s.config.allowed_languages.len() {
+        0 => "Any language".to_owned(),
+        1 => "1 language selected".to_owned(),
+        count => format!("{count} languages selected"),
+    };
+    let stages = [
+        (
+            "engine-voice-activity",
+            "Voice activity",
+            if s.hex.recorder_discard_no_speech {
+                "Discard recordings without speech"
+            } else {
+                "Keep recordings without speech"
+            },
+        ),
+        ("engine-language", "Language", language.as_str()),
+        ("engine-speech", "Transcription", "Language settings below"),
+        (
+            "engine-speakers",
+            "Speakers",
+            if s.config.label_speakers {
+                "Speaker labels on"
+            } else {
+                "Speaker labels off"
+            },
+        ),
+    ];
+    let narrow = s.app_w.get() < DRAWER_AT;
+    let mut steps = if narrow { col() } else { row() }
+        .w_full()
+        .gap(Space::X12)
+        .px(Space::X16)
+        .py(Space::X10);
+    for (index, (key, title, detail)) in stages.into_iter().enumerate() {
+        let step = col()
+            .key(key)
+            .min_w(Space::X0)
+            .px(Space::X12)
+            .py(Space::X10)
+            .border(Space::X1, p.line)
+            .radius(Space::X10)
+            .gap(Space::X4)
+            .child(roles::META.wrap(format!("Step {}", index + 1), p.soft))
+            .child(roles::NAME.wrap(title, p.ink))
+            .child(roles::META.wrap(detail, p.soft));
+        steps = steps.child(if narrow {
+            step.w_full()
+        } else {
+            step.w(Space::X0).grow(1.0)
+        });
+    }
+    super::card("How the engine works", steps, p)
+}
+
 pub(super) fn body(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let statuses = s.config.engine_field_status();
     let open = s.hex.shell.engine.unused_open;
@@ -937,16 +1020,14 @@ pub(super) fn body(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     );
     if open {
         deferred = deferred
-            .child(roles::SMALL.wrap(NOT_USED, p.soft).mt(6.0))
-            .child(group(
-                s,
-                k,
-                p,
-                "Transcription",
-                "engine-transcription",
-                &Field::TRANSCRIPTION,
-                &statuses,
-            ))
+            .child(
+                roles::SMALL
+                    .wrap(
+                        "The built-in engine does not use these advanced settings yet.",
+                        p.soft,
+                    )
+                    .mt(Space::X6),
+            )
             .child(group(
                 s,
                 k,
@@ -963,15 +1044,17 @@ pub(super) fn body(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     col()
         .w_full()
         .key("meeting-engine")
-        .child(
-            roles::SMALL
-                .wrap(
-                    "Choose the agent and model that write your meeting notes.",
-                    p.soft,
-                )
-                .mt(12.0),
-        )
+        .child(pipeline(s, p))
         .child(notes(s, k, p, layer, &statuses))
+        .child(group(
+            s,
+            k,
+            p,
+            "Transcription by language",
+            "engine-transcription",
+            &Field::TRANSCRIPTION,
+            &statuses,
+        ))
         .child(deferred)
 }
 
@@ -1430,9 +1513,67 @@ mod tests {
         assert_eq!(serde_json::to_vec(&after).unwrap(), prior);
     }
     #[test]
+    fn search_opens_each_engine_row_even_when_advanced_is_closed() {
+        crate::test_paths::isolate();
+        let mut s = State::new();
+        scene_config(&mut s.config);
+        s.open_hex();
+        let mut rt = super::super::tests::settings_runtime(s, (1320.0, 900.0));
+        for key in Field::ALL
+            .into_iter()
+            .map(Field::key)
+            .chain(Step::ALL.into_iter().map(Step::key))
+            .chain(["engine-notes-writer", "engine-import"])
+        {
+            let destination = super::super::index(&rt.state)
+                .into_iter()
+                .find(|d| d.key == key)
+                .unwrap_or_else(|| panic!("missing search destination {key}"));
+            assert!(super::super::matches(
+                &destination,
+                &destination.name.to_lowercase()
+            ));
+            rt.update(|s, _| {
+                s.hex.shell.engine.unused_open = false;
+                super::super::jump(s, destination);
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            assert!(rt.find(key).is_some(), "missing search target {key}");
+        }
+    }
+
+    #[test]
+    fn recording_sections_follow_the_engine_overview_in_order() {
+        crate::test_paths::isolate();
+        let mut s = State::new();
+        s.open_hex();
+        super::super::navigate(&mut s, Page::Hex, 0);
+        let mut rt = super::super::tests::settings_runtime(s, (1320.0, 3200.0));
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let top = |key: &str| {
+            elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+                .rect[1]
+        };
+        assert!(top("engine-speakers") < top("engine-notes"));
+        assert!(top("engine-notes") < top("engine-transcription"));
+        assert!(top("engine-transcription") < top("engine-unused-section"));
+    }
+
+    #[test]
     fn engine_cards_share_the_settings_row_inset_at_both_widths() {
         crate::test_paths::isolate();
-        for width in [1320.0, 360.0] {
+        for (width, dark) in [
+            (1320.0, false),
+            (1320.0, true),
+            (360.0, false),
+            (360.0, true),
+        ] {
             let mut s = State::new();
             scene_config(&mut s.config);
             s.open_hex();
@@ -1442,6 +1583,11 @@ mod tests {
                 model: "claude-sonnet-5-5".into(),
                 ..Default::default()
             });
+            s.theme_mode = if dark {
+                sidenote::core::ThemeMode::Dark
+            } else {
+                sidenote::core::ThemeMode::Light
+            };
             s.hex.shell.engine.unused_open = true;
             let mut rt = super::super::tests::settings_runtime(s, (width, 3200.0));
             rt.settle_all();
@@ -1456,6 +1602,36 @@ mod tests {
                     .unwrap_or_else(|| panic!("missing {key} at width {width}"))
                     .rect
             };
+            let mut previous = None;
+            for key in [
+                "engine-voice-activity",
+                "engine-language",
+                "engine-speech",
+                "engine-speakers",
+                "engine-notes-writer",
+                "engine-model-en",
+                "engine-model-hi",
+                "engine-model-te",
+                "engine-worker-threads",
+                "engine-step-tasks",
+                "engine-import",
+            ] {
+                let rect = by_key(key);
+                assert!(
+                    rect[0] >= -0.5
+                        && rect[0] + rect[2] <= width + 0.5
+                        && rect[2] > 0.0
+                        && rect[3] >= 44.0,
+                    "{key} {rect:?}"
+                );
+                if let Some((x, y)) = previous {
+                    assert!(
+                        rect[1] > y || (rect[1] == y && rect[0] > x),
+                        "{key} out of order"
+                    );
+                }
+                previous = Some((rect[0], rect[1]));
+            }
             let mut lefts: Vec<(String, f32)> = Vec::new();
             for row_key in [
                 "engine-notes-writer",

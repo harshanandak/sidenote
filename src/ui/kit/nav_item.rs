@@ -28,13 +28,7 @@ pub fn nav_item(
     muted: bool,
     p: Palette,
 ) -> El {
-    let label = label.into();
     let selected = matches!(state, NavItemState::Selected);
-    let role = if selected {
-        roles::NAV.bold()
-    } else {
-        roles::NAV
-    };
     let ink = if selected {
         p.ink
     } else if muted {
@@ -42,6 +36,21 @@ pub fn nav_item(
     } else {
         p.body
     };
+    styled_nav_item(label, leading, trailing, state, roles::NAV, ink, p)
+}
+
+pub(in crate::ui) fn styled_nav_item(
+    label: impl Into<String>,
+    leading: Option<El>,
+    trailing: Option<El>,
+    state: NavItemState,
+    role: roles::Role,
+    ink: rune::Color,
+    p: Palette,
+) -> El {
+    let label = label.into();
+    let selected = matches!(state, NavItemState::Selected);
+    let role = if selected { role.bold() } else { role };
     let mut item = row()
         .w_full()
         .h(ROW_H)

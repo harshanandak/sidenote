@@ -807,7 +807,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
             "Memory ledger. Arrow keys move between people. {}",
             person_label(&entry)
         ))
-        .focus_return("memory-layout-Ledger")
+        .focus_return("memory-layout")
         .on_key(key)
         .child(roles::META.wrap(
             "Memories grouped by person. Select someone to inspect or approve what SideNote remembers.",
@@ -831,29 +831,9 @@ pub(super) fn choose_person(s: &mut State, name: Option<String>) {
     }
 }
 
-pub(super) fn person_pill(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
+pub(super) fn person_menu(s: &State, k: &Kit, p: Palette, trigger: El, layer: &mut Vec<El>) -> El {
     let m = &s.memory;
     let open = m.person_menu;
-    let person = m.person.as_deref().map(|name| m.owner_name(name));
-    let label = match &person {
-        Some(name) => format!("Person: {name} \u{25be}"),
-        None => "Person \u{25be}".to_string(),
-    };
-    let a11y = match &person {
-        Some(name) => format!("Person filter {name}. Change person filter"),
-        None => "Person filter".to_string(),
-    };
-    let toggle = !open;
-    let trigger = button(label, "memory-person-pill", m.person.is_some(), p)
-        .h(Size::CONTROL)
-        .expanded(open)
-        .label(a11y)
-        .on_press(move |next: &mut State, tx: &mut Tx| {
-            next.memory.person_menu = toggle;
-            if toggle {
-                tx.focus_when_shown("memory-person-search", true);
-            }
-        });
     let mut menu = Menu::new("memory-person-menu")
         .trigger(trigger)
         .open(open)

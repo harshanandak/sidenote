@@ -190,7 +190,7 @@ fn person_detail_docks_beside_ask_and_covers_the_list_on_phone() {
 #[test]
 fn team_add_reuses_the_editor_inside_the_people_pane() {
     let mut rt = fixture(1320.0, 900.0);
-    tap(&mut rt, "people-teams");
+    crate::ui::people::tap_menu_item(&mut rt, "people-teams");
     tap(&mut rt, "team-add");
     assert!(focused(&rt, "team-name"));
     let pane = rt.presented("people-panel").unwrap().0;
@@ -224,10 +224,10 @@ fn find_reveals_people_search_and_preserves_a_covering_team_draft() {
     rt.on_key = Some(crate::ui::on_key);
     rt.set_full_keyboard_access(false);
     rt.set_tab_visits_controls(false);
-    rt.update(|_, tx| tx.focus("people-search", true));
+    rt.update(|_, tx| tx.focus("people-grouping", true));
     rt.frame(0.0);
     for key in [
-        "people-grouping",
+        "people-search",
         "people-group-id-1",
         "person-open-delivery person 00",
     ] {
@@ -253,7 +253,7 @@ fn find_reveals_people_search_and_preserves_a_covering_team_draft() {
         assert!(focused(rt, "people-search"));
     };
     find(&mut rt);
-    tap(&mut rt, "people-teams");
+    crate::ui::people::tap_menu_item(&mut rt, "people-teams");
     tap(&mut rt, "team-add");
     rt.update(|s, _| s.tasks.team_name = rune::TextEdit::new("Draft team"));
     rt.frame(0.0);

@@ -53,13 +53,28 @@ pub fn dialog_field(
     k: &Kit,
     p: Palette,
 ) -> El {
-    TextInput::new(edit)
+    dialog_field_with(edit, (key, label), on_edit, submit, k, p, |input| input)
+}
+
+/// A [`dialog_field`] with more handlers. Add key and change handlers in `with`: the finished
+/// field is a box around the editor, and Rune drops input handlers set on the box.
+pub fn dialog_field_with(
+    edit: &TextEdit,
+    (key, label): (&str, &str),
+    on_edit: fn(&mut State) -> &mut TextEdit,
+    submit: fn(&mut State, &mut Tx),
+    k: &Kit,
+    p: Palette,
+    with: impl FnOnce(TextInput) -> TextInput,
+) -> El {
+    let input = TextInput::new(edit)
         .plain()
         .placeholder(label)
         .label(label)
         .height(Size::ROW)
         .on_line_edit(on_edit)
-        .on_submit(submit)
+        .on_submit(submit);
+    with(input)
         .build(k)
         .key(key)
         .w_full()

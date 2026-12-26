@@ -329,3 +329,41 @@ fn finishing_retains_saved_minute_on_all_clocks() {
     release.send(()).unwrap();
     settle_stop(&mut s);
 }
+
+#[test]
+fn cpu_paints_every_row_of_the_resting_pill_and_open_bar() {
+    use rune::render::cpu_boot::{Scene, Target, paint};
+
+    for scale in [1.0, 1.25, 1.5] {
+        for open in [false, true] {
+            let (mut nub, _dir) = nub(RecordingStatus::Paused);
+            nub.inside = open;
+            let mut rt = Runtime::new(nub, view, (320.0, BAR), Env::new(true, scale));
+            rt.set_renderer_kind(rune::RendererKind::Cpu);
+            rt.frame(0.0);
+            let [x, y, w, h] = element(&rt, KEY).rect;
+            assert_eq!(h, if open { BAR } else { HEIGHT });
+            let width = (320.0 * scale) as u32;
+            let height = (BAR * scale).round() as u32;
+            let scene = Scene::new(
+                &rt.instances,
+                &rt.text.atlas,
+                &rt.images,
+                (width, height),
+                [0.0; 4],
+            );
+            let mut pixels = vec![0; (width * height * 4) as usize];
+            paint(&scene, &mut Target::new(&mut pixels, width, height), 1).unwrap();
+            let left = (x * scale).round() as usize;
+            let right = ((x + w) * scale).round() as usize;
+            for row in (y * scale).round() as usize..((y + h) * scale).round() as usize {
+                let start = row * width as usize;
+                let strip = &pixels[(start + left) * 4..(start + right) * 4];
+                assert!(
+                    strip.iter().skip(3).step_by(4).any(|alpha| *alpha != 0),
+                    "empty row {row} at scale {scale}, open={open}"
+                );
+            }
+        }
+    }
+}

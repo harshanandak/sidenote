@@ -485,7 +485,6 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 3
                 .min_w(Space::X0)
         }));
     let name = person.name.clone();
-    let company_label = format!("Choose company for {name}");
     let edit_company = move |s: &mut State, _: &mut Tx| s.edit_person_company(&name);
     let (company_text, company_palette) = match company_name(s, person) {
         Some(company) => (company.to_string(), p),
@@ -495,13 +494,18 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 3
             ("No company".to_string(), faint)
         }
     };
+    let company_label = format!(
+        "Choose company for {}. Current company: {company_text}",
+        person.name
+    );
     let company = button(
-        company_text,
+        company_text.clone(),
         "person-card-company",
         ButtonRole::Ghost,
         company_palette,
     )
     .label(company_label)
+    .help(company_text)
     .button_disabled(s.company_edit_blocked())
     .on_press(edit_company.clone())
     .on_key(plain_enter(edit_company));
@@ -660,7 +664,7 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 3
 }
 
 pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
-    let people = roster(s);
+    let people = super::cached_roster(s);
     let person = s.people.detail.as_ref().and_then(|id| {
         people
             .iter()
@@ -778,7 +782,9 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
                 rune::memo::layout_with("people-scroll", |rect| rect[3]).unwrap_or_default();
             panel.w_full().h(height).absolute(0.0, 0.0)
         } else {
-            pane_edge(panel, p).w(detail.width).fill(p.card)
+            pane_edge(panel, p, "people-roster")
+                .w(detail.width)
+                .fill(p.card)
         }
     });
     let page = row()
