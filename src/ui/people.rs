@@ -1637,7 +1637,7 @@ fn section<'a>(
                             .px(Space::X6)
                             .radius(Radius::ROW)
                             .hover(p.chip)
-                            .child(roles::CONTROL.line(label.clone(), p.soft)),
+                            .child(roles::CONTROL.line(label.clone(), p.link.unwrap_or(p.ink))),
                     )
                     .key(&button_key)
                     .label(label)
@@ -3414,6 +3414,18 @@ mod tests {
                 .unwrap();
             assert_eq!(button.role, "button");
             assert_eq!(button.label.as_deref(), Some(label));
+            let dark = rt
+                .state
+                .theme_mode
+                .is_dark(rune::Env::default().system_dark);
+            let p = crate::ui::page_palette(&rt.state, dark);
+            let prefix = format!("{}/", button.path);
+            assert!(rt.elements().iter().any(|e| {
+                !e.exiting
+                    && e.path.starts_with(&prefix)
+                    && e.text.as_deref() == Some(label)
+                    && e.text_color == Some(p.link.unwrap_or(p.ink))
+            }));
             assert_eq!(button.rect[3], 30.0);
             assert!(button.rect[2] < Size::SEARCH_W);
         };
