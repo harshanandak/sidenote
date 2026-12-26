@@ -259,6 +259,10 @@ pub struct TasksState {
     pub editor_generation: u64,
     /// The project the add form files the task under. None is Unsorted.
     pub add_project: Option<String>,
+    /// The project the add form opened with, before the user chose one.
+    add_project_offered: Option<String>,
+    /// The app was asked to close or install, and waits for an answer about the add form.
+    add_asking: bool,
     pub rename_input: TextEdit,
     pub rename: Option<Rename>,
     pub notice: Option<String>,
@@ -395,6 +399,8 @@ impl TasksState {
             edit_failed: false,
             editor_generation: 0,
             add_project: None,
+            add_project_offered: None,
+            add_asking: false,
             rename_input: TextEdit::new(""),
             rename: None,
             notice,
@@ -1692,6 +1698,7 @@ impl State {
             ..PanelInputs::default()
         };
         t.ui = PanelUi::default();
+        t.add_project_offered = project.clone();
         t.add_project = project;
         t.panel = Some(Panel::Add);
     }
@@ -1742,14 +1749,39 @@ impl State {
                 || self.tasks.inputs.description.text != self.tasks.edit_description)
     }
 
+    /// The add form holds something the user typed or chose.
+    fn new_task_typed(&self) -> bool {
+        let t = &self.tasks;
+        let i = &t.inputs;
+        t.panel == Some(Panel::Add)
+            && (t.add_project != t.add_project_offered
+                || [&i.title, &i.due, &i.owner, &i.project]
+                    .iter()
+                    .any(|input| !input.text.trim().is_empty()))
+    }
+
+    fn keep_new_task(&mut self) {
+        self.tasks.add_asking = false;
+        self.tasks.closing = None;
+    }
+
+    fn discard_new_task(&mut self, tx: &mut Tx) {
+        self.cancel_pending_task_open();
+        self.tasks.add_asking = false;
+        self.tasks.panel = None;
+        self.tasks.ui = PanelUi::default();
+        self.tasks.inputs = PanelInputs::default();
+        self.resume_after_draft(tx);
+    }
+
     fn asking_about_draft(&self) -> bool {
-        self.personal.asking_to_quit() || self.memory.close_guard.open
+        self.personal.asking_to_quit() || self.memory.close_guard.open || self.tasks.add_asking
     }
 
     /// Gives `next` back once no draft is unsaved. Otherwise keeps it for the answer or the
     /// save it now waits for, in place of anything kept earlier.
     pub(super) fn drafts_settled(&mut self, next: AfterSave) -> Option<AfterSave> {
-        self.tasks.closing = None;
+        self.keep_new_task();
         if self.personal.allow_quit() && self.memory_close() && self.task_close() {
             return Some(next);
         }
@@ -1778,8 +1810,13 @@ impl State {
     }
 
     /// Saves the open task's title and description before the app closes. False while that
-    /// save runs, or when the draft needs the user.
+    /// save runs, or when the draft or a half-typed new task needs the user.
     pub(super) fn task_close(&mut self) -> bool {
+        if self.new_task_typed() {
+            self.tasks.add_asking = true;
+            self.show_unsaved_task();
+            return false;
+        }
         if !self.open_task_edited() || self.commit_title() {
             return true;
         }
@@ -1797,6 +1834,7 @@ impl State {
             || self.personal.busy
             || self.memory.has_unsaved_draft()
             || self.memory.close_guard.saving
+            || self.new_task_typed()
         {
             let _ = answer.send(false);
             return;
@@ -1813,6 +1851,10 @@ impl State {
     }
 
     pub(super) fn task_close_tick(&mut self, tx: &mut Tx) -> bool {
+        if self.tasks.add_asking && !self.new_task_typed() {
+            self.keep_new_task();
+            return true;
+        }
         if self.edit_busy || self.asking_about_draft() || self.tasks.closing.is_none() {
             return false;
         }
@@ -2171,6 +2213,9 @@ impl State {
 
 /// The Tasks view's own keys. Letters only count while no text box has the keyboard.
 pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.tasks.add_asking {
+        return true;
+    }
     s.tasks.board_live = None;
     if s.tasks.layout == core::TasksLayout::Board && board::on_key(s, e, tx) {
         return true;
@@ -4498,6 +4543,7 @@ fn add_panel(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> (El, El) {
         .px(20.0)
         .pt(4.0)
         .pb(28.0)
+        .read_only(s.updates.applying)
         .child(title);
     if let Some(msg) = &t.ui.error {
         body = body.child(roles::SMALL.medium().wrap(msg, p.warn).role("alert"));
@@ -4537,6 +4583,40 @@ fn add_panel(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> (El, El) {
                 .min_w(0.0),
         );
     (body, foot)
+}
+
+/// Asks about a half-typed new task before the app closes or installs an update.
+pub(super) fn new_task_prompt(s: &State, p: Palette, layer: &mut Vec<El>) {
+    use super::kit::{
+        button::{ButtonVariant, button},
+        dialog::dialog,
+        tokens::Space,
+    };
+    if !s.tasks.add_asking || !s.new_task_typed() {
+        return;
+    }
+    let question = "Discard unsaved changes?";
+    dialog(
+        ("add-close-dialog", question, "add-title"),
+        [
+            roles::READ.wrap(question, p.ink),
+            row()
+                .gap(Space::X8)
+                .child(
+                    button("Keep editing", ButtonVariant::Ghost, p)
+                        .key("add-close-keep")
+                        .on_press(State::keep_new_task),
+                )
+                .child(
+                    button("Discard", ButtonVariant::Primary, p)
+                        .key("add-close-discard")
+                        .on_press(State::discard_new_task),
+                ),
+        ],
+        State::keep_new_task,
+        p,
+        layer,
+    );
 }
 
 /// The right-hand panel for the task or the add form that is open. None when it has nothing
@@ -9425,6 +9505,228 @@ mod tests {
             assert_eq!(rt.state.view, View::Home);
             assert_eq!(rt.state.personal.draft_for_test(), NOTES_DRAFT);
         }
+    }
+
+    /// Fills in the add form as a user does.
+    fn type_new_task(rt: &mut rune::Runtime<State>) {
+        rt.on_key = Some(super::super::on_key);
+        rt.update(|s, _| s.config.features.projects = true);
+        tap_live_control(rt, "task-add");
+        tap_live_control(rt, "add-title");
+        rt.paste("Call Contoso");
+        tap_live_control(rt, "add-due-tomorrow");
+        tap_live_control(rt, "add-owner");
+        tap_menu_item(rt, "Someone else...");
+        tap_live_control(rt, "add-owner");
+        rt.paste("Fabrikam");
+        tap_live_control(rt, "add-project");
+        tap_menu_item(rt, "New project...");
+        tap_live_control(rt, "add-project-new");
+        rt.paste("Northwind");
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_new_task_kept(rt);
+    }
+
+    fn assert_new_task_kept(rt: &rune::Runtime<State>) {
+        let t = &rt.state.tasks;
+        assert_eq!(t.panel, Some(Panel::Add));
+        assert_eq!(t.inputs.title.text, "Call Contoso");
+        assert_eq!(t.inputs.due.text, due_text(t.today.succ_opt().unwrap()));
+        assert_eq!(t.inputs.owner.text, "Fabrikam");
+        assert_eq!(t.inputs.project.text, "Northwind");
+        assert!(t.ui.owner_edit && t.ui.new_project);
+        assert_eq!(t.overrides.manual.len(), 1);
+    }
+
+    fn new_task_prompt_shown(rt: &mut rune::Runtime<State>) -> bool {
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("add-close-dialog"))
+    }
+
+    #[test]
+    fn closing_the_app_asks_about_a_half_typed_new_task() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = page_with_open_task(root.path(), |_| {});
+        type_new_task(&mut rt);
+
+        for from_home in [false, true] {
+            if from_home {
+                rt.update(|s, _| s.go_home());
+                rt.frame(0.2);
+            }
+            assert!(!close_app(&mut rt, hang_guard));
+            assert!(new_task_prompt_shown(&mut rt));
+            assert_eq!(rt.state.view, View::Tasks);
+            rt.key(Key::Text("n".into()).into());
+            assert_new_task_kept(&rt);
+
+            if from_home {
+                rt.key(Key::Escape.into());
+            } else {
+                tap_live_control(&mut rt, "add-close-keep");
+            }
+            assert!(!new_task_prompt_shown(&mut rt));
+            assert!(!crate::ui::window::close_accepted());
+            assert_new_task_kept(&rt);
+        }
+
+        assert!(!close_app(&mut rt, hang_guard));
+        tap_live_control(&mut rt, "add-close-discard");
+        assert!(crate::ui::window::close_accepted());
+        crate::ui::window::reset_close_accepted();
+        assert_eq!(rt.state.tasks.panel, None);
+        let saved = TaskStore::new(root.path().to_path_buf())
+            .load_overrides()
+            .unwrap();
+        assert_eq!(saved.manual.len(), 1);
+    }
+
+    #[test]
+    fn the_new_task_prompt_fits_a_narrow_window() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = page_with_open_task(root.path(), |_| {});
+        type_new_task(&mut rt);
+        rt.set_viewport((480.0, 800.0), 1.0);
+        rt.frame(0.0);
+
+        assert!(!close_app(&mut rt, hang_guard));
+        assert!(new_task_prompt_shown(&mut rt));
+        for key in ["add-close-dialog", "add-close-keep", "add-close-discard"] {
+            let [x, y, w, h] = task_element(&rt, key).rect;
+            assert!(x >= 0.0 && y >= 0.0, "{key}");
+            assert!(x + w <= 480.0 && y + h <= 800.0, "{key}");
+        }
+        tap_live_control(&mut rt, "add-close-keep");
+        assert_new_task_kept(&rt);
+    }
+
+    #[test]
+    fn closing_the_app_asks_only_about_what_the_user_put_in_the_add_form() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = page_with_open_task(root.path(), |_| {});
+        rt.update(|s, _| {
+            s.tasks.grouping = TaskGrouping::Project;
+            for task in &mut s.tasks.items {
+                task.project = "Northwind".into();
+            }
+            s.open_add();
+        });
+        rt.frame(0.2);
+        assert_eq!(rt.state.tasks.add_project.as_deref(), Some("Northwind"));
+
+        let edits: [fn(&mut TasksState); 5] = [
+            |t| t.inputs.title = TextEdit::new("Call Contoso"),
+            |t| t.inputs.due = TextEdit::new("friday"),
+            |t| t.inputs.owner = TextEdit::new("Fabrikam"),
+            |t| t.inputs.project = TextEdit::new("Contoso"),
+            |t| t.add_project = None,
+        ];
+        for (index, edit) in edits.into_iter().enumerate() {
+            rt.update(|s, _| edit(&mut s.tasks));
+            assert!(!close_app(&mut rt, hang_guard), "edit {index}");
+            tap_live_control(&mut rt, "add-close-keep");
+            rt.update(|s, _| {
+                s.tasks.inputs = PanelInputs::default();
+                s.tasks.add_project = Some("Northwind".into());
+            });
+        }
+        assert!(close_app(&mut rt, hang_guard));
+        assert_eq!(rt.state.tasks.panel, Some(Panel::Add));
+    }
+
+    #[test]
+    fn installing_asks_about_a_half_typed_new_task() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = ready_to_install(root.path(), |_| {});
+        type_new_task(&mut rt);
+
+        let installer = start_install(&mut rt);
+        assert!(new_task_prompt_shown(&mut rt));
+        assert!(installer.try_recv().is_err());
+        assert!(!rt.state.updates.applying);
+        tap_live_control(&mut rt, "add-close-keep");
+        assert!(!installed(&installer, hang_guard));
+        assert_new_task_kept(&rt);
+
+        let installer = start_install(&mut rt);
+        tap_live_control(&mut rt, "add-close-discard");
+        assert!(installed(&installer, hang_guard));
+        assert_eq!(rt.state.tasks.panel, None);
+        assert_eq!(rt.state.tasks.overrides.manual.len(), 1);
+        assert!(!crate::ui::window::close_accepted());
+    }
+
+    #[test]
+    fn a_close_replaces_an_install_waiting_on_a_new_task() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = ready_to_install(root.path(), |_| {});
+        type_new_task(&mut rt);
+
+        let installer = start_install(&mut rt);
+        assert!(!close_app(&mut rt, hang_guard));
+        assert!(!installed(&installer, hang_guard));
+        tap_live_control(&mut rt, "add-close-discard");
+        assert!(crate::ui::window::close_accepted());
+        crate::ui::window::reset_close_accepted();
+        assert!(!rt.state.updates.applying);
+    }
+
+    #[test]
+    fn closing_the_add_form_drops_its_prompt_and_the_waiting_install() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = ready_to_install(root.path(), |_| {});
+        type_new_task(&mut rt);
+
+        let installer = start_install(&mut rt);
+        assert!(new_task_prompt_shown(&mut rt));
+        rt.update(|s, _| assert!(s.close_panel()));
+        rt.frame(0.2);
+        assert!(!installed(&installer, hang_guard));
+        assert!(!new_task_prompt_shown(&mut rt));
+        assert!(!rt.state.tasks.add_asking);
+        assert!(!rt.state.updates.applying);
+        assert!(!crate::ui::window::close_accepted());
+    }
+
+    #[test]
+    fn an_automatic_install_waits_for_a_half_typed_new_task() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, _) = ready_to_install(root.path(), |_| {});
+        type_new_task(&mut rt);
+        rt.update(|s, _| s.go_home());
+
+        assert_eq!(ask_to_install(&mut rt).try_recv(), Ok(false));
+        assert!(!new_task_prompt_shown(&mut rt));
+        assert_eq!(rt.state.view, View::Home);
+        assert!(!rt.state.updates.applying);
+        assert_new_task_kept(&rt);
+    }
+
+    #[test]
+    fn the_add_form_cannot_be_typed_in_while_an_update_installs() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, _) = ready_to_install(root.path(), |_| {});
+        type_new_task(&mut rt);
+        rt.update(|s, _| s.updates.applying = true);
+
+        for key in ["add-title", "add-due", "add-owner", "add-project-new"] {
+            tap_live_control(&mut rt, key);
+            rt.paste("later");
+            rt.frame(0.0);
+        }
+        assert_new_task_kept(&rt);
     }
 
     #[test]
