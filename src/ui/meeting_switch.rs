@@ -1,4 +1,4 @@
-use super::{Saved, State, chats, core, meeting};
+use super::{PendingScroll, Saved, State, chats, core, meeting};
 use std::{collections::HashMap, sync::mpsc};
 
 #[derive(Default)]
@@ -152,7 +152,7 @@ impl State {
 
     #[cfg(test)]
     pub(super) fn finish_meeting_switch(&mut self) {
-        if let Some(pending) = self.meeting_switch.pending.take() {
+        while let Some(pending) = self.meeting_switch.pending.take() {
             let loaded = pending.reply.recv().unwrap();
             assert!(self.apply_meeting_switch(pending, loaded));
         }
@@ -199,6 +199,17 @@ impl State {
                     if self.saved != saved {
                         self.saved = saved;
                         self.show_latest_question();
+                        // The loaded answers take room from the transcript, so centre a cited
+                        // line again.
+                        if self.meeting_tab == meeting::Tab::Transcript
+                            && let Some(line) = self.highlight
+                        {
+                            self.pending_scroll = Some(PendingScroll {
+                                key: format!("line-{line}"),
+                                center: true,
+                                left: 3,
+                            });
+                        }
                     }
                 }
                 Err(_) => {

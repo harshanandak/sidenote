@@ -7690,7 +7690,10 @@ fn refresh_navigation(rt: &mut Runtime<State>) {
 }
 
 fn return_to_source(rt: &mut Runtime<State>) {
-    rt.update(|s, tx| s.select(MEETING, tx));
+    rt.update(|s, tx| {
+        s.select(MEETING, tx);
+        s.finish_meeting_switch();
+    });
     rt.settle_all();
     rt.frame(0.0);
     assert_eq!(rt.state.current().unwrap().id, MEETING);
