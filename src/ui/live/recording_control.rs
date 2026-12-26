@@ -226,12 +226,7 @@ fn generate_control_blocked(s: &State, control: &meeting_state::Control) -> bool
     if let Some(saved) = s.meetings.iter().find(|m| &m.id == id)
         && (saved.device.is_some()
             || s.selected.as_ref() == Some(id)
-                && crate::ui::notes_status::meeting_banner(
-                    s,
-                    saved,
-                    crate::ui::theme::palette(false),
-                )
-                .is_some_and(|banner| banner.generates))
+                && crate::ui::meeting::reading::banner_generates(s, saved))
     {
         return true;
     }

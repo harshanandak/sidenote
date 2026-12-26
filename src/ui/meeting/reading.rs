@@ -647,6 +647,14 @@ pub(in crate::ui) fn saved_generate_offered(s: &State, m: &Meeting) -> bool {
     (!m.has_summary() && draft.is_none()) || !summary_has_content(summary, has_steps)
 }
 
+/// Whether the open tab shows a banner whose button writes this meeting's summary.
+/// The reading page has its banner on the Summary tab only; the tabbed page always has it.
+pub(in crate::ui) fn banner_generates(s: &State, m: &Meeting) -> bool {
+    (s.meeting_ui.tabs || main_tab(s, m) == Tab::Summary)
+        && notes_status::meeting_banner(s, m, crate::ui::theme::palette(false))
+            .is_some_and(|banner| banner.generates)
+}
+
 fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
     if let Some(device) = &m.device {
         return crate::ui::kit::empty_state::empty_state(
@@ -3178,6 +3186,12 @@ mod tests {
                 !banner_retries,
                 "the Summary tab needs exactly one way to write notes for {record}"
             );
+            rt.update(|s, _| s.set_meeting_tab(Tab::Transcript));
+            settle_reading(&mut rt);
+            section_absent(&rt, "notes-state-retry");
+            element(&rt, "meeting-generate");
+            rt.update(|s, _| s.set_meeting_tab(Tab::Summary));
+            settle_reading(&mut rt);
         }
         isolated_process::acknowledge_pass();
     }
