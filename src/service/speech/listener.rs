@@ -70,20 +70,26 @@ pub(super) async fn authorize(
     {
         return reject(StatusCode::PAYLOAD_TOO_LARGE);
     }
-    if request.method() == axum::http::Method::PUT
+    let upload = request.method() == axum::http::Method::PUT
         && request
             .extensions()
             .get::<axum::extract::MatchedPath>()
-            .is_some_and(|path| path.as_str() == super::routes::PIECE_PATH)
-        && let Some(connection) = request.extensions().get::<super::events::Connection>()
+            .is_some_and(|path| path.as_str() == super::routes::PIECE_PATH);
+    if upload && let Some(connection) = request.extensions().get::<super::events::Connection>()
     {
         connection.upload(BODY_TIMEOUT + PROCESS_TIMEOUT);
     }
     let (parts, body) = request.into_parts();
-    let result = handle_body(body, |bytes| {
+    let handled = handle_body(body, |bytes| {
         next.run(Request::from_parts(parts, Body::from(bytes)))
-    })
-    .await;
+    });
+    let result = if upload {
+        handled.await
+    } else {
+        tokio::time::timeout(PROCESS_TIMEOUT, handled)
+            .await
+            .unwrap_or(Err(StatusCode::GATEWAY_TIMEOUT))
+    };
     if access::check(&root, &grant).is_err() {
         return reject(StatusCode::UNAUTHORIZED);
     }

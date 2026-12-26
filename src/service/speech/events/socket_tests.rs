@@ -78,20 +78,19 @@ async fn upload_can_start_its_response_after_sixty_seconds() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn snapshot_still_expires_at_ten_seconds() {
+async fn other_requests_still_get_five_seconds_for_body_and_work() {
     let (_dir, mut peer) = request("GET", 3).await;
-    advance(Duration::from_secs(8)).await;
+    advance(Duration::from_secs(4)).await;
     peer.write_all(b"x").await.unwrap();
-    settle().await;
-    advance(Duration::from_secs(1)).await;
     settle().await;
     assert_eq!(
         peer.try_read(&mut [0]).unwrap_err().kind(),
         io::ErrorKind::WouldBlock
     );
     advance(Duration::from_secs(1)).await;
-    settle().await;
-    assert_eq!(peer.try_read(&mut [0]).unwrap(), 0);
+    let mut status = [0; 12];
+    peer.read_exact(&mut status).await.unwrap();
+    assert_eq!(&status, b"HTTP/1.1 504");
 }
 
 struct Flood(Arc<AtomicUsize>);
