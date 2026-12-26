@@ -761,7 +761,7 @@ impl State {
         self.migrate_orgs();
         self.show_company(id);
     }
-    fn retry_company_read(&mut self) {
+    pub(super) fn retry_company_read(&mut self) {
         let Some(handle) = &self.scan_tx else {
             return;
         };

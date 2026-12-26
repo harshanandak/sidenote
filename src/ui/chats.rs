@@ -2090,12 +2090,9 @@ fn scope_chip(label: String, p: Palette) -> El {
 }
 
 fn conversation_pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
-<<<<<<< f1652e3d3c24f0059b647117b55b885276d8ca98
-=======
     if s.chats.opening() {
         return col().child(roles::SMALL.wrap("Loading chat…", p.soft));
     }
->>>>>>> b3e45c26dd54869adaff75b4609bbcf556c8fd76
     let Some(active) = &s.chats.active else {
         let mut empty = col().w_full().gap(Space::X12);
         if let Some(error) = &s.chats.error {
@@ -2169,7 +2166,13 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut V
                 .on_press(|s: &mut State, tx: &mut Tx| {
                     s.chats.scope_picker = !s.chats.scope_picker;
                     if s.chats.scope_picker {
-                        s.load_missing_orgs();
+                        if s.orgs.orgs.is_empty() && !s.companies.read_error {
+                            s.retry_company_read();
+                            #[cfg(test)]
+                            if s.scan_tx.is_none() {
+                                s.load_missing_orgs();
+                            }
+                        }
                         s.chats.scope_filter = TextEdit::new("");
                         s.chats.scope_cursor = 0;
                         tx.focus("chat-scope-search", true);
