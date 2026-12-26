@@ -4193,7 +4193,13 @@ mod tests {
             let state = super::super::state_dir();
             let raw = format!("{LEFT}{RIGHT}");
             let stale_left = line_target(m, 0).unwrap();
-            change(m, "Them", Change::Everywhere("Ravi".into())).unwrap();
+            change(
+                m,
+                "Them",
+                Words::of(&m.transcript_raw),
+                Change::Everywhere("Ravi".into()),
+            )
+            .unwrap();
             let m = reload_joined(&state, &m.id);
             let who: Vec<_> = m.lines.iter().map(|l| l.who.as_str()).collect();
             assert_eq!(who, ["Ravi", "Ravi"]);
@@ -4260,7 +4266,7 @@ mod tests {
             seeded.scoped = true;
             seeded.save(&m.folder).unwrap();
             let m = reload_joined(&state, &m.id);
-            change(&m, "Priya", Change::Reset).unwrap();
+            change(&m, "Priya", Words::of(&m.transcript_raw), Change::Reset).unwrap();
             let m = reload_joined(&state, &m.id);
             let who: Vec<_> = m.lines.iter().map(|l| l.who.as_str()).collect();
             assert_eq!(who, ["Them", "Them"]);
@@ -4271,7 +4277,15 @@ mod tests {
             let mut peer = m;
             peer.device = Some("other".into());
             let before = fs::read(peer.folder.join(FILE)).unwrap();
-            assert!(change(&peer, "Them", Change::Everywhere("Peer".into())).is_err());
+            assert!(
+                change(
+                    &peer,
+                    "Them",
+                    Words::of(&peer.transcript_raw),
+                    Change::Everywhere("Peer".into()),
+                )
+                .is_err()
+            );
             assert_eq!(fs::read(peer.folder.join(FILE)).unwrap(), before);
         });
     }
