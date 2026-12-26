@@ -163,7 +163,8 @@ fn preview_card(s: &State, p: Palette) -> El {
         .key("look-sample-card")
         .w_full()
         .min_w(Space::X0)
-        .padding(Space::X16)
+        .px(Space::X18)
+        .py(Space::X16)
         .gap(Space::X10)
         .child(
             text("Vendor pilot sync")
@@ -179,7 +180,6 @@ fn preview_card(s: &State, p: Palette) -> El {
                 .color(p.soft)
                 .wrap(),
         )
-        .child(sample_row)
         .child(
             row()
                 .w_full()
@@ -191,6 +191,7 @@ fn preview_card(s: &State, p: Palette) -> El {
                 .child(share_btn)
                 .child(sidebar_tag),
         );
+    card = card.child(sample_row);
     if look.shadows_enabled {
         for shadow in Elevation::card(p.line, p.shadow) {
             card = card.box_shadow(shadow);
@@ -249,6 +250,29 @@ pub(super) fn choice_buttons<T: Copy + Eq + 'static>(
         .label(group_label)
 }
 
+fn choice_menu<T: Copy + Eq + 'static>(
+    s: &State,
+    key: &'static str,
+    name: &'static str,
+    choices: &'static [(T, &'static str, &'static str)],
+    current: T,
+    pick: fn(&mut State, T),
+) -> super::Select {
+    let labels: Vec<_> = choices.iter().map(|choice| choice.2).collect();
+    let selected = choices
+        .iter()
+        .find(|choice| choice.0 == current)
+        .map(|choice| choice.2);
+    super::work_select(s, key, name, &labels, selected).on_choose(
+        move |s: &mut State, value: &str, _| {
+            s.hex.select_open = None;
+            if let Some(choice) = choices.iter().find(|choice| choice.2 == value) {
+                pick(s, choice.0);
+            }
+        },
+    )
+}
+
 /// Minus and plus around a value. `setting` names both buttons for screen readers and their keys.
 fn stepper(
     setting: &str,
@@ -280,7 +304,7 @@ fn stepper(
 }
 
 fn group_card(title: &'static str, rows: Vec<El>, p: Palette) -> El {
-    card(title, col().w_full().children(rows), p).mt(Space::X0)
+    card(title, col().w_full().children(rows), p).key(title)
 }
 
 fn pick_app_font(s: &mut State, font: AppFont) {
@@ -365,7 +389,7 @@ fn step_sidebar_width(s: &mut State, grow: bool) {
     appearance::set_look_shape(s, look);
 }
 
-pub(super) fn tab(s: &State, k: &Kit, p: Palette, _system_dark: bool) -> El {
+pub(super) fn tab(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let look = appearance::look_shape(s);
     let is_default = look == appearance::LookShape::default();
 
@@ -375,26 +399,38 @@ pub(super) fn tab(s: &State, k: &Kit, p: Palette, _system_dark: bool) -> El {
             setting_row(
                 s,
                 "look-row-app-font",
-                choice_buttons(
-                    "look-app-font-group",
-                    "App font",
-                    &APP_FONTS,
-                    look.app_font,
+                super::fit_select(
+                    s,
+                    choice_menu(
+                        s,
+                        "look-app-font-group",
+                        "App font",
+                        &APP_FONTS,
+                        look.app_font,
+                        pick_app_font,
+                    ),
+                    k,
                     p,
-                    pick_app_font,
+                    layer,
                 ),
                 p,
             ),
             setting_row(
                 s,
                 "look-row-title-font",
-                choice_buttons(
-                    "look-title-font-group",
-                    "Title font",
-                    &TITLE_FONTS,
-                    look.title_font,
+                super::fit_select(
+                    s,
+                    choice_menu(
+                        s,
+                        "look-title-font-group",
+                        "Title font",
+                        &TITLE_FONTS,
+                        look.title_font,
+                        pick_title_font,
+                    ),
+                    k,
                     p,
-                    pick_title_font,
+                    layer,
                 ),
                 p,
             ),
@@ -499,34 +535,44 @@ pub(super) fn tab(s: &State, k: &Kit, p: Palette, _system_dark: bool) -> El {
         vec![setting_row(
             s,
             "look-row-movement",
-            choice_buttons(
-                "look-movement-group",
-                "Movement",
-                &MOVEMENTS,
-                look.movement_mode,
+            super::fit_select(
+                s,
+                choice_menu(
+                    s,
+                    "look-movement-group",
+                    "Movement",
+                    &MOVEMENTS,
+                    look.movement_mode,
+                    pick_movement,
+                ),
+                k,
                 p,
-                pick_movement,
+                layer,
             ),
             p,
         )],
         p,
     );
 
-    let reset_row = row().w_full().min_w(Space::X0).px(Space::X4).child(
-        button("Reset text and shape", "look-reset", ButtonRole::Ghost, p).on_press(
-            |s: &mut State| {
-                appearance::reset_look_shape(s);
-            },
-        ),
-    );
+    let reset_row = row()
+        .mt(Space::X16)
+        .w_full()
+        .min_w(Space::X0)
+        .px(Space::X4)
+        .child(
+            button("Reset text and shape", "look-reset", ButtonRole::Ghost, p).on_press(
+                |s: &mut State| {
+                    appearance::reset_look_shape(s);
+                },
+            ),
+        );
 
     col()
         .key("sidenote-look-shape-tab")
         .w_full()
         .min_w(Space::X0)
-        .mt(Space::X16)
-        .gap(Space::X16)
-        .children(appearance::save_failed_alert(s, p))
+        .mt(Space::X14)
+        .children(appearance::save_failed_alert(s, p).map(|alert| alert.mb(Space::X14)))
         .child(preview_card(s, p))
         .child(text_card)
         .child(shape_card)
@@ -561,20 +607,31 @@ mod tests {
             s,
             |st: &State, _: &mut Cx<State>| {
                 let p = page_palette(st, false);
-                tab(st, &theme::kit(&p), p, false)
+                let mut layer = Vec::new();
+                col()
+                    .child(tab(st, &theme::kit(&p), p, &mut layer))
+                    .children(layer)
             },
             (1280.0, 1200.0),
             Env::default(),
             text_system(),
         );
         for current in [AppFont::Figtree, AppFont::Inter] {
-            rt.update(|s, _| pick_app_font(s, current));
+            rt.update(|s, _| {
+                pick_app_font(s, current);
+                s.hex.select_open = Some("look-app-font-group".into());
+            });
             rt.frame(0.0);
-            for (font, key, _) in APP_FONTS {
+            rt.settle_all();
+            rt.frame(0.0);
+            for (font, key, label) in APP_FONTS {
                 let item = rt
                     .elements()
                     .into_iter()
-                    .find(|e| e.key.as_deref() == Some(key))
+                    .find(|e| {
+                        e.key.as_deref().is_some_and(|k| k.starts_with("option"))
+                            && e.label.as_deref() == Some(label)
+                    })
                     .expect(key);
                 assert_eq!(item.item_selected, font == current, "{key}");
             }
@@ -796,13 +853,33 @@ mod tests {
                     let dark = st.theme_mode.is_dark(false);
                     let p = page_palette(st, dark);
                     let k = theme::kit(&p);
-                    tab(st, &k, p, dark)
+                    tab(st, &k, p, &mut Vec::new())
                 },
                 (width, 1200.0),
                 Env::default(),
                 text_system(),
             );
             rt.frame(0.0);
+            assert!(
+                rt.presented("look-sample-share").unwrap().0[1]
+                    < rt.presented("look-sample-list-row").unwrap().0[1]
+            );
+            for key in [
+                "look-app-font-group-trigger",
+                "look-title-font-group-trigger",
+                "look-movement-group-trigger",
+            ] {
+                assert!(rt.presented(key).is_some(), "{key}");
+            }
+            let preview = rt.presented("look-sample-card").unwrap().0;
+            let title = rt.presented("look-sample-title").unwrap().0;
+            let cards = ["look-sample-card", "Text", "Shape", "Motion"]
+                .map(|key| rt.presented(key).expect(key).0);
+            for pair in cards.windows(2) {
+                let gap = pair[1][1] - (pair[0][1] + pair[0][3]);
+                assert!((gap - Space::X16).abs() <= 1.0, "{gap}");
+            }
+            assert!((title[0] - preview[0] - Space::X18).abs() <= 1.0);
             let root = rt.presented("sidenote-look-shape-tab").expect("tab").0;
             assert!(
                 root[0] + root[2] <= width + 0.5,
