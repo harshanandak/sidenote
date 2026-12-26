@@ -84,6 +84,18 @@ pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
         })
         .flatten();
     menu.children(move_row)
+    .children(m.timed().then(|| {
+        widgets::menu_row("Go to time", p, None, None, None)
+            .key("transcript-time-toggle")
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                s.more_menu = None;
+                if s.meeting_tab != Tab::Transcript {
+                    s.set_meeting_tab(Tab::Transcript);
+                }
+                s.meeting_ui.time_open = true;
+                tx.focus("transcript-jump", true);
+            })
+    }))
     .children(crate::ui::screen_recording::entry(s, Some(&m.id), p))
     .child(
         widgets::menu_row("Copy transcript", p, None, None, None)
@@ -110,13 +122,6 @@ pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
             }),
     )
     .children(super::transcribe_again::menu_rows(s, m, p))
-}
-
-fn fact(icon: &'static rune::Icon, p: Palette) -> El {
-    row()
-        .gap(5.0)
-        .items_center()
-        .child(icons::draw(icon, 15.0, p.faint).a11y_hidden())
 }
 
 fn explicit_phase(root: &std::path::Path, id: &str) -> Option<Option<core::meeting_parts::Phase>> {
@@ -201,9 +206,12 @@ fn meeting_facts(m: &Meeting, p: Palette) -> Option<El> {
             .focusable(true)
             .focus_ring(2.0, 1.0, p.accent)
             .child(
-                fact(&icons::DIARY, p)
-                    .key("meeting-date")
-                    .child(META.line(date, p.soft).a11y_hidden()),
+                row().key("meeting-date").child(
+                    roles::COMPACT_SECTION
+                        .regular()
+                        .line(date, p.soft)
+                        .a11y_hidden(),
+                ),
             ),
     )
 }
@@ -231,6 +239,9 @@ fn view_switch(s: &State, k: &Kit, m: &Meeting, p: Palette) -> El {
     .collect();
     let count = tabs.len();
     note_frame::tab_group(p)
+        .h(26.0)
+        .gap(1.0)
+        .radius(corner(8.0))
         .key("meeting-view")
         .label("Meeting view")
         .children(
@@ -249,24 +260,24 @@ fn view_switch(s: &State, k: &Kit, m: &Meeting, p: Palette) -> El {
                         .focusable(enabled)
                         .focus_selected(on)
                         .focus_ring(2.0, 1.0, p.accent)
-                        .h(24.0)
-                        .px(12.0)
+                        .h(22.0)
+                        .px(10.0)
                         .center()
-                        .radius(corner(7.0))
+                        .radius(corner(6.0))
                         .token_motion(k.motion.control)
                         .hover(p.button_hover)
                         .on_press(move |s: &mut State| {
                             s.set_meeting_tab(tab);
                         })
                         .child(
-                            (if on { CONTROL.bold() } else { CONTROL })
+                            (if on { META.bold() } else { META })
                                 .line(name, if on { p.ink } else { p.soft })
                                 .key(format!("meeting-view-label-{index}"))
                                 .a11y_hidden(),
                         );
                     if on {
                         control =
-                            motion::selected_with(control, "meeting-view", 7.0, p.card, |pill| {
+                            motion::selected_with(control, "meeting-view", 6.0, p.bg, |pill| {
                                 pill.shadow(1.0, 2.0, p.shadow)
                             });
                     }
@@ -455,6 +466,7 @@ fn side_panel_toggle(s: &State, m: &Meeting, p: Palette) -> Option<El> {
             widgets::ButtonRole::Ghost,
             p,
         )
+        .size(28.0, 28.0)
         .expanded(open)
         .on_press(State::toggle_meeting_side_panel),
     )
@@ -490,21 +502,51 @@ fn header(
         .meeting_return
         .as_ref()
         .map_or("Back to Notes", |place| place.origin.label());
-    let back = crate::ui::kit::icon_button::back_button(label, p)
-        .key("meeting-back")
-        .on_press(State::back_to_notes)
-        .on_key(|s: &mut State, event, tx| {
-            if event.key != Key::Enter || event.mods != rune::Mods::default() {
-                return false;
-            }
-            if !tx.key_repeat() {
-                s.back_to_notes(tx);
-            }
-            true
-        });
+    let back = pressable(
+        row()
+            .size(30.0, 30.0)
+            .center()
+            .radius(corner(8.0))
+            .hover(p.chip)
+            .child(icons::draw(&icons::CHEVRON_LEFT, 18.0, p.soft).a11y_hidden()),
+    )
+    .label(label)
+    .help(label)
+    .focus_ring(2.0, 1.0, p.accent)
+    .key("meeting-back")
+    .on_press(State::back_to_notes)
+    .on_key(|s: &mut State, event, tx| {
+        if event.key != Key::Enter || event.mods != rune::Mods::default() {
+            return false;
+        }
+        if !tx.key_repeat() {
+            s.back_to_notes(tx);
+        }
+        true
+    });
     let mut facts_items: Vec<_> = notes_fact(s, m, p).into_iter().collect();
-    facts_items.extend(meeting_facts(m, p));
-    facts_items.extend(project::reading_chip(s, k, &m.id, p, layer));
+    let date = meeting_facts(m, p);
+    let project = project::reading_chip(s, k, &m.id, p, layer);
+    if date.is_some() || project.is_some() {
+        let divider = (date.is_some() && project.is_some()).then(|| {
+            roles::COMPACT_SECTION
+                .regular()
+                .line("·", p.soft)
+                .key("meeting-project-divider")
+                .a11y_hidden()
+        });
+        facts_items.push(
+            row()
+                .min_w(0.0)
+                .shrink()
+                .max_w_full()
+                .items_center()
+                .gap(4.0)
+                .children(date)
+                .children(divider)
+                .children(project.map(|item| item.shrink())),
+        );
+    }
     facts_items.extend(super::transcribe_again::progress(s, m, p));
     let title = flat(&m.title);
     note_frame::NoteFrame {
@@ -2293,7 +2335,7 @@ mod tests {
             rt.frame(0.0);
             let title_rect = element(&rt, "meeting-title").rect;
             let menu = element(&rt, &format!("more-meeting-{id}-button")).rect;
-            assert_eq!((title_rect[0], title_rect[3]), (54.0, 64.0));
+            assert_eq!((title_rect[0], title_rect[3]), (54.0, 62.0));
             assert_eq!(title_rect[0] + title_rect[2] + 8.0, menu[0]);
             assert_eq!(menu[0] + menu[2], 374.0);
             let mut keys = BTreeSet::new();
@@ -2582,7 +2624,7 @@ mod tests {
                         assert_eq!((bar[1], bar[3]), (0.0, 48.0));
                         assert_eq!(title[1], 48.0);
                         assert_eq!(facts[1], title[1] + title[3] + 4.0);
-                        assert_eq!((views[1], views[3]), (facts[1] + facts[3] + 14.0, 28.0));
+                        assert_eq!((views[1], views[3]), (facts[1] + facts[3] + 14.0, 26.0));
                         assert!(title[0] + title[2] <= menu[0]);
                         let toggle = if wide && open {
                             "nav-collapse"
@@ -2597,7 +2639,7 @@ mod tests {
                             assert_eq!(rail[2], 288.0);
                             assert_eq!(rail[1], 54.0);
                             if id == &short {
-                                assert_eq!((title[3], facts[3], scroll[1]), (32.0, 20.0, 162.0));
+                                assert_eq!((title[3], facts[3], scroll[1]), (31.0, 20.0, 159.0));
                             }
                         } else {
                             section_absent(&rt, "meeting-rail-scroll");
@@ -2609,7 +2651,7 @@ mod tests {
                             assert!(rect("meeting-actions")[1] >= last[1] + last[3]);
                             assert!(title[0] >= 0.0 && facts[0] + facts[2] <= size.0);
                             if id == &long {
-                                assert_eq!(title[3], 64.0);
+                                assert_eq!(title[3], 62.0);
                                 assert!(facts[3] > 16.0);
                                 if !open {
                                     header_sections(&mut rt, false);
@@ -3328,7 +3370,7 @@ mod tests {
             assert_isolated_catalog(&rt, &[&id]);
             for dark in [false, true] {
                 rt.set_system_dark(dark);
-                for (name, height) in [("Library open house", 32.0), (long, 64.0), (unicode, 64.0)]
+                for (name, height) in [("Library open house", 31.0), (long, 62.0), (unicode, 62.0)]
                 {
                     rt.update(|s, _| {
                         s.sidebar_open.set(sidebar_open);
@@ -3342,6 +3384,8 @@ mod tests {
                     let [row_x, row_y, _, row_h] = rect("meeting-title-row");
                     let title = element(&rt, "meeting-title");
                     assert_eq!(title.help.as_deref(), Some(name));
+                    assert_eq!(title.label.as_deref(), Some(name));
+                    assert_eq!(element(&rt, "meeting-back").radius, 8.0);
                     assert_eq!(title.rect[3], height, "{width}: {name}");
                     let back = element(&rt, "meeting-back");
                     let (back_x, title_x) = (row_x, row_x + 38.0);
@@ -3378,6 +3422,20 @@ mod tests {
                         let point = rect("meeting-point-pt-0-0");
                         assert_eq!((rail[0], rail[2]), (point[0], point[2]));
                         assert!(rail[1] >= point[1] + point[3]);
+                    }
+                    if width == 360.0 || width == 1320.0 {
+                        rt.update(|s, _| s.meeting_ui.side_panel_open = width == 360.0);
+                        settle_reading(&mut rt);
+                        let title = element(&rt, "meeting-title");
+                        let facts = element(&rt, "meeting-facts-row").rect;
+                        let switch = element(&rt, "meeting-view");
+                        let more = element(&rt, &format!("more-meeting-{id}-button"));
+                        assert_eq!(title.visible, title.rect);
+                        assert_eq!(switch.visible, switch.rect);
+                        assert_eq!(more.visible, more.rect);
+                        assert!(title.rect[0] + title.rect[2] <= more.rect[0]);
+                        assert!(facts[1] >= title.rect[1] + title.rect[3]);
+                        assert!(switch.rect[1] >= facts[1] + facts[3]);
                     }
                 }
             }
@@ -4028,6 +4086,7 @@ mod tests {
                 assert_eq!((x, w), (header_x + head_gutter, header_w - head_gutter));
                 assert!(!wide || x + w <= element(&rt, rail).rect[0]);
                 press_visible(&mut rt, "meeting-transcript");
+                press_visible(&mut rt, &format!("more-meeting-{id}-button"));
                 press_visible(&mut rt, "transcript-time-toggle");
                 press_visible(&mut rt, "transcript-jump");
                 assert!(rt.state.transcript_jump.focused);
@@ -5100,6 +5159,7 @@ mod tests {
         rt.update(|s, _| s.toggle_transcript());
         rt.settle_all();
         rt.frame(0.0);
+        press_visible(&mut rt, &format!("more-meeting-{ID}-button"));
         let [x, y, w, h] = element(&rt, "transcript-time-toggle").rect;
         rt.pointer_down(x + w / 2.0, y + h / 2.0);
         rt.pointer_up(x + w / 2.0, y + h / 2.0);
@@ -5280,11 +5340,11 @@ mod tests {
         assert_eq!(rt.state.highlight, Some(27));
         section_absent(&rt, "transcript-ask-hint");
         let language = element(&rt, "transcript-language-view");
-        let time = element(&rt, "transcript-time-toggle");
-        for control in [&language, &time] {
-            assert_eq!(control.visible, control.rect);
-        }
-        assert!(language.rect[0] + language.rect[2] <= time.rect[0]);
+        assert_eq!(language.visible, language.rect);
+        section_absent(&rt, "transcript-time-toggle");
+        let menu = element(&rt, &format!("more-meeting-{id}-button"));
+        assert_eq!(menu.visible, menu.rect);
+        assert!(menu.rect[1] + menu.rect[3] <= language.rect[1]);
         let scroll = element(&rt, "transcript-scroll").rect;
         assert!(scroll[3] >= 56.0, "Transcript viewport: {scroll:?}");
         let words = rt
@@ -5894,6 +5954,7 @@ mod tests {
         section_absent(&rt, "meeting-notes-state-text");
         let project_key = format!("meeting-project-{ready}");
         element(&rt, &project_key);
+        let full_size = element(&rt, "meeting-project-suggestion").rect;
 
         rt.set_viewport((360.0, 600.0), 1.0);
         rt.settle_all();
@@ -5902,6 +5963,49 @@ mod tests {
         let chip = element(&rt, &project_key).rect;
         assert!(chip[0] + chip[2] <= pane[0] + pane[2]);
         assert_eq!(chip[3], 20.0);
+
+        assert_eq!(chip[1], element(&rt, "meeting-date").rect[1]);
+        let suggestion = element(&rt, "meeting-project-suggestion");
+        assert_eq!(suggestion.text.as_deref(), Some("Suggested"));
+        let bounds = suggestion.rect;
+        assert_eq!(bounds[2..], full_size[2..]);
+        for axis in [0, 1] {
+            assert!(bounds[axis] >= chip[axis]);
+            assert!(bounds[axis] + bounds[axis + 2] <= chip[axis] + chip[axis + 2]);
+        }
+        for assigned in [true, false] {
+            if !assigned {
+                rt.update(|s, _| {
+                    s.areas.meeting_projects.get_mut(&ready).unwrap().name = None;
+                });
+                settle_reading(&mut rt);
+                assert_eq!(
+                    element(&rt, &project_key).label.as_deref(),
+                    Some("Add this meeting to a project")
+                );
+            }
+            for keyboard in [false, true] {
+                if keyboard {
+                    section_focus(&mut rt, &project_key);
+                    section_key(&mut rt, Key::Enter);
+                } else {
+                    press_visible(&mut rt, &project_key);
+                }
+                assert_eq!(rt.state.project_menu.as_deref(), Some(ready.as_str()));
+                section_key(&mut rt, Key::Escape);
+                assert!(rt.state.project_menu.is_none());
+            }
+        }
+
+        section_absent(&rt, "meeting-project-suggestion");
+        rt.update(|s, _| {
+            let project = s.areas.meeting_projects.get_mut(&ready).unwrap();
+            project.name = Some("Northwind".into());
+            project.confirmed = true;
+        });
+        settle_reading(&mut rt);
+        element(&rt, &project_key);
+        section_absent(&rt, "meeting-project-suggestion");
 
         rt.update(|s, _| s.config.features.projects = false);
         settle_reading(&mut rt);
@@ -6688,7 +6792,7 @@ mod tests {
                 .expect("missing meeting-title");
             assert_eq!(title.text.as_deref(), Some("Supplier catch up"));
             assert_eq!(title.help.as_deref(), Some("Supplier catch up"));
-            assert_eq!(title.rect[3], 32.0);
+            assert_eq!(title.rect[3], 31.0);
 
             let ctx = elements
                 .iter()
