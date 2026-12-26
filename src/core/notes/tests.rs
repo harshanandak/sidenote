@@ -2312,6 +2312,7 @@ fn resume_while_notes_are_queued_keeps_the_requested_snapshot() {
     assert!(session.stale());
 }
 
+mod archive;
 mod edited_summary;
 
 #[test]

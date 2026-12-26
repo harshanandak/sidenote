@@ -317,6 +317,8 @@
 
   "src/core/note_pictures/tests.rs": "ee42e7d741dffd8145c0ebed036f1ee1c0aae33a106c95b914150b664ba0670f",
 
+  "src/core/notes/archive.rs": "e4de2f13b5ccef8e35e178e66f07cf3a9bf40e58640b27faddb3333447d5c353",
+
   "src/core/notes/attempt.rs": "55c9e1e82f77cf1ea0320c3133e636f130d029040ba5b0eb165f285ff159e207",
 
   "src/core/notes/draft.rs": "27f577197d2d4d53b3cedd598bcb9d25b5155f303a43f2d854f066499ce361c6",
@@ -342,6 +344,8 @@
   "src/core/notes/tests.rs": "a450f5b2f48259f9cac2e69badfa2ca1e500012a008d3a878ab3f817940f7b6d",
 
   "src/core/notes/tests/admission.rs": "772ffa21d5963393d6f748c0d05301d1849478638b3c99e6e5a831282f9ac355",
+
+  "src/core/notes/tests/archive.rs": "7703c61a93223c6d469528808b846d3f088ac847d48ec5f2b515e2f296bf799f",
 
   "src/core/notes/tests/attempt.rs": "25a8bc5a4befed14582042d18d40312f9a9c33f1bbdfc832367c80d31db32aef",
 

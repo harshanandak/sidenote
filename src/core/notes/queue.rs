@@ -57,6 +57,8 @@ pub(super) struct Job {
     pub translation: Option<translation::Disposition>,
 }
 pub const EDITS_NEED_CONFIRM: &str = "summary edits need confirmation";
+pub const NOTES_CHANGED: &str = super::archive::CHANGED_MESSAGE;
+pub const ARCHIVE_FAILED: &str = super::archive::FAILED_MESSAGE;
 fn is_zero(value: &u32) -> bool {
     *value == 0
 }
@@ -877,7 +879,7 @@ fn write(root: &Path, id: &str, job: &mut Job, state: JobState, message: &str) -
         job.sorting_pending = false;
         job.transient_deferrals = 0;
         job.edit_consent = None;
-    } else if message == EDITS_NEED_CONFIRM {
+    } else if message == EDITS_NEED_CONFIRM || message == NOTES_CHANGED {
         job.edit_consent = None;
     }
     job.state = state;
@@ -1749,6 +1751,25 @@ fn process(
     {
         return failure(root, id, job, error);
     }
+    let archived = if !sort_only && job.replace_summary {
+        match super::archive::prepare(&folder) {
+            Ok(saved) => Some(saved),
+            Err(_) => {
+                return write(
+                    root,
+                    id,
+                    job,
+                    JobState::BackendError {
+                        next_try_ms: None,
+                        exit: None,
+                    },
+                    ARCHIVE_FAILED,
+                );
+            }
+        }
+    } else {
+        None
+    };
     let attempt = attempt::Attempt::start(root, id, job)?;
     let _cancel_guard = attempt.as_ref().map(attempt::Attempt::enter);
     job.active_attempt = attempt.as_ref().map(|attempt| attempt.identity().clone());
@@ -1757,6 +1778,7 @@ fn process(
         let saved = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX)?;
         Ok(has_transcript_text(&saved).then_some(saved))
     };
+    let mut deferred_transcript: Option<(String, bool)> = None;
     let (routed, saved) = match input {
         _ if resume_sorting => (None, None),
         Input::Original(Some(ref capture)) if bound_retry => {
@@ -1796,15 +1818,30 @@ fn process(
                 transcript: capture.transcript()?,
                 left_out: &capture.left_out,
             };
-            let reading = joined::chosen_with(
-                root,
-                hex,
-                id,
-                &folder,
-                job.transcript_revision.as_deref(),
-                (end.unwrap_or(job.updated_at), now()),
-                Some(&retained),
-            )?;
+            let reading = if job.replace_summary {
+                joined::chosen_deferred(
+                    root,
+                    hex,
+                    id,
+                    &folder,
+                    job.transcript_revision.as_deref(),
+                    (end.unwrap_or(job.updated_at), now()),
+                    Some(&retained),
+                )?
+            } else {
+                joined::chosen_with(
+                    root,
+                    hex,
+                    id,
+                    &folder,
+                    job.transcript_revision.as_deref(),
+                    (end.unwrap_or(job.updated_at), now()),
+                    Some(&retained),
+                )?
+            };
+            if job.replace_summary {
+                deferred_transcript = reading.as_ref().map(|r| (r.1.clone(), false));
+            }
             (reading.map(transcript::joined_selection), None)
         }
         Input::Original(None) if use_final => (None, None),
@@ -1830,8 +1867,12 @@ fn process(
         Input::Saved(saved) => (None, Some(saved)),
         Input::Pinned(selection) => {
             if selection.transcript.is_none() {
-                let export = folder.join("english-transcript.md");
-                store_io::atomic_write(&export, selection.rendered.as_bytes())?;
+                if job.replace_summary {
+                    deferred_transcript = Some((selection.rendered.clone(), false));
+                } else {
+                    let export = folder.join("english-transcript.md");
+                    store_io::atomic_write(&export, selection.rendered.as_bytes())?;
+                }
             }
             (Some(*selection), None)
         }
@@ -1906,9 +1947,12 @@ fn process(
         } else {
             baseline()?
         }
+    } else if job.replace_summary {
+        let raw = baseline()?;
+        deferred_transcript = Some((raw.clone(), true));
+        raw
     } else {
-        let (raw, stamp) =
-            transcript::write_with(&folder, job.replace_summary || captured.is_some(), baseline)?;
+        let (raw, stamp) = transcript::write_with(&folder, captured.is_some(), baseline)?;
         if let (Some(stamp), Some(revision)) = (stamp, source_revision.as_deref()) {
             freshness::record(root, &folder, id, raw.as_bytes(), revision, stamp);
         } else {
@@ -2159,12 +2203,27 @@ fn process(
         stage(root, id, job, JobStage::Publish)?;
         let value: serde_json::Value = serde_json::from_slice(&bytes)?;
         let publish = if job.replace_summary {
-            settle.publish_replaced_summary(id, &value, job.edit_consent.as_deref())
+            settle.publish_replaced_summary(
+                id,
+                &value,
+                job.edit_consent.as_deref(),
+                archived.as_ref(),
+            )
         } else {
             settle.publish_summary_stamped(id, &value, true)
         };
         match publish {
             Ok(publication) => {
+                if let Some((text, record_freshness)) = deferred_transcript {
+                    let path = folder.join("english-transcript.md");
+                    if let Some(stamp) =
+                        store_io::publish_artifact(&path, text.as_bytes(), true, record_freshness)?
+                        && record_freshness
+                        && let Some(revision) = source_revision.as_deref()
+                    {
+                        freshness::record(root, &folder, id, text.as_bytes(), revision, stamp);
+                    }
+                }
                 if let (Some(publication), Some(revision)) =
                     (publication, source_revision.as_deref())
                 {
@@ -2177,6 +2236,9 @@ fn process(
             }
             Err(e) if core::summary_edits::needs_replace_consent(&e) => {
                 return write(root, id, job, JobState::NeedsClick, EDITS_NEED_CONFIRM);
+            }
+            Err(e) if super::archive::is_changed(&e) => {
+                return write(root, id, job, JobState::NeedsClick, NOTES_CHANGED);
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 return write(
@@ -2255,9 +2317,17 @@ fn process(
             if answer.fallback {
                 let _ = log(root, id, "tasks used default fallback");
             }
-            core::settle::Store::new(root.to_owned(), folder.parent().unwrap().to_owned())
-                .publish_projects(id, &summary.title, &serde_json::to_value(&answer.value)?)
-                .is_err()
+            if archived
+                .as_ref()
+                .is_some_and(|saved| saved.verify_file(&folder, "tasks.json").is_err())
+            {
+                let _ = log(root, id, NOTES_CHANGED);
+                true
+            } else {
+                core::settle::Store::new(root.to_owned(), folder.parent().unwrap().to_owned())
+                    .publish_projects(id, &summary.title, &serde_json::to_value(&answer.value)?)
+                    .is_err()
+            }
         }
         Err(_) => {
             let _ = log(root, id, "task sorting failed");
@@ -3066,6 +3136,21 @@ fn redo_tasks(
     let raw = text(&path, file_reads::SUMMARY_MAX)?;
     let mut source: serde_json::Value = serde_json::from_str(&raw)?;
     let old: core::Summary = serde_json::from_value(source.clone())?;
+    let archived = match super::archive::prepare(folder) {
+        Ok(saved) => saved,
+        Err(_) => {
+            return write(
+                root,
+                id,
+                job,
+                JobState::BackendError {
+                    next_try_ms: None,
+                    exit: None,
+                },
+                ARCHIVE_FAILED,
+            );
+        }
+    };
     let mut view = source.clone();
     core::summary_edits::Store::new(root, folder, id).overlay(&mut view)?;
     let material = format!(
@@ -3114,13 +3199,23 @@ fn redo_tasks(
     };
     source["todo"] = serde_json::to_value(&answer.value.todo)?;
     // Do not overwrite notes that changed while the helper was running.
+    if archived.verify_unchanged(folder).is_err() {
+        return write(root, id, job, JobState::NeedsClick, NOTES_CHANGED);
+    }
     if text(&path, file_reads::SUMMARY_MAX)? != raw {
         return Err(store_io::invalid("Notes changed while tasks were running"));
     }
     let new: core::Summary = serde_json::from_value(source.clone())?;
     core::TaskStore::new(root.to_owned()).preserve_redo(id, &old.todo, &new.todo)?;
-    core::settle::Store::new(root.to_owned(), folder.parent().unwrap().to_owned())
-        .publish_summary(id, &source, false)?;
+    match core::settle::Store::new(root.to_owned(), folder.parent().unwrap().to_owned())
+        .publish_summary_archived(id, &source, Some(&archived))
+    {
+        Ok(_) => {}
+        Err(e) if super::archive::is_changed(&e) => {
+            return write(root, id, job, JobState::NeedsClick, NOTES_CHANGED);
+        }
+        Err(e) => return Err(e),
+    }
     if matches!(prompt_source, prompt::Source::Captured { .. }) {
         job.sorting_pending = true;
         job.instructions = match (answer.fallback, answer.custom) {
@@ -3144,13 +3239,18 @@ fn redo_tasks(
         Err(Failure::Busy) => return Err(io::ErrorKind::WouldBlock.into()),
         Err(Failure::InputBlocked) => return failure(root, id, job, Failure::InputBlocked),
         Ok(sorted) => {
-            core::settle::Store::new(root.to_owned(), folder.parent().unwrap().to_owned())
-                .publish_projects(
-                    id,
-                    &answer.value.title,
-                    &serde_json::to_value(&sorted.value)?,
-                )
-                .is_err()
+            if archived.verify_file(folder, "tasks.json").is_err() {
+                let _ = log(root, id, NOTES_CHANGED);
+                true
+            } else {
+                core::settle::Store::new(root.to_owned(), folder.parent().unwrap().to_owned())
+                    .publish_projects(
+                        id,
+                        &answer.value.title,
+                        &serde_json::to_value(&sorted.value)?,
+                    )
+                    .is_err()
+            }
         }
         Err(_) => true,
     };

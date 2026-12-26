@@ -117,7 +117,13 @@ fn waiting() -> io::Error {
         store_io::UserMessage("routing_pending".into()),
     )
 }
-fn publish(root: &Path, id: &str, folder: &Path, reading: Reading) -> io::Result<Chosen> {
+fn publish(
+    root: &Path,
+    id: &str,
+    folder: &Path,
+    reading: Reading,
+    write_export: bool,
+) -> io::Result<Chosen> {
     let bytes = serde_json::to_vec(&reading)?;
     let revision = blake3::hash(&bytes).to_hex().to_string();
     store_io::atomic_write(
@@ -127,10 +133,12 @@ fn publish(root: &Path, id: &str, folder: &Path, reading: Reading) -> io::Result
             .join(format!("{revision}.json")),
         &bytes,
     )?;
-    store_io::atomic_write(
-        &folder.join("english-transcript.md"),
-        reading.text.as_bytes(),
-    )?;
+    if write_export {
+        store_io::atomic_write(
+            &folder.join("english-transcript.md"),
+            reading.text.as_bytes(),
+        )?;
+    }
     Ok(Some(reading.stored(revision)))
 }
 pub(super) fn pinned(root: &Path, id: &str, pin: &str) -> io::Result<Chosen> {
@@ -171,6 +179,50 @@ pub(super) fn chosen_with(
     (ended_ms, now_ms): (i64, i64),
     retained: Option<&Retained<'_>>,
 ) -> io::Result<Chosen> {
+    chosen_inner(
+        root,
+        hex,
+        id,
+        folder,
+        chosen,
+        (ended_ms, now_ms),
+        retained,
+        true,
+    )
+}
+
+pub(super) fn chosen_deferred(
+    root: &Path,
+    hex: &Path,
+    id: &str,
+    folder: &Path,
+    chosen: Option<&str>,
+    (ended_ms, now_ms): (i64, i64),
+    retained: Option<&Retained<'_>>,
+) -> io::Result<Chosen> {
+    chosen_inner(
+        root,
+        hex,
+        id,
+        folder,
+        chosen,
+        (ended_ms, now_ms),
+        retained,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn chosen_inner(
+    root: &Path,
+    hex: &Path,
+    id: &str,
+    folder: &Path,
+    chosen: Option<&str>,
+    (ended_ms, now_ms): (i64, i64),
+    retained: Option<&Retained<'_>>,
+    write_export: bool,
+) -> io::Result<Chosen> {
     if !core::meeting_router::jobs::notes_enabled(root)? {
         return Ok(None);
     }
@@ -192,7 +244,12 @@ pub(super) fn chosen_with(
     };
     if let Some(pin) = chosen {
         if let Some(reading) = pinned(root, id, pin)? {
-            store_io::atomic_write(&folder.join("english-transcript.md"), reading.1.as_bytes())?;
+            if write_export {
+                store_io::atomic_write(
+                    &folder.join("english-transcript.md"),
+                    reading.1.as_bytes(),
+                )?;
+            }
             return Ok(Some(reading));
         }
         let config = if retained.is_some() {
@@ -224,6 +281,7 @@ pub(super) fn chosen_with(
                 part_ends: Vec::new(),
                 language: Some(Language::EnglishOnly),
             },
+            write_export,
         );
     }
     let legacy_parts: Vec<Part>;
@@ -303,5 +361,5 @@ pub(super) fn chosen_with(
     } else {
         Language::EnglishOnly
     });
-    publish(root, id, folder, reading)
+    publish(root, id, folder, reading, write_export)
 }

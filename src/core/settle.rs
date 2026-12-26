@@ -524,7 +524,16 @@ impl Store {
         summary: &Value,
         create_only: bool,
     ) -> io::Result<Option<Publication>> {
-        self.publish_summary_inner(meeting, summary, create_only, None, false)
+        self.publish_summary_inner(meeting, summary, create_only, None, false, None)
+    }
+
+    pub(super) fn publish_summary_archived(
+        &self,
+        meeting: &str,
+        summary: &Value,
+        archived: Option<&super::notes::archive::Saved>,
+    ) -> io::Result<Option<Publication>> {
+        self.publish_summary_inner(meeting, summary, false, None, false, archived)
     }
 
     pub(super) fn publish_replaced_summary(
@@ -532,8 +541,9 @@ impl Store {
         meeting: &str,
         summary: &Value,
         edit_consent: Option<&str>,
+        archived: Option<&super::notes::archive::Saved>,
     ) -> io::Result<Option<Publication>> {
-        self.publish_summary_inner(meeting, summary, false, edit_consent, true)
+        self.publish_summary_inner(meeting, summary, false, edit_consent, true, archived)
     }
 
     fn publish_summary_inner(
@@ -543,6 +553,7 @@ impl Store {
         create_only: bool,
         edit_consent: Option<&str>,
         check_edits: bool,
+        archived: Option<&super::notes::archive::Saved>,
     ) -> io::Result<Option<Publication>> {
         let _lock = self.lock()?;
         super::DeviceSettings::load_in(&self.root)?;
@@ -556,12 +567,15 @@ impl Store {
         if create_only && before.is_some() {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
+        let folder = path
+            .parent()
+            .ok_or_else(|| invalid("Missing meeting folder"))?;
         if check_edits && before.is_some() {
-            let folder = path
-                .parent()
-                .ok_or_else(|| invalid("Missing meeting folder"))?;
             super::summary_edits::Store::new(&self.root, folder, meeting)
                 .check_replace_consent(edit_consent)?;
+        }
+        if let Some(saved) = archived {
+            saved.verify_unchanged(folder)?;
         }
         let mut entries = vec![];
         for (index, task) in summary

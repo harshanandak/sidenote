@@ -5,6 +5,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+pub(super) mod archive;
 pub mod attempt;
 pub mod draft;
 pub(crate) mod external_baselines;
