@@ -14,7 +14,24 @@ const RESTARTING: &str = "Restarting to install the update…";
 const CONFIRMATION_NOTICE: &str = "update-confirmation";
 pub(super) const READY: &str = "Sidenote tries each update automatically at most once. Choose Install and restart to install or retry.";
 
-pub(super) type InstallRun = Box<dyn FnOnce(&dyn Fn(Phase)) -> Result<(), String> + Send>;
+pub struct InstallProblem {
+    channel: Channel,
+    version: String,
+    refusal: updates::InstallRefusal,
+}
+
+pub enum InstallFailure {
+    Startup(String),
+    Refused(InstallProblem),
+}
+
+pub(super) type InstallRun = (
+    Option<(Channel, String)>,
+    Box<dyn FnOnce(&dyn Fn(Phase)) -> Result<(), InstallFailure> + Send>,
+);
+
+#[cfg(test)]
+type TestInstaller = Box<dyn FnOnce(&dyn Fn(Phase)) -> Result<(), updates::InstallRefusal> + Send>;
 
 pub struct Updates {
     pub status: Status,
@@ -39,6 +56,9 @@ pub struct Updates {
     startup_update: bool,
     pub(super) summary_running: bool,
     updated_version: Option<String>,
+    refusal: Option<InstallProblem>,
+    #[cfg(test)]
+    test_installers: std::collections::VecDeque<TestInstaller>,
 }
 impl Default for Updates {
     fn default() -> Self {
@@ -66,6 +86,9 @@ impl Default for Updates {
             startup_update: false,
             summary_running: false,
             updated_version: None,
+            refusal: None,
+            #[cfg(test)]
+            test_installers: std::collections::VecDeque::new(),
         }
     }
 }
@@ -156,8 +179,41 @@ impl Updates {
     }
 }
 impl Updates {
+    pub(super) fn active_refusal(&self) -> Option<&updates::InstallRefusal> {
+        let saved = self.refusal.as_ref()?;
+        (saved.channel == self.channel
+            && (saved.version == self.status.version
+                || (self.status.version.is_empty() && self.status.phase == Phase::Checking)))
+            .then_some(&saved.refusal)
+    }
+    pub(super) fn refusal_heading(&self) -> String {
+        let prefix = if self
+            .active_refusal()
+            .is_some_and(updates::InstallRefusal::retryable)
+        {
+            "Waiting to install"
+        } else {
+            "Could not install"
+        };
+        if self.status.version.is_empty() {
+            prefix.into()
+        } else {
+            format!("{prefix} {}", self.status.version)
+        }
+    }
     fn feed_status(&mut self, status: Status) {
+        if !status.version.is_empty()
+            && self
+                .refusal
+                .as_ref()
+                .is_some_and(|s| s.version != status.version || s.channel != self.channel)
+        {
+            self.refusal = None;
+        }
         self.status = status;
+        if let Some(msg) = self.active_refusal().map(|r| r.message().to_string()) {
+            self.status.error = Some(msg);
+        }
     }
     fn listener_probed(&mut self, status: Option<updates::ListenerStatus>) {
         self.listener_probe_busy = false;
@@ -172,10 +228,11 @@ impl Updates {
 struct FinishUpdate {
     events: std::sync::mpsc::Sender<Event>,
     wake: Option<rune::Waker>,
+    target: Option<(Channel, String)>,
     done: bool,
 }
 impl FinishUpdate {
-    fn send(&mut self, result: Result<Status, String>) {
+    fn send(&mut self, result: Result<Status, InstallFailure>) {
         self.done = true;
         let _ = self.events.send(Event::UpdateFinished(result));
         if let Some(wake) = &self.wake {
@@ -186,7 +243,17 @@ impl FinishUpdate {
 impl Drop for FinishUpdate {
     fn drop(&mut self) {
         if !self.done {
-            self.send(Err("The update stopped unexpectedly.".into()));
+            let err = self.target.take().map_or_else(
+                || InstallFailure::Startup("The update stopped unexpectedly.".into()),
+                |(channel, version)| {
+                    InstallFailure::Refused(InstallProblem {
+                        channel,
+                        version,
+                        refusal: updates::InstallRefusal::ApplyFailed,
+                    })
+                },
+            );
+            self.send(Err(err));
         }
     }
 }
@@ -329,11 +396,12 @@ impl State {
     ) -> std::thread::JoinHandle<()> {
         self.updates.listener_busy = true;
         self.updates.startup_update = true;
-        self.update_worker(run)
+        self.update_worker(None, move |p| run(p).map_err(InstallFailure::Startup))
     }
     fn update_worker(
         &self,
-        run: impl FnOnce(&dyn Fn(Phase)) -> Result<(), String> + Send + 'static,
+        target: Option<(Channel, String)>,
+        run: impl FnOnce(&dyn Fn(Phase)) -> Result<(), InstallFailure> + Send + 'static,
     ) -> std::thread::JoinHandle<()> {
         let events = self.events_tx.clone();
         let wake = self.waker.clone();
@@ -342,6 +410,7 @@ impl State {
             let mut finish = FinishUpdate {
                 events: events.clone(),
                 wake: wake.clone(),
+                target,
                 done: false,
             };
             let result = run(&|phase| {
@@ -368,6 +437,7 @@ impl State {
                 return;
             }
             self.updates.channel = current;
+            self.updates.refusal = None;
         }
         let preparing = applying_phase(&status.phase);
         if self.updates.applying && !preparing {
@@ -381,7 +451,7 @@ impl State {
         }
         self.updates.feed_status(status);
     }
-    pub fn update_finished(&mut self, result: Result<Status, String>) {
+    pub fn update_finished(&mut self, result: Result<Status, InstallFailure>) {
         self.updates.applying = false;
         self.updates.startup_update = false;
         self.updates.listener_busy = false;
@@ -399,11 +469,22 @@ impl State {
             });
         }
         match result {
-            Ok(status) => self.updates.status = status,
+            Ok(status) => {
+                let stale =
+                    status.channel.as_deref().is_some_and(|n| {
+                        !n.eq_ignore_ascii_case(channel_label(self.updates.channel))
+                    }) || (!self.updates.status.version.is_empty()
+                        && !status.version.is_empty()
+                        && status.version != self.updates.status.version);
+                if !stale {
+                    self.updates.refusal = None;
+                    self.updates.status = status;
+                }
+            }
             // Ignore startup listener failures before an apply begins; listener UI surfaces them.
-            Err(_)
+            Err(InstallFailure::Startup(_))
                 if !self.updates.listener.ready && !applying_phase(&self.updates.status.phase) => {}
-            Err(error) => {
+            Err(InstallFailure::Startup(error)) => {
                 self.updates.status.phase = if self.updates.status.version.is_empty() {
                     Phase::Error
                 } else {
@@ -411,6 +492,20 @@ impl State {
                 };
                 self.updates.status.error = Some(error);
             }
+            Err(InstallFailure::Refused(problem))
+                if problem.channel == self.updates.channel
+                    && problem.version == self.updates.status.version =>
+            {
+                self.updates.status.phase = if self.updates.status.version.is_empty() {
+                    Phase::Error
+                } else {
+                    Phase::Ready
+                };
+                self.updates.dismissed = false;
+                self.updates.status.error = Some(problem.refusal.message().into());
+                self.updates.refusal = Some(problem);
+            }
+            Err(InstallFailure::Refused(_)) => {}
         }
     }
     pub fn listener_finished(&mut self, result: Result<(), String>) {
@@ -489,6 +584,7 @@ impl State {
             self.updates.status = updates::load();
         }
         self.updates.channel = channel;
+        self.updates.refusal = None;
         self.updates.notes_open = false;
         self.check_updates();
     }
@@ -502,6 +598,9 @@ impl State {
             return;
         }
         if let Some(service) = &self.updates.service {
+            if self.updates.status.phase == Phase::Error {
+                self.updates.refusal = None;
+            }
             self.updates.status.phase = Phase::Checking;
             self.updates.status.error = None;
             if service.send(updates::CheckRequest::Manual).is_err() {
@@ -534,12 +633,43 @@ impl State {
         }
     }
     fn install_update(&mut self) {
-        let _ = self.install_update_with(|publish| updates::apply(true, Vec::new(), publish));
+        #[cfg(test)]
+        if let Some(run) = self.updates.test_installers.pop_front() {
+            let _ = self.install_refusal_box(run);
+            return;
+        }
+        let _ = self.install_refusal_box(Box::new(|publish| {
+            updates::apply_from_window(|phase| publish(phase))
+        }));
+    }
+    fn install_refusal_box(
+        &mut self,
+        run: Box<dyn FnOnce(&dyn Fn(Phase)) -> Result<(), updates::InstallRefusal> + Send>,
+    ) -> Option<std::thread::JoinHandle<()>> {
+        let (channel, version) = (self.updates.channel, self.updates.status.version.clone());
+        self.install_run((
+            Some((channel, version.clone())),
+            Box::new(move |publish| {
+                run(publish).map_err(|refusal| {
+                    InstallFailure::Refused(InstallProblem {
+                        channel,
+                        version,
+                        refusal,
+                    })
+                })
+            }),
+        ))
     }
     pub(super) fn install_update_with(
         &mut self,
         run: impl FnOnce(&dyn Fn(Phase)) -> Result<(), String> + Send + 'static,
     ) -> Option<std::thread::JoinHandle<()>> {
+        self.install_run((
+            None,
+            Box::new(move |publish| run(publish).map_err(InstallFailure::Startup)),
+        ))
+    }
+    pub(super) fn install_run(&mut self, run: InstallRun) -> Option<std::thread::JoinHandle<()>> {
         if self.updates.scene
             || self.updates.status.phase != Phase::Ready
             || rune::tooling::headless_run().is_some()
@@ -547,14 +677,15 @@ impl State {
         {
             return None;
         }
-        let next = super::tasks::AfterSave::Install(Box::new(run));
-        let Some(super::tasks::AfterSave::Install(run)) = self.drafts_settled(next) else {
+        let next = super::tasks::AfterSave::Install(run);
+        let Some(super::tasks::AfterSave::Install((target, run))) = self.drafts_settled(next)
+        else {
             return None;
         };
         self.updates.applying = true;
         self.updates.status.phase = Phase::Preparing;
         self.updates.status.error = None;
-        Some(self.update_worker(run))
+        Some(self.update_worker(target, run))
     }
     pub(super) fn install_blocker(&self) -> Option<&'static str> {
         if self.updates.applying || self.updates.startup_update {
@@ -804,6 +935,11 @@ pub fn section(s: &State, p: Palette) -> El {
         }
         Phase::Error => "Could not update Sidenote.".into(),
     };
+    let title = if s.updates.active_refusal().is_some() {
+        s.updates.refusal_heading()
+    } else {
+        title
+    };
     let mut card = col()
         .w_full()
         .padding(15.0)
@@ -845,21 +981,26 @@ pub fn section(s: &State, p: Palette) -> El {
         }
         _ => {}
     }
-    if let Some(error) = &status.error {
-        card = card.child(roles::CONTROL.wrap(error, p.warn).role("alert"));
+    if let Some((text, color, role)) = problem_text(s, p) {
+        card = card.child(roles::CONTROL.wrap(text, color).role(role));
     }
-    if status.phase == Phase::Error || status.error.is_some() {
-        card = card.child(
-            crate::ui::widgets::action("Try again", p)
-                .key("update-retry")
-                .on_press(|s: &mut State| {
-                    if s.updates.status.phase == Phase::Ready {
-                        s.install_update();
-                    } else {
-                        s.check_updates();
-                    }
-                }),
-        );
+    if status.phase == Phase::Error || problem_text(s, p).is_some() {
+        let blocked = status.phase == Phase::Ready && s.install_blocker().is_some();
+        let retry = crate::ui::widgets::action("Try again", p)
+            .key("update-retry")
+            .button_disabled(blocked)
+            .help(s.install_blocker().unwrap_or(READY));
+        card = card.child(if blocked {
+            retry
+        } else {
+            retry.on_press(|s: &mut State| {
+                if s.updates.status.phase == Phase::Ready {
+                    s.install_update();
+                } else {
+                    s.check_updates();
+                }
+            })
+        });
     }
     card = card.child(actions(s, p, false));
     if s.updates.dismissed {
@@ -880,6 +1021,22 @@ pub fn section(s: &State, p: Palette) -> El {
     col().w_full().mt(18.0).gap(8.0)
         .child(roles::GROUP.wrap("Application",p.soft)).child(application)
         .child(roles::META.wrap("Sidenote checks every 6 hours and checks for a downloaded update when you reopen it.",p.faint).mt(8.0))
+}
+pub(super) fn problem_text(s: &State, p: Palette) -> Option<(&str, rune::Color, &'static str)> {
+    if let Some(r) = s.updates.active_refusal() {
+        let (c, role) = if r.retryable() {
+            (p.soft, "status")
+        } else {
+            (p.warn, "alert")
+        };
+        Some((r.message(), c, role))
+    } else {
+        s.updates
+            .status
+            .error
+            .as_deref()
+            .map(|e| (e, p.warn, "alert"))
+    }
 }
 pub fn source(s: &State, p: Palette) -> El {
     if cfg!(target_os = "linux") {
@@ -1361,7 +1518,7 @@ mod listener_tests {
             ..Default::default()
         };
         state.updates.applying = true;
-        state.update_finished(Err("Apply failed".into()));
+        state.update_finished(Err(InstallFailure::Startup("Apply failed".into())));
         assert!(!state.updates.applying);
         assert_eq!(state.updates.status.phase, Phase::Ready);
         while state.events_rx.try_recv().is_ok() {}
@@ -1666,8 +1823,9 @@ mod listener_tests {
             phase: Phase::Idle,
             ..Default::default()
         };
-        rt.state
-            .update_finished(Err("Synthetic listener error".into()));
+        rt.state.update_finished(Err(InstallFailure::Startup(
+            "Synthetic listener error".into(),
+        )));
         assert_eq!(rt.state.updates.status.phase, Phase::Idle);
         assert_eq!(rt.state.updates.status.error, None);
 
@@ -1677,7 +1835,8 @@ mod listener_tests {
                 version: "0.2.0".into(),
                 ..Default::default()
             };
-            rt.state.update_finished(Err("Apply failed".into()));
+            rt.state
+                .update_finished(Err(InstallFailure::Startup("Apply failed".into())));
             assert_eq!(rt.state.updates.status.phase, Phase::Ready);
             assert_eq!(
                 rt.state.updates.status.error.as_deref(),
@@ -2343,4 +2502,6 @@ pub(super) mod install_tests {
         );
         assert_eq!(rt.state.install_blocker(), None);
     }
+
+    mod wait_tests;
 }

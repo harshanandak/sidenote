@@ -1869,7 +1869,7 @@ impl State {
                 self.tasks.closing = Some(AfterSave::Install(run));
             }
             Some(AfterSave::Install(run)) => {
-                let _ = self.install_update_with(run);
+                let _ = self.install_run(run);
             }
             Some(AfterSave::Admit(answer)) => self.admit_install(answer),
         }

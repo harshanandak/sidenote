@@ -267,7 +267,7 @@ pub enum Event {
         result: meeting_delete::RecycleResult,
     },
     Update(sidenote::updates::Status),
-    UpdateFinished(Result<sidenote::updates::Status, String>),
+    UpdateFinished(Result<sidenote::updates::Status, updates::InstallFailure>),
     /// The startup update asks whether it may install now.
     InstallAsked(std::sync::mpsc::Sender<bool>),
     ListenerFinished(Result<(), String>),
