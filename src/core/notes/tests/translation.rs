@@ -33,9 +33,9 @@ fn fixture_child() {
     };
     #[cfg(windows)]
     if mode == "recognizer-failed" {
-        let mut start = String::new();
-        std::io::stdin().read_line(&mut start).unwrap();
-        assert_eq!(start, "start\n");
+        let mut lines = std::io::BufRead::lines(std::io::stdin().lock());
+        assert_eq!(lines.next().unwrap().unwrap(), "start");
+        assert_eq!(lines.next().unwrap().unwrap(), "range");
         std::process::exit(23);
     }
     #[cfg(windows)]
