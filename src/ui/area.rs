@@ -692,6 +692,7 @@ impl State {
                 self.areas.receipts = snapshot.receipts;
                 self.rebuild_nav();
                 self.refresh_list();
+                self.finder_refresh();
                 if let Some((id, index, expected)) = self.areas.open_task_after_refresh.take() {
                     let timing = self.task_detail_response_time.take().unwrap_or_default();
                     if self.view == super::tasks::View::Tasks {

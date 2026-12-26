@@ -315,11 +315,6 @@ fn prompt_with_text(rules: &str, today: NaiveDate, text: &str, messages: &[Messa
     )
 }
 
-const PROVIDER_TRANSCRIPT_CAP: usize = 60_000;
-/// Characters kept back from the inline transcript budget for the omission notice.
-const OMISSION_NOTICE_RESERVE: usize = 128;
-const TRUNCATION_NOTICE: &str = "\n[truncated]\n";
-
 /// Builds the Ask prompt for a resolved `ScopedContext`.
 pub fn prompt(rules: &str, context: &ScopedContext, messages: &[Message]) -> Prompt {
     prompt_with_text(rules, context.today, &context.text, messages)
@@ -339,57 +334,28 @@ pub(super) fn provider_prompt(
     if !body.is_empty() && !body.ends_with('\n') {
         body.push('\n');
     }
-    if let RunnerAccess::Scoped(transcripts) = &context.access {
-        let (mut remaining, mut omitted, mut inline) = (
-            PROVIDER_TRANSCRIPT_CAP - OMISSION_NOTICE_RESERVE,
-            0usize,
-            String::new(),
-        );
-        let notice_len = TRUNCATION_NOTICE.chars().count();
-        for item in transcripts {
-            let trimmed = item.transcript.trim();
-            if trimmed.is_empty() {
-                continue;
+    let coverage = match &context.access {
+        RunnerAccess::Scoped(transcripts) => {
+            let (inline, coverage) = ask_all::inline::render(transcripts, messages);
+            if !inline.is_empty() {
+                body.push_str("\n<transcripts>");
+                body.push_str(&inline);
+                body.push_str("</transcripts>\n");
             }
-            let header = format!("\n=== Transcript {} ===\n", item.meeting_id);
-            let h_len = header.chars().count();
-            if remaining <= h_len + notice_len {
-                omitted += 1;
-                continue;
-            }
-            remaining -= h_len;
-            inline.push_str(&header);
-            let t_len = trimmed.chars().count();
-            if t_len < remaining {
-                inline.push_str(trimmed);
-                inline.push('\n');
-                remaining -= t_len + 1;
-            } else {
-                inline.extend(trimmed.chars().take(remaining - notice_len));
-                inline.push_str(TRUNCATION_NOTICE);
-                remaining = 0;
-            }
+            coverage
         }
-        if omitted > 0 {
-            let plural = if omitted == 1 { "" } else { "s" };
-            inline.push_str(&format!(
-                "\n[{omitted} older authorized transcript{plural} omitted for size]\n"
-            ));
-        }
-        if !inline.is_empty() {
-            body.push_str("\n<transcripts>");
-            body.push_str(&inline);
-            body.push_str("</transcripts>\n");
-        }
-    }
-    Prompt::new(
+        RunnerAccess::AllMeetings => Default::default(),
+    };
+    let mut built = Prompt::new(
         format!(
             "{rules}\n\nToday is {} ({}).\n\nAuthorized meeting summaries and bounded inline transcripts (when present) are below. Do not attempt to open local files.\n\n<meetings>\n{body}</meetings>\n\nConversation so far (answer the last message from Me):\n\n",
             context.today.format("%A %-d %B %Y"),
             context.today,
         ),
         messages,
-    )
+    );
+    built.coverage = coverage;
+    built
 }
 
 fn authorize_live(context: &ScopedContext, options: &Options) -> Result<(), String> {

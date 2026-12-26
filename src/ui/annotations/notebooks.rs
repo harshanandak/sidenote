@@ -22,6 +22,7 @@ pub(super) struct Ui {
     pub pending: Option<String>,
     pub editing: BTreeMap<String, TextEdit>,
     pub images: BTreeMap<String, Image>,
+    pub images_seq: u64,
     pub dragging: Option<String>,
     pub shared: Option<PathBuf>,
 }
@@ -337,33 +338,35 @@ impl State {
             Err(e) => self.annotations.status = e,
         }
     }
-    fn load_book_images(&mut self) {
+    pub(in crate::ui) fn load_book_images(&mut self) {
         self.annotations.notebooks.images.clear();
-        let Some(doc) = self.book().and_then(|b| b.note.as_ref()).cloned() else {
+        self.annotations.notebooks.images_seq =
+            self.annotations.notebooks.images_seq.wrapping_add(1);
+        let Some((book_id, doc)) = self
+            .book()
+            .and_then(|b| b.note.as_ref().map(|note| (b.id.clone(), note.clone())))
+        else {
             return;
         };
-        if let Err(e) = notebook::validate(&doc) {
-            self.annotations.status = e;
+        let wake = self.waker.clone().unwrap_or_else(|| Arc::new(|| {}));
+        if rune::tooling::headless_run().is_some() {
+            match book_images(&doc, wake, true) {
+                Ok(images) => self.annotations.notebooks.images = images,
+                Err(e) => self.annotations.status = e,
+            }
             return;
         }
-        let cache = ImageCache::new(self.waker.clone().unwrap_or_else(|| Arc::new(|| {})));
-        for asset in &doc.assets {
-            for frame in &asset.approved.approval.frames {
-                if let Ok(bytes) = file_reads::read(
-                    &asset.approved.folder.join(&frame.marked),
-                    annotations::IMAGE_MAX_BYTES,
-                ) {
-                    let image = cache.load(bytes);
-                    if rune::tooling::headless_run().is_some() {
-                        let _ = image.wait();
-                    }
-                    self.annotations
-                        .notebooks
-                        .images
-                        .insert(format!("{}:{}", asset.key, frame.index), image);
-                }
-            }
-        }
+        let seq = self.annotations.notebooks.images_seq;
+        let sender = self.events_tx.clone();
+        std::thread::spawn(move || {
+            let result = book_images(&doc, wake.clone(), false);
+            let _ = sender.send(Event::Annotations(Msg::NotebookImages {
+                book_id,
+                seq,
+                result,
+            }));
+            wake();
+        });
     }
     fn edit_book_note(&mut self) {
         let Some(doc) = self.book().and_then(|b| b.note.as_ref()).cloned() else {
@@ -602,6 +605,31 @@ pub(super) fn confirmation(s: &State, p: Palette) -> El {
                 .on_press(|s: &mut State| s.annotations.notebooks.shared = None),
         )
 }
+fn book_images(
+    doc: &Document,
+    wake: rune::Waker,
+    wait: bool,
+) -> Result<BTreeMap<String, Image>, String> {
+    notebook::validate(doc)?;
+    let cache = ImageCache::new(wake);
+    let mut images = BTreeMap::new();
+    for asset in &doc.assets {
+        for frame in &asset.approved.approval.frames {
+            if let Ok(bytes) = file_reads::read(
+                &asset.approved.folder.join(&frame.marked),
+                annotations::IMAGE_MAX_BYTES,
+            ) {
+                let image = cache.load(bytes);
+                if wait {
+                    let _ = image.wait();
+                }
+                images.insert(format!("{}:{}", asset.key, frame.index), image);
+            }
+        }
+    }
+    Ok(images)
+}
+
 fn breadcrumb(s: &State, p: Palette) -> El {
     super::super::widgets::breadcrumb(
         "Annotations",
