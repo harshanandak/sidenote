@@ -39,7 +39,22 @@ pub const REFRESH_DEFERRED_RELAY_BEGIN: Stage = Stage("refresh_deferred_relay_be
 pub const REFRESH_DEFERRED_RELAY_END: Stage = Stage("refresh_deferred_relay_end", 8388608);
 pub const REFRESH_DEFERRED_MEMORY_BEGIN: Stage = Stage("refresh_deferred_memory_begin", 16777216);
 pub const REFRESH_DEFERRED_MEMORY_END: Stage = Stage("refresh_deferred_memory_end", 33554432);
-const STAGE_COUNT: usize = 26;
+const FIRST_BUFFERED: u64 = 1 << 26;
+pub const UPDATE_BEGIN: Stage = Stage("update_begin", 1 << 26);
+pub const UPDATE_END: Stage = Stage("update_end", 1 << 27);
+pub const DESKTOP_BEGIN: Stage = Stage("desktop_begin", 1 << 28);
+pub const INSTANCE_READY: Stage = Stage("instance_ready", 1 << 29);
+pub const WINDOW_LOCK_READY: Stage = Stage("window_lock_ready", 1 << 30);
+pub const SCREENS_BEGIN: Stage = Stage("screens_begin", 1 << 31);
+pub const SNAPSHOT_READY: Stage = Stage("snapshot_ready", 1 << 32);
+pub const STATE_BEGIN: Stage = Stage("state_begin", 1 << 33);
+pub const STORES_READY: Stage = Stage("stores_ready", 1 << 34);
+pub const STATE_READY: Stage = Stage("state_ready", 1 << 35);
+pub const SETUP_READY: Stage = Stage("setup_ready", 1 << 36);
+pub const VIEW_READY: Stage = Stage("view_ready", 1 << 37);
+const STAGE_COUNT: usize = 38;
+#[cfg(windows)]
+pub static UPDATE_TIMES: std::sync::OnceLock<(Instant, Instant)> = std::sync::OnceLock::new();
 // Submit under one lock to preserve order across callers. The writer never takes this lock.
 static LOG: Mutex<Option<Log>> = Mutex::new(None);
 static INPUT_AFTER: Mutex<Option<Instant>> = Mutex::new(None);
@@ -77,6 +92,7 @@ pub(crate) fn enqueue(path: Option<std::path::PathBuf>, line: String) -> io::Res
 struct Log {
     started: Instant,
     seen: u64,
+    pending: Vec<String>,
     lines: SyncSender<Entry>,
 }
 
@@ -125,6 +141,7 @@ impl Log {
             Self {
                 started,
                 seen: 0,
+                pending: Vec::new(),
                 lines,
             },
             receiver,
@@ -143,9 +160,17 @@ impl Log {
         if self.seen & bit == 0 {
             self.seen |= bit;
             let elapsed = at.saturating_duration_since(self.started).as_millis();
-            let _ = self.lines.try_send(Entry::Stage(format!(
-                "startup stage={name} elapsed_ms={elapsed}{suffix}"
-            )));
+            let line = format!("startup stage={name} elapsed_ms={elapsed}{suffix}");
+            if bit >= FIRST_BUFFERED && self.seen & FIRST_PAINT.1 == 0 {
+                self.pending.push(line);
+                return;
+            }
+            if bit == FIRST_PAINT.1 {
+                for phase in self.pending.drain(..) {
+                    let _ = self.lines.try_send(Entry::Stage(phase));
+                }
+            }
+            let _ = self.lines.try_send(Entry::Stage(line));
         }
     }
 }
@@ -230,6 +255,25 @@ mod tests {
         drop(log);
         writer.join().unwrap();
         assert!(elapsed >= timeout && elapsed < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn phases_wait_for_paint_and_keep_their_original_times() {
+        let started = Instant::now();
+        let (mut log, lines) = Log::new(started);
+        log.submit(STATE_BEGIN, started + Duration::from_millis(7));
+        log.submit(STATE_BEGIN, started);
+        assert!(lines.try_recv().is_err());
+        log.submit(FIRST_PAINT, started + Duration::from_millis(12));
+        assert_eq!(
+            match lines.try_recv().unwrap() { Entry::Stage(line) => line, _ => panic!("expected startup stage") },
+            "startup stage=state_begin elapsed_ms=7"
+        );
+        assert_eq!(
+            match lines.try_recv().unwrap() { Entry::Stage(line) => line, _ => panic!("expected startup stage") },
+            "startup stage=first_paint elapsed_ms=12"
+        );
+        assert!(lines.try_recv().is_err());
     }
 
     #[test]
