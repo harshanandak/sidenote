@@ -1581,6 +1581,7 @@ mod tests {
     fn transcript_stats_are_memoised_on_recording_and_version() {
         let mut feed = Feed {
             lines: vec![LiveLine {
+                subsec_ms: None,
                 seconds: 4,
                 you: true,
                 speaker: None,
@@ -1653,6 +1654,7 @@ mod tests {
                 let mut feed = live.feed.lock().unwrap();
                 let seconds = feed.lines.len() as u64;
                 feed.lines.push(LiveLine {
+                    subsec_ms: Some(0),
                     seconds,
                     you: true,
                     speaker: None,
@@ -1666,7 +1668,7 @@ mod tests {
         append(&mut rt);
         play_second(&mut rt);
         assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(true));
-        let last = transcript_element(&rt, "live-line-4000-true-false-0");
+        let last = transcript_element(&rt, "live-line-4000-true-false-ms0-0");
         assert!(last.visible[3] >= last.rect[3] - 0.5 && last.rect[3] > 0.0);
         rt.update(|_, tx| tx.focus(TRANSCRIPT_SCROLL, true));
         settle_transcript(&mut rt);
@@ -1944,6 +1946,7 @@ mod tests {
                 let mut feed = s.live.as_ref().unwrap().feed.lock().unwrap();
                 if feed.lines.is_empty() {
                     feed.lines.push(LiveLine {
+                        subsec_ms: None,
                         seconds: 1,
                         you: true,
                         speaker: None,
@@ -3356,7 +3359,13 @@ mod tests {
         ];
         lines.extend((5..517).map(|i| (i, true, "An invented transcript line")));
         let mut rt = navigate_to_live(Live::scene(Phase::Recording, None).scene_feed(&lines));
-        rt.update(|s, _| s.live.as_mut().unwrap().tab = LiveTab::Transcript);
+        rt.update(|s, _| {
+            let live = s.live.as_mut().unwrap();
+            live.tab = LiveTab::Transcript;
+            let mut feed = live.feed.lock().unwrap();
+            feed.lines[0].subsec_ms = Some(800);
+            feed.version += 1;
+        });
         settle_transcript(&mut rt);
         rt.update(|_, tx| tx.focus(TRANSCRIPT_SCROLL, true));
         settle_transcript(&mut rt);
@@ -3366,7 +3375,7 @@ mod tests {
             ["First retained line", "Second retained line"].map(|text| {
                 rt.elements()
                     .into_iter()
-                    .find(|el| el.text.as_deref() == Some(text))
+                    .find(|el| !el.exiting && el.text.as_deref() == Some(text))
                     .unwrap()
                     .path
             })
@@ -3377,6 +3386,7 @@ mod tests {
             feed.lines.insert(
                 0,
                 LiveLine {
+                    subsec_ms: None,
                     seconds: 1,
                     you: true,
                     speaker: None,
@@ -3391,8 +3401,31 @@ mod tests {
         assert!(
             rt.elements()
                 .iter()
-                .any(|el| el.text.as_deref() == Some("An earlier line"))
+                .any(|el| !el.exiting && el.text.as_deref() == Some("An earlier line"))
         );
+        rt.update(|s, _| {
+            let mut feed = s.live.as_ref().unwrap().feed.lock().unwrap();
+            feed.lines.insert(
+                1,
+                LiveLine {
+                    subsec_ms: Some(100),
+                    seconds: 3,
+                    you: true,
+                    speaker: None,
+                    text: "Same second".into(),
+                },
+            );
+            feed.version += 1;
+        });
+        play_second(&mut rt);
+        assert_eq!(paths(&rt), before);
+        rt.update(|s, _| {
+            let mut feed = s.live.as_ref().unwrap().feed.lock().unwrap();
+            feed.lines.remove(1);
+            feed.version += 1;
+        });
+        play_second(&mut rt);
+        assert_eq!(paths(&rt), before);
         isolated_process::acknowledge_pass();
     }
 
@@ -3716,6 +3749,7 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner())
             .lines
             .push(LiveLine {
+                subsec_ms: None,
                 seconds: 1,
                 you: false,
                 speaker: None,
@@ -3859,6 +3893,7 @@ mod tests {
                 .unwrap_or_else(|e| e.into_inner())
                 .lines
                 .push(LiveLine {
+                    subsec_ms: None,
                     seconds: 1,
                     you: false,
                     speaker: None,

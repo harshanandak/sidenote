@@ -84,12 +84,14 @@ pub(in crate::ui) fn scene(s: &mut State, state: &str) {
     if state == "resumed" {
         let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
         feed.lines.push(LiveLine {
+            subsec_ms: None,
             seconds: 724,
             you: false,
             speaker: None,
             text: "Recording resumed".into(),
         });
         feed.lines.push(LiveLine {
+            subsec_ms: None,
             seconds: 730,
             you: true,
             speaker: None,

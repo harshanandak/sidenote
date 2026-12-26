@@ -58,6 +58,8 @@ pub const ROLLING_MAX_BYTES: u64 = 24 * 1024 * 1024;
 /// One stretch of speech, with the remote speaker's name when available.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveLine {
+    /// None for whole-second sources, Some(0) for an exact second in rolling audio.
+    pub subsec_ms: Option<u16>,
     pub seconds: u64,
     pub you: bool,
     pub speaker: Option<String>,
@@ -78,6 +80,7 @@ fn parse_raw_line(line: &str) -> Option<LiveLine> {
     let text = raw.text?.split_whitespace().collect::<Vec<_>>().join(" ");
     let you = raw.source.as_deref() == Some("microphone");
     (!text.is_empty()).then_some(LiveLine {
+        subsec_ms: raw.start_ms.map(|ms| (ms % 1000) as u16),
         seconds: raw.start_ms.unwrap_or(0) / 1000,
         you,
         speaker: match raw.speaker {

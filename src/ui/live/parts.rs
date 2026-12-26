@@ -2335,8 +2335,11 @@ mod left_out_tests {
         let before = revisions(&state);
         let lines = state.meetings[0].lines.clone();
         assert_eq!(lines.len(), 2);
+        let feed = state.live.as_ref().unwrap().feed.clone();
+        let rows = feed.lock().unwrap().lines.as_ptr();
         state.parts_sync();
         assert_eq!(before, revisions(&state));
+        assert_eq!(rows, feed.lock().unwrap().lines.as_ptr());
         assert!(Arc::ptr_eq(&lines, &state.meetings[0].lines));
         let folder = core::meetings_dir().join(SECOND);
         std::fs::write(

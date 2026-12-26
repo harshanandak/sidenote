@@ -53,6 +53,7 @@ fn transcript(s: &State, _: &mut Cx<State>) -> El {
 fn say(s: &State, seconds: u64, words: &str) {
     let mut feed = s.live.as_ref().unwrap().feed.lock().unwrap();
     feed.lines.push(LiveLine {
+        subsec_ms: None,
         seconds,
         you: true,
         speaker: None,

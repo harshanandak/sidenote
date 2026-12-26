@@ -706,6 +706,7 @@ impl Live {
             feed.lines = lines
                 .iter()
                 .map(|(seconds, you, text)| LiveLine {
+                    subsec_ms: None,
                     seconds: *seconds,
                     you: *you,
                     speaker: None,
@@ -1738,10 +1739,12 @@ fn feed_loop(
                     f.last_words = Some(Instant::now());
                 }
                 f.words = words;
-                f.lines = lines;
+                if f.lines != lines {
+                    f.lines = lines;
+                    changed = true;
+                }
                 f.stamp = Some(stamp);
-                f.error = None;
-                changed = true;
+                changed |= f.error.take().is_some();
             }
             Err(e) => {
                 let message = format!("Could not read the live transcript ({})", e.kind());
@@ -2056,6 +2059,67 @@ thread_local! {
     static TRANSCRIPT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+fn transcript_keys(lines: &[LiveLine]) -> Vec<String> {
+    let mut occurrences = HashMap::<_, usize>::new();
+    lines
+        .iter()
+        .map(|line| {
+            let gap = line.text == "Recording resumed";
+            let (source, turn) = match line.subsec_ms {
+                Some(ms) => ("ms", u64::from(ms)),
+                None => {
+                    let mut hash = super::theme::Fnv::new();
+                    hash.text(line.speaker.as_deref().unwrap_or_default());
+                    hash.text(&line.text);
+                    ("text", hash.finish())
+                }
+            };
+            let occurrence = occurrences
+                .entry((line.seconds, line.you, gap, source, turn))
+                .or_default();
+            let id = format!(
+                "live-line-{}-{}-{gap}-{source}{turn}-{occurrence}",
+                line.seconds, line.you
+            );
+            *occurrence += 1;
+            id
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod transcript_key_tests {
+    use super::{feed_io, transcript_keys};
+
+    #[test]
+    fn rolling_turn_keeps_its_key_across_insert_drop_and_growth() {
+        let mut rows = feed_io::parse_rolling(
+            r#"{"source":"microphone","start_ms":3100,"text":"First"}
+{"source":"microphone","start_ms":3800,"text":"Second"}"#,
+        );
+        let alone = transcript_keys(&rows[1..]);
+        let together = transcript_keys(&rows);
+        assert_ne!(together[0], together[1]);
+        assert_eq!(alone[0], together[1]);
+        rows.remove(0);
+        assert_eq!(transcript_keys(&rows)[0], together[1]);
+        rows[0].text.push_str(" continues");
+        assert_eq!(transcript_keys(&rows), alone);
+    }
+
+    #[test]
+    fn whole_second_turns_use_content_and_disambiguate_duplicates() {
+        let rows = feed_io::parse_rolling(
+            r#"{"text":"First"}
+{"text":"Second"}
+{"text":"Second"}"#,
+        );
+        let keys = transcript_keys(&rows);
+        assert_ne!(keys[1], keys[2]);
+        assert_eq!(transcript_keys(&rows[1..]), keys[1..]);
+    }
+}
+
 fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
     let look = super::theme::palette_epoch(&p);
     let highlights = live.highlight_times();
@@ -2073,25 +2137,8 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
                 lh: 21.0,
                 ..roles::NAME.bold()
             };
-            let mut occurrences = HashMap::<_, usize>::new();
             let marked = recording_control::highlights::lines(&highlights, &feed.lines);
-            let keys: Vec<_> = feed
-                .lines
-                .iter()
-                .map(|line| {
-                    let gap = line.text == "Recording resumed";
-                    let occurrence = occurrences
-                        .entry((line.seconds, line.you, gap))
-                        .or_default();
-                    let id = format!(
-                        "live-line-{}-{}-{}-{occurrence}",
-                        line.seconds, line.you, gap
-                    );
-                    *occurrence += 1;
-                    id
-                })
-                .collect();
-            let keys = std::rc::Rc::new(keys);
+            let keys = std::rc::Rc::new(transcript_keys(&feed.lines));
             let ids = keys.clone();
             let lines = feed.lines.clone();
             col()
@@ -3799,6 +3846,7 @@ mod writer_tests {
                     if words {
                         let mut feed = live.feed.lock().unwrap();
                         feed.lines = vec![LiveLine {
+                            subsec_ms: None,
                             seconds: 1,
                             you: true,
                             speaker: None,
@@ -4334,6 +4382,7 @@ mod writer_tests {
                 if evidenced {
                     let mut feed = live.feed.lock().unwrap();
                     feed.lines = vec![LiveLine {
+                        subsec_ms: None,
                         seconds: 1,
                         you: true,
                         speaker: None,

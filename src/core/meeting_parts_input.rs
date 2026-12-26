@@ -577,6 +577,7 @@ impl Meeting {
         for (i, part) in self.parts.iter().enumerate() {
             if i > 0 {
                 out.push(super::super::live::LiveLine {
+                    subsec_ms: None,
                     seconds: offset / 1000,
                     you: false,
                     speaker: None,
@@ -594,6 +595,7 @@ impl Meeting {
                     super::super::parse_transcript(text)
                         .into_iter()
                         .map(|line| super::super::live::LiveLine {
+                            subsec_ms: None,
                             seconds: line.seconds.unwrap_or(0).saturating_add(offset / 1000),
                             you: line.who.eq_ignore_ascii_case("You"),
                             speaker: (!matches!(line.who.as_str(), "You" | "Them"))

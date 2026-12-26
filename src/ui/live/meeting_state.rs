@@ -696,6 +696,7 @@ mod tests {
         let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
         if feed.lines.is_empty() {
             feed.lines.push(sidenote::core::live::LiveLine {
+                subsec_ms: None,
                 seconds: 1,
                 you: false,
                 speaker: None,

@@ -79,6 +79,7 @@ fn nub_share_row_copies_only_the_instruction_and_takes_no_focus() {
     s.config.live_transcript_for_agents = true;
     let live = s.live.as_ref().unwrap();
     live.feed.lock().unwrap().lines.push(LiveLine {
+        subsec_ms: None,
         seconds: 1,
         you: true,
         speaker: None,
