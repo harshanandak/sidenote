@@ -420,9 +420,11 @@ fn bare_legal_form(name: &str, alias: &str) -> bool {
         return false;
     }
     let words = |text: &str| {
-        text.split_whitespace()
-            .map(|word| word.trim_matches(',').replace('.', "").to_lowercase())
+        text.replace('.', "")
+            .to_lowercase()
+            .split(|c: char| c.is_whitespace() || ",;:()[]-".contains(c))
             .filter(|word| !word.is_empty())
+            .map(str::to_owned)
             .collect::<Vec<_>>()
     };
     let form = words(alias);
@@ -442,7 +444,9 @@ impl CompanyUi {
     /// The alias line holding the caret, when it is new and has a comma to split at.
     fn splittable_alias_line(&self) -> Option<std::ops::Range<usize>> {
         let text = &self.aliases.text;
-        let at = self.aliases.range().1;
+        let (first, last) = self.aliases.range();
+        let backward = self.aliases.focus < self.aliases.anchor;
+        let at = if backward { first } else { last };
         let start = at - text[..at].rsplit(line_break).next().map_or(0, str::len);
         let end = text[at..].find(line_break).map_or(text.len(), |i| at + i);
         let line = text[start..end].trim();
@@ -483,19 +487,22 @@ fn org_name_collision(
         }
     }
     let current = current.map(|id| orgs.resolve_org_id(id).0);
-    for (id, other) in &orgs.orgs {
-        let id = id.as_str();
-        if orgs.resolve_org_id(id).0.as_str() != id || current.as_deref() == Some(id) {
+    for (id, own) in &orgs.orgs {
+        let canon = orgs.resolve_org_id(id).0;
+        if current.as_deref() == Some(canon.as_str()) {
             continue;
         }
-        if let Some(clash) = proposed.get(&core::people::key(&other.data.name)) {
-            return Some((clash.clone(), other.data.name.clone()));
-        }
-        for alias in orgs.effective_aliases(id) {
-            if !bare_legal_form(&other.data.name, &alias)
-                && let Some(clash) = proposed.get(&core::people::key(&alias))
-            {
-                return Some((clash.clone(), other.data.name.clone()));
+        let Some(owner) = orgs.orgs.get(&canon) else {
+            continue;
+        };
+        let aliases = own
+            .data
+            .aliases
+            .iter()
+            .filter(|alias| !bare_legal_form(&own.data.name, alias));
+        for name in std::iter::once(&own.data.name).chain(aliases) {
+            if let Some(clash) = proposed.get(&core::people::key(name)) {
+                return Some((clash.clone(), owner.data.name.clone()));
             }
         }
     }
@@ -3012,9 +3019,51 @@ mod tests {
             ("Contoso", "Inc.", true),
             ("Contoso", "Ltd.", false),
             ("IBM India", "I.B.M.", false),
+            ("Contoso (PT)", "P.T.", true),
+            ("Contoso (Pvt. Ltd.)", "Pvt. Ltd.", true),
+            ("Contoso PTX", "P.T.", false),
         ] {
             assert_eq!(bare_legal_form(name, alias), expected, "{name}: {alias}");
         }
+    }
+
+    #[test]
+    fn a_merged_company_keeps_its_stray_legal_form_free() {
+        let mut gone = org("PT Contoso", &[]);
+        gone.aliases = vec!["P.T.".into(), "Contoso Asia".into()];
+        let mut orgs = OrgsSnapshot::default();
+        orgs.orgs.insert("keep".into(), reg(org("Contoso", &[])));
+        orgs.orgs.insert("gone".into(), reg(gone));
+        orgs.merges.insert(
+            "gone".into(),
+            reg(OrgMerge {
+                into_org_id: "keep".into(),
+                op_id: "op".into(),
+                active: true,
+                updated_at: String::new(),
+            }),
+        );
+        let mut new = org("PT Fabrikam", &[]);
+        new.aliases = vec!["P.T.".into()];
+        assert_eq!(org_name_collision(&orgs, None, &new), None);
+        for taken in ["Contoso Asia", "PT Contoso"] {
+            new.aliases = vec![taken.into()];
+            assert_eq!(
+                org_name_collision(&orgs, None, &new),
+                Some((taken.to_string(), "Contoso".to_string()))
+            );
+        }
+    }
+
+    #[test]
+    fn a_backward_selection_splits_the_line_holding_the_caret() {
+        let mut form = CompanyUi {
+            aliases: TextEdit::new("Oak, Ash\nElm, Pine"),
+            ..Default::default()
+        };
+        form.aliases.set_selection(14, 2);
+        form.split_alias_line();
+        assert_eq!(form.aliases.text, "Oak\nAsh\nElm, Pine");
     }
 
     #[test]
