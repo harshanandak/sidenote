@@ -603,14 +603,13 @@ fn legacy_comments(s: &State, p: Palette) -> Option<El> {
 
 pub(super) fn migration_proposals(s: &State, k: &Kit, p: Palette) -> El {
     let m = &s.memory;
-    let query = m.search.text.trim().to_lowercase();
+    let query = m.search_query();
     let pending: Vec<_> = m
         .proposals
         .iter()
         .filter(|pp| {
             query.is_empty()
-                || format!("{} {}", pp.proposal.text, pp.proposal.rationale)
-                    .to_lowercase()
+                || normalize_search_text(&format!("{} {}", pp.proposal.text, pp.proposal.rationale))
                     .contains(&query)
         })
         .collect();

@@ -112,7 +112,7 @@ fn compute_counts(m: &MemState) -> Counts {
         }
     }
     if !layout::pending_only(m.tab) {
-        let query = m.search.text.trim().to_lowercase();
+        let query = m.search_query();
         for record in &m.records {
             if !(m.record_matches_tab(record, m.tab) && m.record_matches_filters(record, &query)) {
                 continue;
@@ -373,7 +373,7 @@ fn cell_facts<'a>(
     let waiting = layout::matching_proposals(m, m.kind, Some(m.tab))
         .filter(|pp| pp.proposal.record_type == kind && in_row(deck::note(pp)))
         .collect();
-    let query = m.search.text.trim().to_lowercase();
+    let query = m.search_query();
     let remembered = if layout::pending_only(m.tab) {
         Vec::new()
     } else {
