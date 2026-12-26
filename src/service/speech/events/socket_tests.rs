@@ -114,6 +114,20 @@ impl hyper::body::Body for Flood {
     }
 }
 
+/// Waits until the peer takes nothing more. A delayed TCP acknowledgement can free room up to
+/// 200 ms later, so the count has to hold for longer than that.
+async fn stalled_frames(frames: &AtomicUsize) -> usize {
+    let (mut last, mut quiet) = (0, 0);
+    while quiet < 15 {
+        std::thread::sleep(Duration::from_millis(20));
+        settle().await;
+        let sent = frames.load(Ordering::Relaxed);
+        quiet = if sent > 1 && sent == last { quiet + 1 } else { 0 };
+        last = sent;
+    }
+    last
+}
+
 #[tokio::test(start_paused = true)]
 async fn blocked_event_stream_is_dropped_after_sixty_seconds() {
     let frames = Arc::new(AtomicUsize::new(0));
@@ -134,16 +148,7 @@ async fn blocked_event_stream_is_dropped_after_sixty_seconds() {
     peer.write_all(b"GET /events HTTP/1.1\r\nHost: finch\r\n\r\n")
         .await
         .unwrap();
-    let mut stalled = 0;
-    loop {
-        std::thread::sleep(Duration::from_millis(20));
-        settle().await;
-        let sent = frames.load(Ordering::Relaxed);
-        if sent > 1 && sent == stalled {
-            break;
-        }
-        stalled = sent;
-    }
+    let stalled = stalled_frames(&frames).await;
     advance(Duration::from_secs(59)).await;
     settle().await;
     assert_eq!(frames.load(Ordering::Relaxed), stalled);
