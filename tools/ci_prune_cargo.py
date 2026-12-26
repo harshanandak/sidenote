@@ -88,8 +88,8 @@ def prune(target, cargo, triple, profile, packages, targets):
             trim(target, base / group, lambda p: HASH.sub("", p.name) in packages)
         trim(target, base / "incremental", lambda p: True)
         trim(target, base, artifact, files_only=True)
-    for group in ("registry/src", "git/checkouts"):
-        trim(cargo, cargo / group, lambda p: True)
+    # A fresh git checkout has new file times, which reruns Rune's build scripts and rebuilds it.
+    trim(cargo, cargo / "registry/src", lambda p: True)
 
 
 def self_test():
@@ -103,12 +103,11 @@ def self_test():
             base / f"deps/libmy_app{suffix}.rlib", base / f"deps/test_case{suffix}",
             base / f".fingerprint/my-app{suffix}/test", base / "incremental/my_app/state",
             target / f"debug/build/my-app{suffix}/output", cargo / "registry/src/pkg/file",
-            cargo / "git/checkouts/repo/file",
         ]
         keep = [
             base / f"deps/libmy_app_extra{suffix}.rlib", base / f"deps/libother{suffix}.rmeta",
             base / f".fingerprint/my-app-extra{suffix}/lib", cargo / "registry/cache/pkg.crate",
-            cargo / "git/db/repo/file", root / "outside",
+            cargo / "git/db/repo/file", cargo / "git/checkouts/repo/file", root / "outside",
         ]
         for path in remove + keep:
             path.parent.mkdir(parents=True, exist_ok=True)
