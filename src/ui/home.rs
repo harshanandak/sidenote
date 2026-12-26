@@ -3236,16 +3236,55 @@ mod tests {
             &mid,
             "Review pilot checklist",
             "Pilot",
-            "",
+            "Northwind",
             Some(TODAY),
+        ));
+        s.tasks.teams.teams.push(sidenote::core::Team {
+            id: "northwind".into(),
+            name: "Northwind".into(),
+            members: vec![],
+            aliases: Default::default(),
+        });
+        s.config.features.memory = true;
+        let updated = now().to_rfc3339();
+        s.memory.records.push(memory_record(
+            "pilot",
+            RecordType::Decision,
+            "Start the pilot",
+            None,
+            &updated,
         ));
         let mut rt = enter_overview(s);
         let rect = |rt: &rune::Runtime<State>, key| rt.presented(key).expect(key).0;
         let close = |a: f32, b: f32| assert!((a - b).abs() <= 1.0, "{a} != {b}");
+        let check_sections = |rt: &rune::Runtime<State>, width: f32, height: f32| {
+            let sections = [
+                "home-today",
+                "home-needs-you",
+                "home-active-projects",
+                "home-teams",
+                "home-new-memory",
+            ]
+            .map(|key| (key, rect(rt, key)));
+            for (i, &(key, [x, y, w, h])) in sections.iter().enumerate() {
+                assert!(
+                    w > 0.0 && h > 0.0 && x >= 0.0 && y >= 0.0 && x + w <= width && y + h <= height,
+                    "{key} {:?} outside {width}x{height}",
+                    sections[i].1
+                );
+                for &(other, [ox, oy, ow, oh]) in &sections[..i] {
+                    assert!(
+                        x + w <= ox || ox + ow <= x || y + h <= oy || oy + oh <= y,
+                        "{key} overlaps {other} at {width}: {sections:?}"
+                    );
+                }
+            }
+        };
         let sidebar = rect(&rt, "meeting-pane")[0];
 
         rt.set_viewport((1500.0, 900.0), 1.0);
         settle(&mut rt);
+        check_sections(&rt, 1500.0, 900.0);
         let overview = rect(&rt, "home-overview");
         let left = rect(&rt, "home-left-col");
         let right = rect(&rt, "home-right-col");
@@ -3266,6 +3305,12 @@ mod tests {
             );
         }
 
+        rt.set_viewport((780.0 + sidebar, 900.0), 1.0);
+        settle(&mut rt);
+        let left = rect(&rt, "home-left-col");
+        let right = rect(&rt, "home-right-col");
+        close(right[0], left[0] + left[2] + HOME_COL_GAP);
+
         for window in [779.0 + sidebar, 360.0] {
             rt.set_viewport((window, 900.0), 1.0);
             settle(&mut rt);
@@ -3276,11 +3321,9 @@ mod tests {
             close(right[2], overview[2]);
             close(right[0], left[0]);
             close(right[1], left[1] + left[3] + SECTION_GAP);
-            for el in rt
-                .elements()
-                .into_iter()
-                .filter(|el| el.text.is_some() && el.path.contains("/home-overview/"))
-            {
+            for el in rt.elements().into_iter().filter(|el| {
+                !el.exiting && el.text.is_some() && el.path.contains("/home-overview/")
+            }) {
                 assert!(
                     el.rect[0] >= overview[0] - 1.0
                         && el.rect[0] + el.rect[2] <= overview[0] + overview[2] + 1.0,
@@ -3289,6 +3332,44 @@ mod tests {
                 );
             }
         }
+
+        rt.set_viewport((390.0, 1000.0), 1.0);
+        settle(&mut rt);
+        click(&mut rt, "sidebar-toggle");
+        click(&mut rt, "nav-people");
+        assert!(rt.state.page() == Page::People);
+        click(&mut rt, "sidebar-toggle");
+        assert!(rt.state.drawer_open.get());
+        click(&mut rt, "nav-home");
+        assert!(rt.state.page() == Page::Home && !rt.state.drawer_open.get());
+        check_sections(&rt, 390.0, 1000.0);
+        click(&mut rt, "sidebar-toggle");
+        assert!(rt.state.drawer_open.get());
+        check_sections(&rt, 390.0, 1000.0);
+        let [x, y, w, h] = rect(&rt, "nav-scrim");
+        let (x, y) = (x + w - 20.0, y + h / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(!rt.state.drawer_open.get());
+        check_sections(&rt, 390.0, 1000.0);
+
+        rt.set_viewport((390.0, 420.0), 1.0);
+        settle(&mut rt);
+        let last = rect(&rt, "home-new-memory");
+        assert!(last[1] + last[3] > rect(&rt, "ask-pill")[1]);
+        let [x, y, w, h] = rect(&rt, "home-scroll");
+        rt.wheel(x + w / 2.0, y + h / 2.0, -5000.0);
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let last = rect(&rt, "home-new-memory");
+        let ask = rect(&rt, "ask-pill");
+        assert!(
+            last[1] >= y && last[1] + last[3] <= ask[1],
+            "last {last:?}, Ask {ask:?}, scroll top {y}"
+        );
         isolated_process::acknowledge_pass();
     }
 
