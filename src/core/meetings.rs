@@ -418,7 +418,7 @@ fn digits(text: &str) -> Option<u64> {
     DIGIT_RUN.is_match(text).then_some(0)
 }
 
-fn parse_timed_line(raw: &str) -> Option<Line> {
+fn parse_timed_line_with_ms(raw: &str) -> Option<(Line, Option<u16>)> {
     let rest = raw.trim().strip_prefix('[')?;
     let close = rest.find("] ")?;
     let stamp = &rest[..close];
@@ -440,6 +440,20 @@ fn parse_timed_line(raw: &str) -> Option<Line> {
     {
         return None;
     }
+    let subsec_ms = fraction.and_then(|fraction| {
+        if !fraction.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let mut millis = 0u16;
+        for i in 0..3 {
+            millis = millis * 10
+                + fraction
+                    .as_bytes()
+                    .get(i)
+                    .map_or(0, |b| u16::from(b - b'0'));
+        }
+        Some(millis)
+    });
     let hours = digits(hours)?;
     let minutes = digits(minutes)?;
     let seconds_value = digits(seconds_part)?;
@@ -461,32 +475,45 @@ fn parse_timed_line(raw: &str) -> Option<Line> {
     } else {
         0
     };
-    Some(Line {
-        seconds: Some(timed_seconds),
-        at,
-        who: super::speakers::read_timed_label(who),
-        language: language.into(),
-        text: text.into(),
-    })
+    Some((
+        Line {
+            seconds: Some(timed_seconds),
+            at,
+            who: super::speakers::read_timed_label(who),
+            language: language.into(),
+            text: text.into(),
+        },
+        subsec_ms,
+    ))
 }
 
-pub fn parse_transcript(raw: &str) -> Vec<Line> {
-    let mut lines: Vec<Line> = Vec::new();
+pub(super) fn parse_transcript_with_ms(raw: &str) -> Vec<(Line, Option<u16>)> {
+    let mut lines: Vec<(Line, Option<u16>)> = Vec::new();
     for raw in raw.lines() {
-        if let Some(line) = parse_timed_line(raw) {
+        if let Some(line) = parse_timed_line_with_ms(raw) {
             lines.push(line);
         } else if !raw.trim().is_empty()
             && !raw.starts_with('#')
-            && let Some(last) = lines.last_mut()
+            && let Some((last, _)) = lines.last_mut()
         {
             last.text.push(' ');
             last.text.push_str(raw.trim());
         }
     }
     if lines.is_empty() {
-        return parse_untimed(raw);
+        return parse_untimed(raw)
+            .into_iter()
+            .map(|line| (line, None))
+            .collect();
     }
     lines
+}
+
+pub fn parse_transcript(raw: &str) -> Vec<Line> {
+    parse_transcript_with_ms(raw)
+        .into_iter()
+        .map(|(line, _)| line)
+        .collect()
 }
 
 fn untimed_label(line: &str) -> Option<(String, String, String)> {

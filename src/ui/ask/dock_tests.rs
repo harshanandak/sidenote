@@ -1976,6 +1976,55 @@ fn scoped_ask_stop_clear_poll_and_late_answer_isolation() {
 }
 
 #[test]
+fn project_ask_keeps_a_readable_token_and_fitting_placeholder() {
+    let _scoped = crate::test_paths::scoped();
+    let name = "Continental Maritime Logistics Platform Redesign 2026";
+    for width in [360.0, 1280.0] {
+        let mut state = State::new();
+        state.config.features.projects = true;
+        scene_agents(&mut state, ALL_AGENTS);
+        seed_scope_catalog(&mut state);
+        let id = "proj-atlas-111111";
+        state.areas.catalog.projects.get_mut(id).unwrap().name = name.into();
+        state.open_project_detail(Some(id.into()));
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (width, 900.0),
+            Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        settle(&mut rt);
+        let token = element(&rt, "ask-scope-token");
+        assert_eq!(
+            token.label.as_deref(),
+            Some(format!("Ask scope: {name}").as_str())
+        );
+        let text = format!("@{name}");
+        let prefix = format!("{}/", token.path);
+        let title = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                !e.exiting
+                    && e.path.starts_with(&prefix)
+                    && e.text.as_deref() == Some(text.as_str())
+            })
+            .unwrap();
+        assert!(title.rect[2] >= 110.0, "{width}: {:?}", title.rect);
+        assert!(token.rect[0] >= 0.0 && token.rect[0] + token.rect[2] <= width);
+        let expected = if width == 360.0 {
+            "Ask about this project".to_owned()
+        } else {
+            format!("Ask about {name}")
+        };
+        let (label, placeholder) = ask_field_a11y(&rt);
+        assert_eq!(label.as_deref(), Some(expected.as_str()));
+        assert_eq!(placeholder, Some(format!("\u{2009}{expected}")));
+    }
+}
+
+#[test]
 fn scoped_ask_defers_to_open_company_and_restores_on_close() {
     use sidenote::core::ask_scope::AskScope;
 
