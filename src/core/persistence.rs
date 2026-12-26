@@ -273,6 +273,13 @@ mod load_many_tests {
         assert!(actual[11].checked.contains("Conflict task"));
         assert!(actual[12].checked.is_empty());
 
+        let unsupported = store.load_many(["not-a-meeting"]);
+        assert_eq!(
+            unsupported[0].1.is_err(),
+            store.load("not-a-meeting").is_err()
+        );
+        assert!(unsupported[0].1.is_err());
+
         let invalid = store.load_many(["../bad"]);
         assert_eq!(invalid.len(), 1);
         assert!(invalid[0].1.is_err());

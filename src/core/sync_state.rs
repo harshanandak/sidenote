@@ -1941,7 +1941,8 @@ impl StoreIndex {
     }
 
     pub(super) fn may_exist(&self, store: &str) -> bool {
-        (self.has_preview && super::relay_preview::shared::domain(store).is_some())
+        !supported(store)
+            || (self.has_preview && super::relay_preview::shared::domain(store).is_some())
             || self.legacy_files.contains(&store_index_key(store))
             || self
                 .state_hashes
