@@ -53,6 +53,7 @@ pub fn nav_item(
         .role("button")
         .label(label.clone())
         .focusable(true)
+        .press_on_return()
         .cursor(Cursor::Pointer)
         .children(leading.map(icon_slot))
         .child(role.line(label, ink).grow(1.0).min_w(0.0))

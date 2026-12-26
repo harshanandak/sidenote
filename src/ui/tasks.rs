@@ -2084,6 +2084,7 @@ impl State {
             return;
         }
         self.tasks.keyboard = true;
+        tx.blur();
         self.tasks.set_cursor(&id, index);
         // A card past the first page is not drawn yet. Draw it, then scroll to it.
         self.reveal_card(&id, index);
@@ -4315,7 +4316,6 @@ fn source_link(s: &State, t: &TaskItem, p: Palette) -> El {
                     ),
             )
             .key("task-source-link")
-            .press_on_return()
             .label(format!("Open the annotation note: {title}"))
             .on_press(move |s: &mut State, _tx: &mut rune::Tx| {
                 s.open_annotation_step(reference.clone())
@@ -6516,6 +6516,39 @@ mod tests {
         drain_task_updates(&mut rt, hang_guard);
         assert!(!rt.state.tasks.store.load_overrides().unwrap().manual[0].done);
         assert!(rt.find("ttick-retry-manual/handmade-0").is_none());
+    }
+
+    #[test]
+    fn enter_opens_the_focused_task_until_the_cursor_moves() {
+        let mut rt = tasks_page();
+        rt.on_key = Some(super::super::on_key);
+        rt.update(|s, _| seed_manual_tasks(&mut s.tasks, &[("handmade", false), ("other", false)]));
+        rt.frame(0.0);
+        let rows = rt.state.tasks.visible_rows();
+        let title = format!("ttask-{}-0", rows[1].0);
+        rt.update(|_, tx| tx.focus(title.as_str(), true));
+        rt.frame(0.0);
+        assert!(task_element(&rt, &title).focused);
+        rt.key(rune::Key::Enter.into());
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.tasks.panel, Some(Panel::Task(rows[1].clone())));
+
+        rt.update(|s, tx| {
+            s.close_panel();
+            s.tasks.keyboard = false;
+            s.tasks.cursor = None;
+            tx.focus(title.as_str(), true);
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(task_element(&rt, &title).focused);
+        for key in [rune::Key::Down, rune::Key::Enter] {
+            rt.key(key.into());
+            rt.settle_all();
+            rt.frame(0.0);
+        }
+        assert_eq!(rt.state.tasks.panel, Some(Panel::Task(rows[0].clone())));
     }
 
     #[test]
