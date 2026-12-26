@@ -337,14 +337,17 @@ Required local gates for this change: `cargo fmt --all --check`,
 `cargo test --workspace --locked`, and
 `cargo test --workspace --locked --features asr-runtime`. Unit tests cover effective
 fields, status filters, Teams aliases/paging and typed-notes search/paging. Offscreen
-Settings scenes do not launch the desktop window. The `mcp-connect` scene is in
+Settings scenes do not launch the desktop window.
+Each `--scene` launch requires an isolated `--data-dir` to keep fixture writes out of your profile.
+
+The `mcp-connect` scene is in
 `src/ui/mod.rs`; render it directly with the headless exe flags, in light and dark
 and at the widths this section's receipts name:
 
 ```
-sidenote --scene mcp-connect --snap artifacts/mcp-connect-dark.png --tree artifacts/mcp-connect-dark.json --theme dark --size 1320x900
-sidenote --scene mcp-connect --snap artifacts/mcp-connect-light.png --theme light --size 1320x900
-sidenote --scene mcp-connect --snap artifacts/mcp-connect-560-dark.png --tree artifacts/mcp-connect-560-dark.json --theme dark --size 560x900
+sidenote --data-dir "$(mktemp -d)" --scene mcp-connect --snap artifacts/mcp-connect-dark.png --tree artifacts/mcp-connect-dark.json --theme dark --size 1320x900
+sidenote --data-dir "$(mktemp -d)" --scene mcp-connect --snap artifacts/mcp-connect-light.png --theme light --size 1320x900
+sidenote --data-dir "$(mktemp -d)" --scene mcp-connect --snap artifacts/mcp-connect-560-dark.png --tree artifacts/mcp-connect-560-dark.json --theme dark --size 560x900
 ```
 
 `tools/snap-set.py` wraps the same direct form for a named set of scenes.

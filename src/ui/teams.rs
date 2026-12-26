@@ -10,6 +10,7 @@ use super::{
     theme::Palette,
     widgets::{ButtonDisabled, hairline, pressable},
 };
+use crate::ui::kit::line_input::LineInput;
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row};
 use rune_kit::{Kit, TextInput};
 use sidenote::core;
@@ -260,7 +261,7 @@ pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
                     TextInput::new(&s.tasks.team_name)
                         .plain()
                         .placeholder("Example: Design")
-                        .on_edit(|s: &mut State| &mut s.tasks.team_name)
+                        .on_line_edit(|s: &mut State| &mut s.tasks.team_name)
                         .on_key(form_key)
                         .on_submit(|s: &mut State, _| save(s))
                         .disabled(s.edit_busy)
@@ -293,7 +294,7 @@ pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
             .placeholder("Find a member")
             .leading_icon(&icons::SEARCH)
             .leading_icon_size(icons::INLINE)
-            .on_edit(|s: &mut State| &mut s.people.team_editor.as_mut().unwrap().member_search)
+            .on_line_edit(|s: &mut State| &mut s.people.team_editor.as_mut().unwrap().member_search)
             .on_key(form_key)
             .height(Size::CONTROL)
             .build(k)
@@ -317,10 +318,11 @@ pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
             p.faint,
         ));
     }
-    for name in names.into_values().filter(|n| {
-        n.to_lowercase()
-            .contains(&editor.member_search.text.to_lowercase())
-    }) {
+    let query = core::normalize_search_text(&editor.member_search.text);
+    for name in names
+        .into_values()
+        .filter(|n| core::normalize_search_text(n).contains(&query))
+    {
         let selected = s
             .tasks
             .team_members
@@ -400,7 +402,7 @@ pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
                 TextInput::new(&s.tasks.team_aliases)
                     .plain()
                     .placeholder("Alex C = Alex Chen")
-                    .on_edit(|s: &mut State| &mut s.tasks.team_aliases)
+                    .on_list_edit(|s: &mut State| &mut s.tasks.team_aliases)
                     .on_key(form_key)
                     .on_submit(|s: &mut State, _| save(s))
                     .disabled(s.edit_busy)
@@ -610,7 +612,33 @@ pub fn section(s: &State, k: &Kit, p: Palette) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        time::Duration,
+    };
+
+    fn tap(rt: &mut rune::Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.frame(0.25);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn drain(rt: &mut rune::Runtime<State>) {
+        rt.update(|s, _| {
+            while s.edit_busy {
+                let event = s.events_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                s.apply_event(event);
+            }
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+    }
 
     #[test]
     fn team_editor_lists_domain_only_our_team_person() {
@@ -669,5 +697,172 @@ mod tests {
             labels.iter().any(|label| label.contains("Jordan Park")),
             "expected Jordan Park in team editor candidates, got {labels:?}"
         );
+    }
+
+    #[test]
+    fn pasted_team_aliases_save_as_separate_entries() {
+        crate::test_paths::isolate();
+        for (pasted, shown, pairs) in [
+            (
+                "Jord = Jordan Park\nSam R = Sam Rivera",
+                "Jord = Jordan Park, Sam R = Sam Rivera",
+                [("Jord", "Jordan Park"), ("Sam R", "Sam Rivera")],
+            ),
+            (
+                "Jord = Jordan Park\r\nSam R = Sam Rivera",
+                "Jord = Jordan Park, Sam R = Sam Rivera",
+                [("Jord", "Jordan Park"), ("Sam R", "Sam Rivera")],
+            ),
+            (
+                "JP = Jordan Park, SR = Sam Rivera",
+                "JP = Jordan Park, SR = Sam Rivera",
+                [("JP", "Jordan Park"), ("SR", "Sam Rivera")],
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut s = State::new();
+            s.config.features.people = true;
+            s.tasks.store = core::TaskStore::new(root.path().to_path_buf());
+            s.tasks.teams = core::Teams::default();
+            s.open_people();
+            open(&mut s, None);
+            s.tasks.team_name = TextEdit::new("Design");
+            s.tasks.team_members = TextEdit::new("Jordan Park, Sam Rivera");
+
+            let mut rt = rune::Runtime::with_text(
+                s,
+                crate::ui::view,
+                (1280.0, 900.0),
+                rune::Env::default(),
+                rune::text::TextSystem::new(
+                    crate::ui::theme::fonts(),
+                    (crate::ui::theme::SANS, "Inter Variable"),
+                ),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+
+            tap(&mut rt, "team-advanced");
+            tap(&mut rt, "team-aliases");
+            assert!(rt.state.tasks.team_aliases.focused);
+            rt.paste(pasted);
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(rt.state.tasks.team_aliases.text, shown);
+
+            tap(&mut rt, "team-save");
+            drain(&mut rt);
+
+            let want: BTreeMap<String, String> = pairs
+                .into_iter()
+                .map(|(a, m)| (a.to_string(), m.to_string()))
+                .collect();
+            assert_eq!(rt.state.tasks.teams_notice.as_deref(), Some("Teams saved"));
+            assert_eq!(rt.state.tasks.teams.teams[0].aliases, want);
+            let on_disk = core::TaskStore::new(root.path().to_path_buf())
+                .load_teams()
+                .unwrap();
+            assert_eq!(on_disk.teams[0].aliases, want);
+        }
+    }
+
+    #[test]
+    fn pasting_member_name_after_equals_in_edit_team_saves_alias() {
+        crate::test_paths::isolate();
+        for newline in ["\n", "\r\n"] {
+            let root = tempfile::tempdir().unwrap();
+            let store = core::TaskStore::new(root.path().to_path_buf());
+            let existing = core::Team {
+                id: "northwind-design".into(),
+                name: "Northwind".into(),
+                members: vec!["Sam Rivera".into(), "Priya Shah".into()],
+                aliases: BTreeMap::new(),
+            };
+            let teams = core::Teams {
+                teams: vec![existing.clone()],
+            };
+            store.save_teams(&teams).unwrap();
+
+            let mut s = State::new();
+            s.config.features.people = true;
+            s.tasks.store = store;
+            s.tasks.teams = teams;
+            s.open_people();
+            open(&mut s, Some(existing));
+
+            let mut rt = rune::Runtime::with_text(
+                s,
+                crate::ui::view,
+                (1280.0, 900.0),
+                rune::Env::default(),
+                rune::text::TextSystem::new(
+                    crate::ui::theme::fonts(),
+                    (crate::ui::theme::SANS, "Inter Variable"),
+                ),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+
+            tap(&mut rt, "team-advanced");
+            tap(&mut rt, "team-aliases");
+            assert!(rt.state.tasks.team_aliases.focused);
+            rt.key(Key::Text("Sammy = ".into()).into());
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(rt.state.tasks.team_aliases.text, "Sammy = ");
+
+            rt.paste(format!("Sam Rivera{newline}"));
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(rt.state.tasks.team_aliases.text, "Sammy = Sam Rivera");
+
+            rt.key(Key::Text(", Pri = ".into()).into());
+            rt.paste(format!("Priya Shah{newline}"));
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(
+                rt.state.tasks.team_aliases.text,
+                "Sammy = Sam Rivera, Pri = Priya Shah"
+            );
+
+            tap(&mut rt, "team-save");
+            drain(&mut rt);
+
+            let want = BTreeMap::from([
+                (String::from("Sammy"), String::from("Sam Rivera")),
+                (String::from("Pri"), String::from("Priya Shah")),
+            ]);
+            assert_eq!(rt.state.tasks.teams_notice.as_deref(), Some("Teams saved"));
+            assert_eq!(rt.state.tasks.teams.teams[0].aliases, want);
+            let on_disk = core::TaskStore::new(root.path().to_path_buf())
+                .load_teams()
+                .unwrap();
+            assert_eq!(on_disk.teams[0].aliases, want);
+        }
+    }
+
+    #[test]
+    fn member_search_finds_a_person_by_the_name_shown() {
+        let _scoped = crate::test_paths::scoped();
+        for name in ["Jordan\nPark", "Jordan\r\nPark", "Jordan  Park"] {
+            let mut s = State::new();
+            s.config.features.people = true;
+            s.open_people();
+            open(&mut s, None);
+            s.tasks.teams.teams = vec![core::Team {
+                id: "design".into(),
+                name: "Design".into(),
+                members: vec![name.into(), "Riley Stone".into()],
+                aliases: BTreeMap::new(),
+            }];
+            s.people.team_editor.as_mut().unwrap().member_search = TextEdit::new("jordan  park");
+            let mut rt =
+                rune::Runtime::new(s, crate::ui::view, (1280.0, 900.0), rune::Env::default());
+            rt.settle_all();
+            rt.frame(0.0);
+            let key = |name: &str| format!("team-member-{}", core::people::key(name));
+            assert!(rt.find(&key(name)).is_some(), "{name:?}");
+            assert!(rt.find(&key("Riley Stone")).is_none(), "{name:?}");
+        }
     }
 }

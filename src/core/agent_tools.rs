@@ -127,7 +127,7 @@ impl Catalog {
                     self.projects
                         .projects
                         .iter()
-                        .any(|known| self.projects.resolve(known).eq_ignore_ascii_case(p))
+                        .any(|known| super::is_project(&self.projects.resolve(known), p))
                 })
         })
     }

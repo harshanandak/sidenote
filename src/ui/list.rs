@@ -13,6 +13,7 @@ use super::{
         state::empty_state,
     },
 };
+use crate::ui::kit::line_input::LineInput;
 use rune::{Align, El, Key, Side, Span, TextEdit, TextStyle, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::{
@@ -61,17 +62,12 @@ fn source_name(source: SearchSource) -> &'static str {
 }
 
 pub(super) fn snippet(hit: &SearchHit, p: Palette) -> El {
+    let (text, matches) = flat_ranges(&hit.snippet.text, &hit.snippet.matches);
     col()
         .mt(4.0)
         .gap(1.0)
         .child(roles::CAPTION.wrap(source_name(hit.source), p.faint))
-        .child(highlighted(
-            &hit.snippet.text,
-            &hit.snippet.matches,
-            roles::SMALL,
-            p.soft,
-            p.hit,
-        ))
+        .child(highlighted(&text, &matches, roles::SMALL, p.soft, p.hit))
 }
 
 /// The matching line under a row's title. A match in the title itself is already on the row.
@@ -80,10 +76,9 @@ fn row_snippet(hit: &SearchHit, p: Palette) -> Option<El> {
         return None;
     }
     let lead = format!("{}: ", source_name(hit.source));
-    let spans: Vec<Span> = hit
-        .snippet
-        .matches
-        .iter()
+    let (text, matches) = flat_ranges(&hit.snippet.text, &hit.snippet.matches);
+    let spans: Vec<Span> = matches
+        .into_iter()
         .map(|r| {
             Span::new(r.start + lead.len(), r.end + lead.len())
                 .weight(600.0)
@@ -92,7 +87,7 @@ fn row_snippet(hit: &SearchHit, p: Palette) -> Option<El> {
         .collect();
     Some(
         roles::SMALL
-            .line(format!("{lead}{}", hit.snippet.text), p.soft)
+            .line(format!("{lead}{text}"), p.soft)
             .spans(spans),
     )
 }
@@ -130,7 +125,7 @@ fn search_box(s: &State, k: &Kit, p: Palette) -> El {
         .plain()
         .placeholder("Search notes")
         .label("Search notes")
-        .on_edit(|s: &mut State| &mut s.search)
+        .on_line_edit(|s: &mut State| &mut s.search)
         .on_change(|s: &mut State, _| s.on_search_changed())
         .on_key(search_key)
         .height(Size::ICON_BUTTON)
@@ -342,8 +337,123 @@ fn row_avatar(name: &str, overlap: bool, ring: rune::Color, p: Palette) -> El {
 }
 
 /// Saved text on one line: line breaks and runs of spaces become single spaces.
-fn flat(s: &str) -> String {
+pub(super) fn flat(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+pub(super) const BROKEN_TITLES: [&str; 2] = ["Supplier\ncatch up", "Supplier\r\ncatch up"];
+#[cfg(test)]
+pub(super) const TITLED_MEETING: &str = "1800000000000-1";
+
+/// Draws `view` with a saved meeting title that has a line break, and checks that every text and
+/// label is on one line, that `want` is among them, and that the saved title is unchanged.
+#[cfg(test)]
+pub(super) fn assert_titles_on_one_line(
+    want: &[&str],
+    setup: impl Fn(&mut State),
+    view: fn(&State, &mut rune::Cx<State>) -> El,
+) {
+    use chrono::TimeZone;
+
+    let _scoped = crate::test_paths::scoped();
+    for raw in BROKEN_TITLES {
+        let mut state = State::new();
+        let mut meeting = super::perf_meeting(
+            TITLED_MEETING.into(),
+            raw.into(),
+            chrono::Local
+                .with_ymd_and_hms(2026, 11, 12, 9, 0, 0)
+                .unwrap(),
+            serde_json::from_value(serde_json::json!({
+                "title": "Supplier",
+                "topics": [{
+                    "title": "Plan",
+                    "points": [{"type": "decided", "text": "Ship on Friday"}]
+                }],
+                "todo": [
+                    {"task": "Send the quote", "owner": "Avery"},
+                    {"task": "Send the quote", "owner": "Avery"}
+                ]
+            }))
+            .unwrap(),
+        );
+        meeting.diary_title = raw.into();
+        state.meetings = vec![meeting];
+        let tasks = &mut state.tasks;
+        tasks.all = core::build_tasks(
+            &state.meetings,
+            &tasks.pipeline,
+            &tasks.projects,
+            &tasks.overrides,
+            &tasks.checked,
+        );
+        tasks.items = tasks.all.clone();
+        tasks.items_changed();
+        setup(&mut state);
+        let mut rt = rune::Runtime::with_text(
+            state,
+            view,
+            (900.0, 2000.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(
+                super::theme::fonts(),
+                (super::theme::SANS, "Inter Variable"),
+            ),
+        );
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let shown: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .flat_map(|e| [e.text, e.label, e.help, e.accessible_name])
+            .flatten()
+            .collect();
+        for text in &shown {
+            assert!(!text.contains(['\n', '\r']), "{raw:?} drew {text:?}");
+        }
+        for text in want {
+            assert!(
+                shown.iter().any(|s| s == text),
+                "{raw:?} is missing {text:?} in {shown:?}"
+            );
+        }
+        assert_eq!(rt.state.meetings[0].title, raw);
+    }
+}
+
+pub(super) fn flat_ranges(
+    s: &str,
+    ranges: &[std::ops::Range<usize>],
+) -> (String, Vec<std::ops::Range<usize>>) {
+    let mut out = String::with_capacity(s.len());
+    let mut map = vec![0; s.len() + 1];
+    let mut space = false;
+    for (i, ch) in s.char_indices() {
+        let pos = if ch.is_whitespace() {
+            space |= !out.is_empty();
+            out.len()
+        } else {
+            if std::mem::take(&mut space) {
+                out.push(' ');
+            }
+            let at = out.len();
+            out.push(ch);
+            at
+        };
+        map[i..i + ch.len_utf8()].fill(pos);
+    }
+    map[s.len()] = out.len();
+    let mapped = ranges
+        .iter()
+        .filter_map(|r| {
+            let (a, b) = (map[r.start.min(s.len())], map[r.end.min(s.len())]);
+            (a < b).then_some(a..b)
+        })
+        .collect();
+    (out, mapped)
 }
 
 /// Compact avatar stack: up to 3 initial circles and "+n" for the rest.
@@ -584,7 +694,7 @@ fn home_row(
         let tasks_only = matches!(job.request, Some(Request::SortAgain | Request::RedoTasks));
         match job.state {
             _ if tasks_only || job.waiting_for_transcript() => super::notes_status::list_label(job),
-            JobState::Queued | JobState::Running => Some("Writing the summary now."),
+            JobState::Running => Some("Writing the summary now."),
             JobState::BackendError {
                 next_try_ms: None, ..
             } => Some("Summary failed."),
@@ -608,12 +718,13 @@ fn home_row(
     let project = row_project(s, &m.id, p);
     let device = m.device.as_deref().map(|d| format!("from {d}"));
 
+    let title = flat(&m.title);
     let mut text_col =
         col()
             .grow(1.0)
             .min_w(0.0)
             .gap(2.0)
-            .child(row_line(flat(&m.title), ROW_TITLE, p.ink));
+            .child(row_line(title.as_str(), ROW_TITLE, p.ink));
     if let Some(status) = status {
         text_col = text_col.child(roles::META.wrap(
             status.to_owned(),
@@ -648,8 +759,7 @@ fn home_row(
     };
     let main = pressable(row().items_center().child(text_col))
         .key(format!("meeting-{}", m.id))
-        .press_on_return()
-        .label(&m.title)
+        .label(title)
         .grow(1.0)
         .min_w(0.0)
         .on_press(open.clone());
@@ -696,7 +806,7 @@ fn home_row(
             )
             .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 if setup {
-                    s.open_ai_notes();
+                    s.open_ai_notes_from_page(tx);
                 } else if needs_page {
                     s.select(&id, tx);
                 } else {
@@ -794,7 +904,6 @@ fn annotation_row(
     };
     let main = pressable(row().items_center().child(text_col))
         .key(format!("note-{catalog_id}"))
-        .press_on_return()
         .label(&note.title)
         .grow(1.0)
         .min_w(0.0)
@@ -1662,7 +1771,7 @@ mod tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: title.to_lowercase(),
+            search: title.to_lowercase().into(),
         }
     }
 
@@ -1845,14 +1954,23 @@ mod tests {
     }
 
     #[test]
-    fn writing_summary_rows_read_writing_the_summary_now() {
-        for raw in [r#"{"state":"running"}"#, r#"{"state":"queued"}"#] {
+    fn writing_the_summary_now_shows_only_on_running_rows() {
+        for (raw, expected) in [
+            (r#"{"state":"running"}"#, "Writing the summary now."),
+            (r#"{"state":"queued"}"#, "Summary queued"),
+            (
+                r#"{"state":"queued","message":"waiting for recording recovery"}"#,
+                "Waiting for the transcript",
+            ),
+        ] {
             let rt = summary_job_home(raw);
             let elements = rt.elements();
-            assert!(
+            assert!(elements.iter().any(|e| e.text.as_deref() == Some(expected)));
+            assert_eq!(
                 elements
                     .iter()
-                    .any(|e| e.text.as_deref() == Some("Writing the summary now."))
+                    .any(|e| e.text.as_deref() == Some("Writing the summary now.")),
+                raw.contains("running")
             );
             assert!(
                 !elements
@@ -2259,6 +2377,30 @@ mod tests {
             );
         }
         assert!(texts.contains(&"from Pixel 9"));
+    }
+
+    #[test]
+    fn pasted_lines_find_the_note_with_those_words() {
+        crate::test_paths::isolate();
+        for newline in ["\n", "\r\n"] {
+            let mut meetings = solo_meeting();
+            meetings.push(synthetic_meeting("1793955600000-2", "Design sync"));
+            let mut rt = render_home(home_state(meetings), 1334.0);
+            settle(&mut rt);
+            assert_eq!(rt.state.row_count(), 2);
+            rt.update(|s, _| s.search.focused = true);
+            rt.frame(0.0);
+
+            rt.paste(["Design", "sync"].join(newline));
+            settle(&mut rt);
+
+            assert_eq!(rt.state.search.text, "Design sync");
+            assert_eq!(rt.state.row_count(), 1);
+            assert_eq!(
+                rt.state.row_at(0).unwrap().row_key(&rt.state.meetings),
+                "meeting-1793955600000-2"
+            );
+        }
     }
 
     #[test]
@@ -2690,6 +2832,834 @@ mod tests {
     #[test]
     fn escape_returns_focus_to_the_opening_notes_row() {
         assert_notes_focus_returns(|rt| key(rt, Key::Escape));
+    }
+
+    #[test]
+    fn day_meetings_have_one_back_and_keep_the_open_day_until_it_disappears() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::{diary, nav::Page};
+        let mut state = home_state(solo_meeting());
+        state.config.features.daily_check = true;
+        state.config.features.memory = true;
+        let now = chrono::Local::now();
+        let date = now.date_naive();
+        state.meetings[0].started = Some(now);
+        let part = diary::part_key(date, diary::Part::Outcomes);
+        let mut rt = render_home(state, 1320.0);
+        for page in [Page::Home, Page::Check] {
+            rt.update(|s, _| {
+                s.go_home();
+                s.check_open = page == Page::Check;
+                s.check.diary_selected = Some(date);
+                s.check.open_parts.insert(part.clone());
+                s.check.shown = 30;
+            });
+            settle(&mut rt);
+            for removed in [false, true] {
+                rt.update(|s, tx| {
+                    s.open_check_citation("1793955600000-1", format!("diary-{date}"), tx)
+                });
+                settle(&mut rt);
+                assert!(rt.find("back-to-summary").is_none());
+                if removed {
+                    rt.update(|s, _| s.meetings[0].started = None);
+                }
+                tap(&mut rt, "meeting-back");
+                assert!(rt.state.page() == if removed { Page::Meetings } else { page });
+                assert_eq!(rt.state.check.diary_selected, Some(date));
+                assert!(rt.state.check.open_parts.contains(&part));
+                assert_eq!(rt.state.check.shown, 30);
+            }
+            rt.update(|s, _| s.meetings[0].started = Some(now));
+        }
+        rt.update(|s, tx| s.open_notes_row("1793955600000-1", tx));
+        settle(&mut rt);
+        tap(&mut rt, "meeting-back");
+        assert!(rt.state.page() == Page::Meetings);
+        assert!(rt.state.selected.is_none());
+    }
+
+    #[test]
+    fn home_today_meeting_shows_one_back_button_and_reopens_the_same_day() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::nav::Page;
+        let mut state = home_state(solo_meeting());
+        state.config.features.daily_check = true;
+        state.config.features.memory = true;
+        let now = chrono::Local::now();
+        let date = now.date_naive();
+        state.meetings[0].started = Some(now);
+        state.go_home();
+        state.check.diary_selected = Some(date);
+        let mut rt = render_home(state, 1320.0);
+        settle(&mut rt);
+        for (page, row, back_label) in [
+            (Page::Home, "home-today-1793955600000-1", "Back to Home"),
+            (
+                Page::Check,
+                "diary-meeting-1793955600000-1",
+                "Back to Diary",
+            ),
+        ] {
+            rt.update(|s, _| {
+                s.go_home();
+                s.check_open = page == Page::Check;
+                s.check.diary_selected = Some(date);
+            });
+            settle(&mut rt);
+            tap(&mut rt, row);
+            assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-1"));
+            assert!(rt.find("back-to-summary").is_none());
+            let visible: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).collect();
+            let back_buttons: Vec<_> = visible
+                .iter()
+                .filter(|e| {
+                    e.label
+                        .as_deref()
+                        .is_some_and(|label| label.contains("Back to"))
+                        || e.text
+                            .as_deref()
+                            .is_some_and(|text| text.contains("Back to"))
+                })
+                .collect();
+            assert_eq!(back_buttons.len(), 1);
+            assert_eq!(back_buttons[0].key.as_deref(), Some("meeting-back"));
+            assert_eq!(back_buttons[0].label.as_deref(), Some(back_label));
+            tap(&mut rt, "meeting-back");
+            assert!(rt.state.page() == page);
+            assert!(rt.state.selected.is_none());
+            assert!(rt.find(row).is_some());
+            assert_eq!(rt.state.check.diary_selected, Some(date));
+        }
+    }
+
+    #[test]
+    fn ask_settings_keep_where_the_meeting_was_opened_from() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::nav::Page;
+        let mut state = home_state(solo_meeting());
+        state.config.features.daily_check = true;
+        state.config.features.memory = true;
+        let now = chrono::Local::now();
+        state.meetings[0].started = Some(now);
+        state.go_home();
+        state.check.diary_selected = Some(now.date_naive());
+        let mut rt = render_home(state, 1320.0);
+        settle(&mut rt);
+        tap(&mut rt, "home-today-1793955600000-1");
+        rt.update(|s, _| s.open_connection_settings());
+        settle(&mut rt);
+        assert!(rt.state.on_hex());
+        tap(&mut rt, "settings-back");
+        settle(&mut rt);
+        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-1"));
+        tap(&mut rt, "meeting-back");
+        assert!(rt.state.page() == Page::Home);
+        assert!(rt.state.selected.is_none());
+    }
+
+    fn settings_and_back(rt: &mut rune::Runtime<State>) {
+        rt.update(|s, _| s.open_hex());
+        settle(rt);
+        assert!(rt.state.on_hex());
+        tap(rt, "settings-back");
+        assert!(!rt.state.on_hex());
+    }
+
+    fn scroll_y(rt: &rune::Runtime<State>, key: &str) -> f64 {
+        rt.scroll_offset_f64(key).unwrap().1
+    }
+
+    /// Two long meetings that need an AI tool, with the first scrolled to its setup button.
+    fn meeting_scrolled_to_its_setup() -> rune::Runtime<State> {
+        let mut state = turn_on_summary_state();
+        state.meetings[0].summary.topics = (0..20)
+            .map(|topic| core::Topic {
+                title: format!("Northwind topic {topic}"),
+                points: (0..4)
+                    .map(|_| core::Point {
+                        text: "Contoso and Fabrikam agreed the next delivery.".into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+            })
+            .collect();
+        let mut other = state.meetings[0].clone();
+        other.id = "1793955600000-2".into();
+        state.meetings.push(other);
+        state.refresh_list();
+        let mut rt = render_home(state, 1320.0);
+        settle(&mut rt);
+        tap(&mut rt, "meeting-1793955600000-1");
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("meeting-scroll"));
+        settle(&mut rt);
+        assert!(scroll_y(&rt, "meeting-scroll") > 0.0);
+        rt
+    }
+
+    #[test]
+    fn summary_setup_back_returns_to_where_the_meeting_was_scrolled() {
+        let mut rt = meeting_scrolled_to_its_setup();
+        let before = scroll_y(&rt, "meeting-scroll");
+        tap(&mut rt, "notes-state-setup");
+        assert!(rt.state.on_hex());
+        tap(&mut rt, "settings-back");
+        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-1"));
+        let after = scroll_y(&rt, "meeting-scroll");
+        assert!((after - before).abs() <= 1.0, "{after} is not {before}");
+    }
+
+    #[test]
+    fn summary_setup_scroll_is_not_used_for_another_meeting() {
+        let mut rt = meeting_scrolled_to_its_setup();
+        tap(&mut rt, "notes-state-setup");
+        assert!(rt.state.on_hex());
+        rt.update(|s, tx| s.select("1793955600000-2", tx));
+        settle(&mut rt);
+        assert_eq!(scroll_y(&rt, "meeting-scroll"), 0.0);
+        settings_and_back(&mut rt);
+        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-2"));
+        assert_eq!(scroll_y(&rt, "meeting-scroll"), 0.0);
+    }
+
+    #[test]
+    fn summary_setup_back_returns_to_where_the_notes_list_was_scrolled() {
+        crate::test_paths::isolate();
+        for (card, offset) in [(true, 40.0), (false, 120.0)] {
+            let meetings = (0..50)
+                .map(|i| synthetic_meeting(&format!("1793955600000-{i}"), "Northwind standup"))
+                .collect();
+            let mut state = home_state(meetings);
+            state.ai_notes.settings = card.then(Default::default);
+            let mut rt = render_home(state, 1320.0);
+            settle(&mut rt);
+            rt.update(|_, tx| tx.scroll_to_instant("list-scroll", 0.0, offset));
+            settle(&mut rt);
+            let before = scroll_y(&rt, "list-scroll");
+            assert!(before > 0.0);
+            let button = if card {
+                "today-notes-setup".to_owned()
+            } else {
+                rt.elements()
+                    .into_iter()
+                    .filter(|e| !e.exiting && (300.0..600.0).contains(&e.rect[1]))
+                    .filter_map(|e| e.key)
+                    .find(|key| key.starts_with("notes-list-action-"))
+                    .unwrap()
+            };
+            tap(&mut rt, &button);
+            assert!(rt.state.on_hex(), "{button}");
+            tap(&mut rt, "settings-back");
+            assert!(rt.state.page() == crate::ui::nav::Page::Meetings);
+            let after = scroll_y(&rt, "list-scroll");
+            assert!((after - before).abs() <= 1.0, "{after} is not {before}");
+        }
+    }
+
+    #[test]
+    fn settings_back_returns_to_the_open_company_or_the_company_list() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::nav::Page;
+        let mut state = home_state(solo_meeting());
+        state.config.features.people = true;
+        state
+            .tasks
+            .store
+            .update_org("northwind-co", |org| org.name = "Northwind Co".into())
+            .unwrap();
+        state.orgs = state.tasks.store.orgs_snapshot().unwrap();
+        state.open_company(Some("northwind-co".into()));
+        state.companies.tab = 1;
+        let mut rt = render_home(state, 1320.0);
+        settle(&mut rt);
+        rt.update(|s, _| s.question = rune::TextEdit::new("Company question"));
+
+        settings_and_back(&mut rt);
+        assert!(rt.state.page() == Page::Companies);
+        assert_eq!(rt.state.companies.selected.as_deref(), Some("northwind-co"));
+        assert_eq!(rt.state.companies.tab, 1);
+        assert_eq!(rt.state.question.text, "Company question");
+        assert!(rt.find("company-title").is_some());
+
+        rt.update(|s, _| s.open_hex());
+        settle(&mut rt);
+        rt.update(|s, _| {
+            s.tasks
+                .store
+                .update_org("northwind-co", |org| org.archived = true)
+                .unwrap();
+            s.orgs = s.tasks.store.orgs_snapshot().unwrap();
+        });
+        tap(&mut rt, "settings-back");
+        assert!(rt.state.page() == Page::Companies);
+        assert!(rt.state.companies.selected.is_none());
+        assert!(rt.find("companies-title").is_some());
+    }
+
+    const COMPANY: &str = "company-northwind-co";
+
+    /// The company list with Northwind Co and Contoso.
+    fn companies_page() -> rune::Runtime<State> {
+        let mut state = home_state(solo_meeting());
+        state.config.features.people = true;
+        for (id, name) in [("northwind-co", "Northwind Co"), ("contoso", "Contoso")] {
+            state
+                .tasks
+                .store
+                .update_org(id, |org| org.name = name.into())
+                .unwrap();
+        }
+        state.orgs = state.tasks.store.orgs_snapshot().unwrap();
+        state.open_company(None);
+        let mut rt = render_home(state, 1320.0);
+        settle(&mut rt);
+        rt
+    }
+
+    fn company_list_through_home(rt: &mut rune::Runtime<State>) {
+        for key in [
+            "nav-home",
+            "nav-people",
+            "settings-tab-1",
+            "people-companies",
+        ] {
+            tap(rt, key);
+        }
+        assert!(rt.find("companies-title").is_some());
+    }
+
+    fn type_into(rt: &mut rune::Runtime<State>, key: &str, text: &str) {
+        tap(rt, key);
+        rt.ime(rune::Ime::Commit(text.into()));
+        settle(rt);
+    }
+
+    fn finish_company_save(rt: &mut rune::Runtime<State>) {
+        rt.update(|s, _| {
+            while s.edit_busy {
+                let event = s
+                    .events_rx
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                s.apply_event(event);
+            }
+        });
+        settle(rt);
+    }
+
+    fn company_form_open(rt: &rune::Runtime<State>) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("company-editor"))
+    }
+
+    #[test]
+    fn company_form_text_is_still_there_after_settings_or_home() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = companies_page();
+        tap(&mut rt, COMPANY);
+        tap(&mut rt, "company-more");
+        type_into(&mut rt, "company-notes", "Call on Monday");
+
+        settings_and_back(&mut rt);
+        assert!(company_form_open(&rt));
+        assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+        assert_eq!(rt.state.companies.name.text, "Northwind Co");
+        tap(&mut rt, "company-more");
+        assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+
+        company_list_through_home(&mut rt);
+        assert!(!company_form_open(&rt));
+        tap(&mut rt, COMPANY);
+        assert!(company_form_open(&rt));
+        assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+        assert!(rt.state.orgs.orgs["northwind-co"].data.notes.is_empty());
+    }
+
+    #[test]
+    fn saving_kept_company_text_leaves_fields_changed_elsewhere_alone() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = companies_page();
+        tap(&mut rt, COMPANY);
+        tap(&mut rt, "company-more");
+        type_into(&mut rt, "company-notes", "Call on Monday");
+        rt.update(|s, _| s.open_hex());
+        settle(&mut rt);
+        rt.update(|s, _| {
+            let store = &s.tasks.store;
+            store
+                .update_org("northwind-co", |org| {
+                    org.name = "Northwind Group".into();
+                    org.instructions = "Use full names".into();
+                })
+                .unwrap();
+            s.orgs = store.orgs_snapshot().unwrap();
+        });
+        tap(&mut rt, "settings-back");
+        assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+        tap(&mut rt, "company-save");
+        finish_company_save(&mut rt);
+        let saved = &rt.state.orgs.orgs["northwind-co"].data;
+        assert_eq!(saved.notes, "Call on Monday");
+        assert_eq!(saved.name, "Northwind Group");
+        assert_eq!(saved.instructions, "Use full names");
+    }
+
+    #[test]
+    fn a_name_another_company_took_meanwhile_blocks_only_a_changed_name() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = companies_page();
+        tap(&mut rt, COMPANY);
+        tap(&mut rt, "company-more");
+        type_into(&mut rt, "company-notes", "Call on Monday");
+        rt.update(|s, _| s.open_hex());
+        settle(&mut rt);
+        rt.update(|s, _| {
+            let store = &s.tasks.store;
+            for (id, name) in [
+                ("northwind-co", "Northwind Group"),
+                ("contoso", "Northwind Co"),
+            ] {
+                store.update_org(id, |org| org.name = name.into()).unwrap();
+            }
+            s.orgs = store.orgs_snapshot().unwrap();
+        });
+        tap(&mut rt, "settings-back");
+        assert_eq!(rt.state.companies.name.text, "Northwind Co");
+        tap(&mut rt, "company-save");
+        assert_eq!(rt.state.companies.notice, None);
+        finish_company_save(&mut rt);
+        let saved = &rt.state.orgs.orgs["northwind-co"].data;
+        assert_eq!(saved.notes, "Call on Monday");
+        assert_eq!(saved.name, "Northwind Group");
+
+        tap(&mut rt, "company-more");
+        rt.update(|s, _| s.companies.name = rune::TextEdit::new("Northwind Co"));
+        tap(&mut rt, "company-save");
+        let notice = rt.state.companies.notice.as_deref().unwrap_or_default();
+        assert!(notice.contains("belongs to"), "{notice}");
+        let name = &rt.state.orgs.orgs["northwind-co"].data.name;
+        assert_eq!(name, "Northwind Group");
+    }
+
+    #[test]
+    fn add_company_text_is_still_there_after_settings_or_home() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = companies_page();
+        tap(&mut rt, "company-add");
+        type_into(&mut rt, "company-name", "Fabrikam");
+
+        settings_and_back(&mut rt);
+        assert!(company_form_open(&rt));
+        assert_eq!(rt.state.companies.name.text, "Fabrikam");
+        tap(&mut rt, "company-add");
+        assert_eq!(rt.state.companies.name.text, "Fabrikam");
+
+        company_list_through_home(&mut rt);
+        assert!(company_form_open(&rt));
+        assert_eq!(rt.state.companies.name.text, "Fabrikam");
+        assert_eq!(rt.state.orgs.orgs.len(), 2);
+    }
+
+    #[test]
+    fn company_form_text_stays_with_its_own_company() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = companies_page();
+        tap(&mut rt, COMPANY);
+        tap(&mut rt, "company-more");
+        type_into(&mut rt, "company-notes", "Northwind only");
+
+        company_list_through_home(&mut rt);
+        tap(&mut rt, "company-add");
+        assert!(rt.state.companies.notes.text.is_empty());
+        type_into(&mut rt, "company-name", "Fabrikam");
+
+        company_list_through_home(&mut rt);
+        tap(&mut rt, "company-contoso");
+        assert!(!company_form_open(&rt));
+        tap(&mut rt, "company-more");
+        assert_eq!(rt.state.companies.name.text, "Contoso");
+        assert!(rt.state.companies.notes.text.is_empty());
+        type_into(&mut rt, "company-notes", "Contoso only");
+        tap(&mut rt, "company-save");
+        finish_company_save(&mut rt);
+        assert!(!company_form_open(&rt));
+
+        company_list_through_home(&mut rt);
+        assert_eq!(rt.state.companies.name.text, "Fabrikam");
+        tap(&mut rt, COMPANY);
+        assert!(company_form_open(&rt));
+        assert_eq!(rt.state.companies.notes.text, "Northwind only");
+        tap(&mut rt, "company-save");
+        finish_company_save(&mut rt);
+        let orgs = &rt.state.orgs.orgs;
+        assert_eq!(orgs["northwind-co"].data.notes, "Northwind only");
+        assert_eq!(orgs["contoso"].data.notes, "Contoso only");
+        assert_eq!(orgs.len(), 2);
+    }
+
+    #[test]
+    fn unchanged_and_cancelled_company_forms_stay_closed() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = companies_page();
+        for (row, open, field) in [
+            (None, "company-add", "company-name"),
+            (Some(COMPANY), "company-more", "company-notes"),
+        ] {
+            for cancel in [false, true] {
+                if let Some(row) = row {
+                    tap(&mut rt, row);
+                }
+                tap(&mut rt, open);
+                assert!(company_form_open(&rt));
+                if cancel {
+                    type_into(&mut rt, field, "Not wanted");
+                    settings_and_back(&mut rt);
+                    assert!(company_form_open(&rt));
+                    tap(&mut rt, "company-cancel");
+                }
+                settings_and_back(&mut rt);
+                assert!(!company_form_open(&rt), "{open} {cancel}");
+                company_list_through_home(&mut rt);
+                assert!(!company_form_open(&rt), "{open} {cancel}");
+                if let Some(row) = row {
+                    tap(&mut rt, row);
+                    assert!(!company_form_open(&rt), "{open} {cancel}");
+                }
+                tap(&mut rt, open);
+                assert!(rt.state.companies.notes.text.is_empty());
+                assert_ne!(rt.state.companies.name.text, "Not wanted");
+                tap(&mut rt, "company-cancel");
+                company_list_through_home(&mut rt);
+            }
+        }
+    }
+
+    #[test]
+    fn a_saved_company_form_stays_closed_even_when_left_while_saving() {
+        let _scoped = crate::test_paths::scoped();
+        for leave_first in [false, true] {
+            let mut rt = companies_page();
+            tap(&mut rt, COMPANY);
+            tap(&mut rt, "company-more");
+            type_into(&mut rt, "company-notes", "Saved ");
+            tap(&mut rt, "company-save");
+            assert!(rt.state.edit_busy);
+            if leave_first {
+                company_list_through_home(&mut rt);
+            }
+            finish_company_save(&mut rt);
+            if !leave_first {
+                settings_and_back(&mut rt);
+                assert!(!company_form_open(&rt));
+                company_list_through_home(&mut rt);
+            }
+            tap(&mut rt, COMPANY);
+            assert!(!company_form_open(&rt), "{leave_first}");
+            let saved = rt.state.orgs.orgs["northwind-co"].data.notes.clone();
+            assert!(saved.contains("Saved"));
+            tap(&mut rt, "company-more");
+            assert_eq!(rt.state.companies.notes.text, saved);
+        }
+    }
+
+    #[test]
+    fn text_for_a_company_deleted_or_merged_while_away_is_not_put_on_another() {
+        let _scoped = crate::test_paths::scoped();
+        for merged in [true, false] {
+            let mut rt = companies_page();
+            let gone = if merged { "northwind-co" } else { "contoso" };
+            tap(&mut rt, &format!("company-{gone}"));
+            tap(&mut rt, "company-more");
+            type_into(&mut rt, "company-notes", "Old company");
+            rt.update(|s, _| s.open_hex());
+            settle(&mut rt);
+            rt.update(|s, _| {
+                let store = &s.tasks.store;
+                if merged {
+                    store.merge_orgs(gone, "contoso").unwrap();
+                } else {
+                    store.update_org(gone, |org| org.archived = true).unwrap();
+                }
+                s.orgs = store.orgs_snapshot().unwrap();
+            });
+            tap(&mut rt, "settings-back");
+            assert_eq!(
+                rt.state.companies.selected.as_deref(),
+                merged.then_some("contoso")
+            );
+            assert!(!company_form_open(&rt));
+            tap(
+                &mut rt,
+                if merged {
+                    "company-more"
+                } else {
+                    "company-add"
+                },
+            );
+            assert!(company_form_open(&rt));
+            assert!(rt.state.companies.notes.text.is_empty());
+            let store = &rt.state.tasks.store;
+            for org in store.orgs_snapshot().unwrap().orgs.values() {
+                assert!(org.data.notes.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn settings_back_returns_to_projects_an_open_project_and_chats() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::{nav::Page, project_workspace::ProjectTab};
+        let mut state = home_state(solo_meeting());
+        state.config.features.projects = true;
+        state.tasks.projects = state.tasks.store.add_project("Northwind").unwrap();
+        state.areas.catalog = state.tasks.projects.area_catalog().unwrap();
+        let id = core::areas::project_id("Northwind");
+        state.open_project_detail(Some(id.clone()));
+        let mut rt = render_home(state, 1320.0);
+        settle(&mut rt);
+        tap(&mut rt, "project-tab-decisions");
+        settings_and_back(&mut rt);
+        assert!(rt.state.page() == Page::ProjectDetail);
+        assert_eq!(rt.state.hub.project_id.as_ref(), Some(&id));
+        assert_eq!(rt.state.project_workspace.tab, ProjectTab::Decisions);
+
+        rt.update(|s, _| s.open_projects());
+        settle(&mut rt);
+        settings_and_back(&mut rt);
+        assert!(rt.state.page() == Page::Projects);
+
+        rt.update(|s, _| s.open_chats(None));
+        settle(&mut rt);
+        settings_and_back(&mut rt);
+        assert!(rt.state.page() == Page::Chats);
+    }
+
+    #[test]
+    fn project_meeting_back_restores_each_tab_and_respects_disabled_projects() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::{nav::Page, project_workspace::ProjectTab};
+        let mut state = home_state(solo_meeting());
+        state.config.features.projects = true;
+        let name = "Invented orchard";
+        state.tasks.projects = state.tasks.store.add_project(name).unwrap();
+        state.areas.catalog = state.tasks.projects.area_catalog().unwrap();
+        let id = core::areas::project_id(name);
+        state
+            .nav
+            .meeting_project
+            .insert(state.meetings[0].id.clone(), name.into());
+        state.meetings[0]
+            .summary
+            .to_settle
+            .push(serde_json::from_value(serde_json::json!({"question":"Pick a date?"})).unwrap());
+        state.open_project_detail(Some(id.clone()));
+        let mut rt = render_home(state, 1320.0);
+        for (tab, row) in [
+            (ProjectTab::Meetings, "project-meeting-1793955600000-1"),
+            (ProjectTab::Decisions, "project-open-0"),
+        ] {
+            rt.update(|s, _| s.project_workspace.tab = tab);
+            settle(&mut rt);
+            tap(&mut rt, row);
+            tap(&mut rt, "meeting-back");
+            assert!(rt.state.page() == Page::ProjectDetail);
+            assert_eq!(rt.state.hub.project_id.as_ref(), Some(&id));
+            assert_eq!(rt.state.project_workspace.tab, tab);
+        }
+        tap(&mut rt, "project-open-0");
+        rt.update(|s, _| s.config.features.projects = false);
+        tap(&mut rt, "meeting-back");
+        assert!(rt.state.page() == Page::Meetings);
+    }
+
+    #[test]
+    fn ask_draft_survives_meetings_companies_and_back_navigation() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::{ask_settings::QuestionOwner, nav::Page, project_workspace::ProjectTab};
+        let assert_valid_caret = |edit: &rune::TextEdit| {
+            assert!(edit.anchor <= edit.text.len());
+            assert!(edit.focus <= edit.text.len());
+            assert!(edit.text.is_char_boundary(edit.anchor));
+            assert!(edit.text.is_char_boundary(edit.focus));
+            let (start, end) = edit.range();
+            assert!(start <= end && end <= edit.text.len());
+            assert!(edit.text.is_char_boundary(start));
+            assert!(edit.text.is_char_boundary(end));
+        };
+
+        let mut state = home_state(trio_meetings());
+        state.config.features.projects = true;
+        state.config.features.people = true;
+        state.config.features.daily_check = true;
+        state.config.features.memory = true;
+        let now = chrono::Local::now();
+        state.meetings[0].started = Some(now);
+        let first_id = state.meetings[0].id.clone();
+        let second_id = state.meetings[1].id.clone();
+
+        state.tasks.projects = state.tasks.store.add_project("Northwind").unwrap();
+        state.tasks.projects = state.tasks.store.add_project("Contoso").unwrap();
+        state.areas.catalog = state.tasks.projects.area_catalog().unwrap();
+        let northwind = core::areas::project_id("Northwind");
+        let contoso = core::areas::project_id("Contoso");
+        state
+            .nav
+            .meeting_project
+            .insert(first_id.clone(), "Northwind".into());
+        state
+            .tasks
+            .store
+            .update_org("northwind-co", |org| org.name = "Northwind Co".into())
+            .unwrap();
+        state.orgs = state.tasks.store.orgs_snapshot().unwrap();
+
+        state.go_home();
+        let mut rt = render_home(state, 1320.0);
+        settle(&mut rt);
+
+        let shared_draft = "Northwind \u{2014} open risks?";
+        rt.update(|s, _| {
+            s.question = rune::TextEdit::new(shared_draft);
+            s.question.set_selection(0, "Northwind".len());
+        });
+        let home_row = format!("home-today-{first_id}");
+        tap(&mut rt, &home_row);
+        assert_eq!(rt.state.selected.as_deref(), Some(first_id.as_str()));
+        assert!(rt.state.question.text.is_empty());
+        assert_valid_caret(&rt.state.question);
+
+        let first_draft = "First meeting question";
+        rt.update(|s, _| s.question = rune::TextEdit::new(first_draft));
+
+        tap(&mut rt, "meeting-back");
+        assert!(rt.state.page() == Page::Home);
+        assert_eq!(rt.state.question.text, shared_draft);
+        assert_valid_caret(&rt.state.question);
+
+        rt.update(|s, tx| s.select(&first_id, tx));
+        assert_eq!(rt.state.question.text, first_draft);
+        assert_valid_caret(&rt.state.question);
+        rt.update(|s, tx| {
+            s.question.set_selection(0, "First".len());
+            s.select(&first_id, tx);
+        });
+        assert_eq!(rt.state.question.text, first_draft);
+        assert_eq!(rt.state.question.range(), (0, "First".len()));
+
+        let second_draft = "Second meeting \u{2014} budget?";
+        rt.update(|s, tx| s.select(&second_id, tx));
+        assert!(rt.state.question.text.is_empty());
+        rt.update(|s, _| {
+            s.question = rune::TextEdit::new(second_draft);
+            s.question.set_selection(0, second_draft.len());
+        });
+        rt.update(|s, tx| s.select(&first_id, tx));
+        assert_eq!(rt.state.question.text, first_draft);
+        assert_valid_caret(&rt.state.question);
+        rt.update(|s, tx| s.select(&second_id, tx));
+        assert_eq!(rt.state.question.text, second_draft);
+        assert_valid_caret(&rt.state.question);
+
+        rt.update(|s, _| {
+            s.open_project_detail(Some(northwind.clone()));
+            s.project_workspace.tab = ProjectTab::Meetings;
+        });
+        settle(&mut rt);
+        assert_eq!(rt.state.question.text, shared_draft);
+        rt.update(|s, _| s.open_project_detail(Some(contoso.clone())));
+        assert_eq!(rt.state.question.text, shared_draft);
+        rt.update(|s, _| {
+            s.open_project_detail(Some(northwind.clone()));
+            s.project_workspace.tab = ProjectTab::Meetings;
+        });
+        settle(&mut rt);
+        let project_row = format!("project-meeting-{first_id}");
+        tap(&mut rt, &project_row);
+        assert_eq!(rt.state.selected.as_deref(), Some(first_id.as_str()));
+        assert_eq!(rt.state.question.text, first_draft);
+        assert_valid_caret(&rt.state.question);
+        tap(&mut rt, "meeting-back");
+        assert!(rt.state.page() == Page::ProjectDetail);
+        assert_eq!(rt.state.hub.project_id.as_ref(), Some(&northwind));
+        assert_eq!(rt.state.question.text, shared_draft);
+        assert_valid_caret(&rt.state.question);
+
+        let company_draft = "Company renewal terms?";
+        rt.update(|s, tx| s.select(&first_id, tx));
+        assert_eq!(rt.state.question.text, first_draft);
+        rt.update(|s, _| s.open_company(Some("northwind-co".into())));
+        assert!(rt.state.companies.open);
+        assert_eq!(rt.state.companies.selected.as_deref(), Some("northwind-co"));
+        assert!(rt.state.question.text.is_empty());
+        rt.update(|s, _| s.question = rune::TextEdit::new(company_draft));
+        rt.update(|s, tx| s.select(&first_id, tx));
+        assert_eq!(rt.state.question.text, first_draft);
+        assert_valid_caret(&rt.state.question);
+        rt.update(|s, _| s.open_company(Some("northwind-co".into())));
+        assert_eq!(rt.state.question.text, company_draft);
+        assert_valid_caret(&rt.state.question);
+
+        rt.update(|s, _| {
+            s.question = rune::TextEdit::new("   ");
+            s.go_home();
+        });
+        assert_eq!(rt.state.question.text, shared_draft);
+        assert!(
+            !rt.state
+                .ask_settings
+                .question_drafts
+                .contains_key(&QuestionOwner::Company("northwind-co".into()))
+        );
+    }
+
+    #[test]
+    fn sending_in_a_meeting_clears_only_that_meetings_ask_draft() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::ask_settings::QuestionOwner;
+
+        let mut state = home_state(trio_meetings());
+        let first_id = state.meetings[0].id.clone();
+        let second_id = state.meetings[1].id.clone();
+        let mut local = core::provider::Settings::local();
+        local.enabled = true;
+        local.base_url = "http://127.0.0.1:1/v1".into();
+        state.ask_settings.connection.settings = local;
+
+        state.go_home();
+        state.question = rune::TextEdit::new("Home follow-up");
+        let mut tx = rune::Tx::default();
+        state.select(&first_id, &mut tx);
+        state.question = rune::TextEdit::new("First meeting send");
+        state.select(&second_id, &mut tx);
+        state.question = rune::TextEdit::new("Second meeting draft");
+
+        state.select(&first_id, &mut tx);
+        assert_eq!(state.question.text, "First meeting send");
+        assert_eq!(state.ask_key(), first_id);
+        state.send("First meeting send");
+        assert!(state.question.text.is_empty());
+        assert!(
+            !state
+                .ask_settings
+                .question_drafts
+                .contains_key(&QuestionOwner::Meeting(first_id.clone()))
+        );
+        if let Some(run) = state.asks.remove(&first_id) {
+            run.cancel.stop();
+        }
+
+        state.go_home();
+        assert_eq!(state.question.text, "Home follow-up");
+        assert_eq!(state.ask_key(), core::ALL_KEY);
+        assert_eq!(
+            state
+                .ask_settings
+                .question_drafts
+                .get(&QuestionOwner::Meeting(second_id))
+                .map(String::as_str),
+            Some("Second meeting draft")
+        );
     }
 
     #[test]
@@ -4744,9 +5714,9 @@ mod tests {
 
     #[test]
     fn notes_list_stays_inside_home_and_clears_ask_at_1320_and_360() {
-        crate::test_paths::isolate();
         for width in [1320.0, 360.0] {
             for dark in [false, true] {
+                let _scoped = crate::test_paths::scoped();
                 let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
                 let mut state = home_state(trio_meetings());
                 crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
@@ -4790,22 +5760,54 @@ mod tests {
                 assert!((list[2] - (title[2] + 2.0 * outset)).abs() < 0.01);
                 let last = rt.state.groups.last().unwrap().items.last().unwrap().index;
                 let row_key = format!("meeting-row-{}", rt.state.meetings[last].id);
+                let target = format!("meeting-{}", rt.state.meetings[last].id);
                 for (height, expect_scroll) in [(900.0, false), (360.0, true)] {
                     rt.set_viewport((width, height), 1.0);
                     settle(&mut rt);
                     rt.update(|_, tx| tx.scroll_to_y("list-scroll", 10_000.0));
                     rt.frame(0.016);
+                    let (x, y) = rt.find(&target).expect("last meeting");
+                    rt.pointer_move(x, y);
+                    rt.frame(0.2);
+                    settle(&mut rt);
+                    assert_eq!(
+                        rt.state.hovered_meeting.as_ref(),
+                        Some(&rt.state.meetings[last].id)
+                    );
+                    let warnings = rt.overflow_warnings();
+                    assert!(
+                        warnings.is_empty(),
+                        "{width}x{height} dark={dark}: {warnings:?}"
+                    );
                     let elements = rt.elements();
                     let rect = |key: &str| {
                         elements
                             .iter()
-                            .find(|e| e.key.as_deref() == Some(key))
+                            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
                             .unwrap_or_else(|| panic!("missing {key}"))
                             .rect
                     };
                     let scroll = rect("list-scroll");
                     let ask = rect("ask-overlay");
                     let row = rect(&row_key);
+                    let list = rect(&list_key);
+                    let rows = rect("meetings-rows");
+                    assert_eq!(rows, list);
+                    let hit = elements
+                        .iter()
+                        .find(|e| !e.exiting && e.key.as_deref() == Some(target.as_str()))
+                        .unwrap();
+                    let top = hit.path.rsplit_once('/').unwrap().0;
+                    let path = top.rsplit_once('/').unwrap().0;
+                    let card = elements
+                        .iter()
+                        .find(|e| !e.exiting && e.path == path)
+                        .unwrap();
+                    assert_eq!(card.fill, super::super::theme::palette(dark).card);
+                    assert_eq!(card.rect, row);
+                    assert_eq!((row[0], row[2]), (list[0], list[2]));
+                    assert!(row[1] >= list[1] && row[1] + row[3] <= list[1] + list[3] + 0.01);
+                    assert!(row[0] >= scroll[0] && row[0] + row[2] <= scroll[0] + scroll[2]);
                     if expect_scroll {
                         assert!(
                             rt.scroll_offset_f64("list-scroll").unwrap().1 > 0.0,
@@ -4817,6 +5819,195 @@ mod tests {
                         "width {width} height {height} dark={dark}: row {row:?}, ask {ask:?}, scroll {scroll:?}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn search_snippet_flattens_line_breaks_and_keeps_match_ranges() {
+        for raw in ["Call\nthe\nsupplier", "Call\r\nthe\r\nsupplier"] {
+            let hit = SearchHit {
+                meeting_id: "synthetic".into(),
+                source: SearchSource::Summary,
+                snippet: core::make_snippet(raw, "supplier"),
+            };
+            let (flat_text, ranges) = flat_ranges(&hit.snippet.text, &hit.snippet.matches);
+            assert_eq!(flat_text, "Call the supplier");
+            assert_eq!(ranges.len(), 1);
+            assert_eq!(&flat_text[ranges[0].clone()], "supplier");
+            let mut rt = rune::Runtime::with_text(
+                hit,
+                |hit, _| snippet(hit, super::super::theme::palette(false)),
+                (520.0, 120.0),
+                rune::Env::default(),
+                rune::text::TextSystem::new(
+                    crate::ui::theme::fonts(),
+                    (crate::ui::theme::SANS, "Inter Variable"),
+                ),
+            );
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let shown = elements
+                .iter()
+                .find(|e| e.text.as_deref() == Some("Call the supplier"))
+                .expect("flattened snippet text");
+            assert!(shown.rect[3] <= roles::SMALL.lh + 1.0, "{:?}", shown.rect);
+            assert_eq!(rt.state.snippet.text, raw);
+        }
+    }
+
+    #[test]
+    fn search_snippet_flattens_phrases_across_whitespace_and_unicode() {
+        for (raw, query, expected_flat, expected_highlight) in [
+            (
+                "Pack\nthe\nred\nbox\ntoday",
+                "  the   red\tbox  ",
+                "Pack the red box today",
+                "the red box",
+            ),
+            (
+                "Pack\r\nthe\r\nred\r\nbox\r\ntoday",
+                "the red box",
+                "Pack the red box today",
+                "the red box",
+            ),
+            (
+                "Northwind\t\u{130}stanbul\r\nworkshop  room",
+                "i\u{307}stanbul  workshop",
+                "Northwind \u{130}stanbul workshop room",
+                "\u{130}stanbul workshop",
+            ),
+        ] {
+            let snippet = core::make_snippet(raw, query);
+            let (flat_text, ranges) = flat_ranges(&snippet.text, &snippet.matches);
+            assert_eq!(flat_text, expected_flat, "{query:?}");
+            assert_eq!(ranges.len(), 1, "{query:?}");
+            assert_eq!(
+                flat_text.get(ranges[0].clone()),
+                Some(expected_highlight),
+                "{query:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ctrl_k_and_notes_page_find_phrases_across_line_breaks() {
+        crate::test_paths::isolate();
+        let mut target = synthetic_meeting("1793955600000-1", "Northwind planning");
+        target.summary.todo.push(core::Todo {
+            task: "Pack\nthe\nred\nbox\ntoday".into(),
+            ..Default::default()
+        });
+        target.notes = "Agreed to move the spring\r\nworkshop to the larger hall.".into();
+        target.rebuild_search();
+
+        let mut split = synthetic_meeting("1793955600000-2", "Contoso spring");
+        split.notes = "workshop kickoff".into();
+        split.rebuild_search();
+        assert!(!split.search.contains("spring workshop"));
+
+        let mut rt = render_home(home_state(vec![split, target]), 1280.0);
+        settle(&mut rt);
+
+        for (query, notes_line, finder_line, highlight, split_fallback) in [
+            (
+                "the red box",
+                "Summary: Pack the red box today",
+                "Pack the red box today",
+                "the red box",
+                false,
+            ),
+            (
+                "  spring   workshop  ",
+                "Typed notes: Agreed to move the spring workshop to the larger hall.",
+                "Agreed to move the spring workshop to the larger hall.",
+                "spring workshop",
+                true,
+            ),
+        ] {
+            rt.update(|s, _| {
+                s.close_finder();
+                s.search = TextEdit::new(query);
+                s.on_search_changed();
+            });
+            settle(&mut rt);
+            let expected_rows = if split_fallback { 2 } else { 1 };
+            assert_eq!(rt.state.row_count(), expected_rows, "notes page {query:?}");
+            assert!(rt.find("meeting-1793955600000-1").is_some(), "{query:?}");
+            let hit_for = |id: &str| {
+                (0..rt.state.row_count())
+                    .filter_map(|n| rt.state.row_at(n)?.hit.as_ref())
+                    .find(|hit| hit.meeting_id == id)
+            };
+            let hit = hit_for("1793955600000-1").expect("notes page hit");
+            let (flat_text, ranges) = flat_ranges(&hit.snippet.text, &hit.snippet.matches);
+            assert_eq!(ranges.len(), 1, "{query:?}");
+            assert_eq!(flat_text.get(ranges[0].clone()), Some(highlight));
+            if split_fallback {
+                let second = hit_for("1793955600000-2").expect("forgiving fallback hit");
+                let (second_text, second_ranges) =
+                    flat_ranges(&second.snippet.text, &second.snippet.matches);
+                assert_eq!(second_ranges.len(), 1, "{query:?}");
+                assert_eq!(second_text.get(second_ranges[0].clone()), Some("spring"));
+            } else {
+                assert!(rt.find("meeting-1793955600000-2").is_none(), "{query:?}");
+            }
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| !e.exiting && e.text.as_deref() == Some(notes_line)),
+                "missing notes snippet {notes_line:?}"
+            );
+
+            rt.update(|s, _| {
+                s.search = TextEdit::new("");
+                s.on_search_changed();
+                s.open_finder();
+                s.finder_query = TextEdit::new(query);
+                s.finder_changed();
+            });
+            settle(&mut rt);
+            let elements = rt.elements();
+            assert!(
+                elements.iter().any(|e| {
+                    !e.exiting
+                        && e.key.as_deref() == Some("finder-row-0")
+                        && e.label.as_deref() == Some("Northwind planning")
+                }),
+                "missing Ctrl+K row for {query:?}"
+            );
+            assert!(
+                elements
+                    .iter()
+                    .any(|e| !e.exiting && e.text.as_deref() == Some(finder_line)),
+                "missing Ctrl+K snippet {finder_line:?}"
+            );
+            assert!(
+                !elements
+                    .iter()
+                    .any(|e| !e.exiting && e.text.as_deref() == Some("Nothing matches.")),
+                "unexpected empty Ctrl+K for {query:?}"
+            );
+            if split_fallback {
+                assert!(
+                    elements.iter().any(|e| {
+                        !e.exiting
+                            && e.key.as_deref() == Some("finder-row-1")
+                            && e.label.as_deref() == Some("Contoso spring")
+                    }),
+                    "expected forgiving fallback row after exact hit in Ctrl+K for {query:?}"
+                );
+            } else {
+                assert!(
+                    !elements.iter().any(|e| {
+                        !e.exiting
+                            && e.key
+                                .as_deref()
+                                .is_some_and(|k| k.starts_with("finder-row-"))
+                            && e.label.as_deref() == Some("Contoso spring")
+                    }),
+                    "cross-field meeting matched in Ctrl+K for {query:?}"
+                );
             }
         }
     }

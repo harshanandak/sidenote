@@ -54,6 +54,7 @@ pub struct ProjectsPageUi {
     pub filter: ProjectsFilter,
     pub creating: bool,
     pub new_name: TextEdit,
+    pub(super) create_notice: Option<String>,
 }
 
 /// Summary row built from catalog, project metadata, tasks, and meeting counts.
@@ -107,16 +108,19 @@ pub(super) fn project_entries(s: &State) -> Vec<ProjectEntry> {
             .and_then(|m| m.pin.as_ref())
             .map(|pin| (pin.data.pinned, pin.data.pin_order.unwrap_or(i64::MAX)))
             .unwrap_or((false, i64::MAX));
-        let meetings = s
-            .nav
-            .project_counts
-            .get(&project.name)
-            .copied()
-            .unwrap_or(0);
+        let meetings = if project.name == core::UNSORTED {
+            0
+        } else {
+            s.nav
+                .project_counts
+                .get(&project.name)
+                .copied()
+                .unwrap_or(0)
+        };
         let mut open_tasks = 0usize;
         let mut overdue_tasks = 0usize;
         for task in &s.tasks.all {
-            if !task.done && task.project.eq_ignore_ascii_case(&project.name) {
+            if !task.done && core::is_project(&task.project, &project.name) {
                 open_tasks += 1;
                 if task.is_overdue(today) {
                     overdue_tasks += 1;
@@ -156,7 +160,7 @@ pub(super) fn project_entries(s: &State) -> Vec<ProjectEntry> {
             .tasks
             .all
             .iter()
-            .filter(|t| !t.done && t.project.eq_ignore_ascii_case(name))
+            .filter(|t| !t.done && core::is_project(&t.project, name))
             .count();
         let active = s.areas.activity.projects.contains(&id) || open_tasks > 0;
         entries.push(ProjectEntry {
@@ -189,6 +193,7 @@ impl State {
         if !self.config.features.projects {
             return;
         }
+        project::clear_matching_notice(&mut self.notice, &mut self.projects_page.create_notice);
         self.projects_page.creating = true;
         let mut edit = TextEdit::new("");
         edit.focused = true;
@@ -198,6 +203,7 @@ impl State {
     pub fn cancel_new_project_in_directory(&mut self) {
         self.projects_page.creating = false;
         self.projects_page.new_name = TextEdit::new("");
+        project::clear_matching_notice(&mut self.notice, &mut self.projects_page.create_notice);
     }
 
     pub fn submit_new_project_in_directory(&mut self) {
@@ -208,16 +214,19 @@ impl State {
         if name.is_empty() {
             return;
         }
-        let store = self.tasks.store.clone();
-        match store.add_project(&name) {
-            Ok(projects) => {
-                let target_id = projects
+        match self.create_project(&name) {
+            Ok(_) => {
+                let target_id = self
+                    .tasks
+                    .projects
                     .area_catalog()
                     .ok()
-                    .and_then(|cat| cat.project(&projects, &name).map(|p| p.id.clone()))
+                    .and_then(|cat| {
+                        cat.project(&self.tasks.projects, &name)
+                            .map(|p| p.id.clone())
+                    })
                     .unwrap_or_else(|| core::areas::project_id(&name));
-                self.tasks.names = core::project_names(&projects, &self.tasks.all);
-                self.tasks.projects = projects;
+                self.projects_page.create_notice = None;
                 self.notice = None;
                 self.projects_page.creating = false;
                 self.projects_page.new_name = TextEdit::new("");
@@ -225,7 +234,9 @@ impl State {
                 self.open_project_detail(Some(target_id));
             }
             Err(error) => {
-                self.notice = Some(project::save_notice(&error, project::CREATE_FAILED));
+                let message = project::save_notice(&error, project::CREATE_FAILED);
+                self.projects_page.create_notice = Some(message.clone());
+                self.notice = Some(message);
             }
         }
     }
@@ -680,6 +691,181 @@ mod tests {
     }
 
     #[test]
+    fn unsorted_is_refused_and_keeps_the_directory_form_open() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut state = project::tests::state_with_store(root.path());
+        let expected = "Unsorted is used for work without a project. Choose another name.";
+        state.hex_open = false;
+        state.open_projects();
+        state.start_new_project_in_directory();
+
+        for candidate in ["Unsorted", "unsorted", "UNSORTED", "Unsorted!"] {
+            state.notice = None;
+            state.projects_page.new_name.text = candidate.into();
+            state.submit_new_project_in_directory();
+
+            assert_eq!(state.notice.as_deref(), Some(expected));
+            assert!(state.projects_page.creating);
+            assert_eq!(state.projects_page.new_name.text, candidate);
+            assert!(state.page() == Page::Projects);
+            let saved = state.tasks.store.load_projects().unwrap();
+            assert!(saved.projects.is_empty());
+        }
+
+        let mut rt = rune::Runtime::new(
+            state,
+            crate::ui::view,
+            (1320.0, 900.0),
+            rune::Env::default(),
+        );
+        rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some(expected))
+        );
+        assert!(rt.find("projects-create-input").is_some());
+    }
+
+    fn unassigned_meeting(id: &str, title: &str) -> core::Meeting {
+        core::Meeting {
+            folder: Default::default(),
+            device: None,
+            source_device_id: None,
+            id: id.into(),
+            title: title.into(),
+            diary_title: title.into(),
+            summary: core::Summary {
+                title: title.into(),
+                todo: vec![
+                    core::Todo {
+                        id: format!("{id}-t0"),
+                        task: format!("Follow up on {title}"),
+                        ..Default::default()
+                    },
+                    core::Todo {
+                        id: format!("{id}-t1"),
+                        task: format!("Share notes for {title}"),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+            summary_raw: String::new(),
+            draft_raw: String::new(),
+            transcript_raw: String::new(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            interrupted: false,
+            notes_freshness: Default::default(),
+            notes: String::new(),
+            lines: Default::default(),
+            started: None,
+            minutes: None,
+            export_path: None,
+            tags: Vec::new(),
+            search: Default::default(),
+        }
+    }
+
+    #[test]
+    fn saved_lookalike_projects_and_renamed_aliases_keep_unassigned_counts_separate() {
+        let _scoped = crate::test_paths::scoped();
+        let cases = [
+            (r#"{"projects":["unsorted"]}"#, "unsorted", "unsorted"),
+            (r#"{"projects":["UNSORTED"]}"#, "UNSORTED", "UNSORTED"),
+            (r#"{"projects":["Unsorted!"]}"#, "Unsorted!", "Unsorted!"),
+            (
+                r#"{"projects":["unsorted","Ops"],"aliases":{"unsorted":"Ops"}}"#,
+                "unsorted",
+                "Ops",
+            ),
+        ];
+        for (raw, saved_name, expected_name) in cases {
+            let root = tempfile::tempdir().unwrap();
+            let dev = serde_json::json!({"id": "5".repeat(32), "name": "dev-5"});
+            std::fs::write(root.path().join("device.json"), dev.to_string()).unwrap();
+            std::fs::write(root.path().join("projects.json"), raw).unwrap();
+
+            let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+            let mut state = State::new_in(Some(StateStore::new(root.path().to_path_buf())), false);
+            crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+            crate::ui::area_scene::wait(&mut state);
+            state.config.features.projects = true;
+            state.meetings = (1..=5)
+                .map(|i| unassigned_meeting(&format!("180000000000{i}-{i}"), &format!("Sync {i}")))
+                .collect();
+            state.tasks.projects = state.tasks.store.load_projects().unwrap();
+            state.rebuild_tasks();
+            crate::ui::area_scene::wait(&mut state);
+
+            let entries = project_entries(&state);
+            let entry = entries
+                .iter()
+                .find(|e| e.name == expected_name)
+                .expect("saved project remains visible");
+            assert_eq!(entry.meetings, 0);
+            assert_eq!(entry.open_tasks, 0);
+            assert!(!entry.active);
+            assert_eq!(state.tasks.all.len(), 10);
+            assert!(state.tasks.all.iter().all(|t| t.project == core::UNSORTED));
+
+            state.open_project_detail(Some(entry.id.clone()));
+            assert!(state.page() == Page::ProjectDetail);
+            assert_eq!(state.hub.project_id.as_deref(), Some(entry.id.as_str()));
+
+            let explicit_id = "1800000000009-9";
+            state
+                .meetings
+                .push(unassigned_meeting(explicit_id, "Explicit sync"));
+            state.tasks.projects = state
+                .tasks
+                .store
+                .update_projects(|p| {
+                    p.meeting_projects
+                        .insert(explicit_id.into(), saved_name.into());
+                })
+                .unwrap();
+            state.tasks.overrides = state
+                .tasks
+                .store
+                .update_overrides(|o| {
+                    o.tasks.entry(explicit_id.into()).or_default().insert(
+                        "0".into(),
+                        core::TaskOverride {
+                            project: Some(saved_name.into()),
+                            assignment: Some(core::areas::ProjectChoice {
+                                project: saved_name.into(),
+                                revision: "rev-explicit".into(),
+                            }),
+                            task: Some("Follow up on Explicit sync".into()),
+                            ..Default::default()
+                        },
+                    );
+                })
+                .unwrap();
+            state.rebuild_tasks();
+            crate::ui::area_scene::wait(&mut state);
+
+            let updated = project_entries(&state);
+            let entry = updated.iter().find(|e| e.name == expected_name).unwrap();
+            assert_eq!(entry.meetings, 1);
+            assert_eq!(entry.open_tasks, 1);
+            assert_eq!(
+                state
+                    .tasks
+                    .all
+                    .iter()
+                    .filter(|t| t.project == core::UNSORTED)
+                    .count(),
+                11
+            );
+        }
+    }
+
+    #[test]
     fn an_empty_filter_offers_a_new_project_not_the_first_one() {
         let _scoped = crate::test_paths::scoped();
         let dir = tempfile::tempdir().unwrap();
@@ -712,5 +898,100 @@ mod tests {
         rt.frame(0.0);
         assert!(project_entries(&rt.state).iter().all(|e| !e.active));
         assert_eq!(label(&rt).as_deref(), Some("New project"));
+    }
+
+    #[test]
+    fn pasted_lines_keep_their_words_apart_in_a_new_project() {
+        let _scoped = crate::test_paths::scoped();
+        for newline in ["\n", "\r\n"] {
+            let root = tempfile::tempdir().unwrap();
+            let mut state = project::tests::state_with_store(root.path());
+            state.hex_open = false;
+            state.open_projects();
+            state.start_new_project_in_directory();
+            let mut rt = rune::Runtime::new(
+                state,
+                crate::ui::view,
+                (1320.0, 900.0),
+                rune::Env::default(),
+            );
+            rt.frame(0.0);
+            rt.paste(["Call", "the", "supplier"].join(newline));
+            rt.frame(0.0);
+            rt.update(|s, _| s.submit_new_project_in_directory());
+
+            let saved = rt.state.tasks.store.load_projects().unwrap();
+            assert_eq!(saved.matches("Call the supplier"), ["Call the supplier"]);
+        }
+    }
+
+    #[test]
+    fn cancelling_new_project_in_directory_clears_only_its_own_refusal() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let mut state = project::tests::state_with_store(root.path());
+        let expected = "Unsorted is used for work without a project. Choose another name.";
+        state.hex_open = false;
+        state.open_projects();
+
+        let mut rt = rune::Runtime::new(
+            state,
+            crate::ui::view,
+            (1320.0, 900.0),
+            rune::Env::default(),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let tap = |rt: &mut rune::Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        let shows = |rt: &rune::Runtime<State>, text: &str| {
+            rt.elements()
+                .into_iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some(text))
+        };
+
+        tap(&mut rt, "projects-new-button");
+        tap(&mut rt, "projects-create-input");
+        rt.paste("Unsorted");
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.projects_page.new_name.text, "Unsorted");
+        tap(&mut rt, "projects-create-submit");
+        assert_eq!(rt.state.notice.as_deref(), Some(expected));
+        assert!(shows(&rt, expected));
+
+        tap(&mut rt, "projects-create-cancel");
+        assert!(!rt.state.projects_page.creating);
+        assert_eq!(rt.state.notice, None);
+        assert!(!shows(&rt, expected));
+
+        let other = "Could not pin the project.";
+        tap(&mut rt, "projects-new-button");
+        tap(&mut rt, "projects-create-input");
+        rt.paste("Unsorted");
+        rt.settle_all();
+        rt.frame(0.0);
+        tap(&mut rt, "projects-create-submit");
+        assert_eq!(rt.state.notice.as_deref(), Some(expected));
+        rt.update(|s, _| s.notice = Some(other.into()));
+        rt.settle_all();
+        rt.frame(0.0);
+
+        tap(&mut rt, "projects-create-cancel");
+        assert!(!rt.state.projects_page.creating);
+        assert_eq!(rt.state.notice.as_deref(), Some(other));
+        assert!(shows(&rt, other));
+
+        tap(&mut rt, "projects-new-button");
+        tap(&mut rt, "projects-create-cancel");
+        assert_eq!(rt.state.notice.as_deref(), Some(other));
+        assert!(shows(&rt, other));
     }
 }

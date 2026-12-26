@@ -112,7 +112,7 @@ fn compute_counts(m: &MemState) -> Counts {
         }
     }
     if !layout::pending_only(m.tab) {
-        let query = m.search.text.trim().to_lowercase();
+        let query = m.search_query();
         for record in &m.records {
             if !(m.record_matches_tab(record, m.tab) && m.record_matches_filters(record, &query)) {
                 continue;
@@ -373,7 +373,7 @@ fn cell_facts<'a>(
     let waiting = layout::matching_proposals(m, m.kind, Some(m.tab))
         .filter(|pp| pp.proposal.record_type == kind && in_row(deck::note(pp)))
         .collect();
-    let query = m.search.text.trim().to_lowercase();
+    let query = m.search_query();
     let remembered = if layout::pending_only(m.tab) {
         Vec::new()
     } else {
@@ -399,6 +399,7 @@ fn cell_accepts(m: &MemState, waiting: &[&PendingProposal]) -> Vec<PendingPropos
 }
 
 fn fact_group(
+    s: &State,
     line: &MatrixRow,
     kind: RecordType,
     name: &str,
@@ -418,7 +419,7 @@ fn fact_group(
             facts
                 .iter()
                 .take(GROUP_ROWS)
-                .map(|fact| fact_row(fact, "memory-matrix-fact", p)),
+                .map(|fact| fact_row(s, fact, "memory-matrix-fact", p)),
         );
     if more > 0 {
         group = group.child(
@@ -530,8 +531,15 @@ fn cell_pane(s: &State, data: &MatrixData, at: (usize, usize), p: Palette) -> El
                     p.soft,
                 )),
         )
-        .children(fact_group(line, kind, "Waiting", &waiting_facts, p))
-        .children(fact_group(line, kind, "Remembered", &remembered_facts, p))
+        .children(fact_group(s, line, kind, "Waiting", &waiting_facts, p))
+        .children(fact_group(
+            s,
+            line,
+            kind,
+            "Remembered",
+            &remembered_facts,
+            p,
+        ))
         .children(
             (dismiss_count > 0)
                 .then(|| col().w_full().pt(Space::X4).child(hairline(p)).child(foot)),
@@ -554,9 +562,13 @@ pub(super) fn open_cell(s: &mut State, note: &str, kind: RecordType, folded: boo
     }
     s.memory.layout_choice = layout::LayoutChoice::List;
     s.memory.kind = Some(kind);
-    s.memory.meeting = (!folded).then(|| note.to_owned());
+    let meeting = (!folded).then(|| note.to_owned());
+    s.memory.meeting.clone_from(&meeting);
     s.reconcile_memory_selection();
-    s.write_memory_filters(true);
+    s.save_memory_choice(|prefs| {
+        prefs.memory_kind = Some(kind);
+        prefs.memory_meeting = meeting;
+    });
 }
 
 fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx, include_enter: bool) -> bool {
@@ -600,8 +612,10 @@ fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx, include_enter: bool)
     true
 }
 
+/// Enter opens the selected cell only from the grid itself, so a focused button inside keeps it.
 fn grid_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
-    handle_key(s, event, tx, true)
+    let on_grid = tx.focused() == Some("memory-matrix");
+    handle_key(s, event, tx, on_grid)
 }
 
 /// Keys pressed elsewhere on the page, with Up and Down also from the search box. Focus follows, so Enter then opens the selected cell.
@@ -980,7 +994,7 @@ mod tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         }
     }
 
@@ -1314,6 +1328,21 @@ mod tests {
         rt.state.memory.matrix_notes.insert("hidden-folded".into());
         rt.frame(0.0);
         assert!(rt.find("memory-matrix-multi").is_none());
+    }
+
+    #[test]
+    fn enter_on_a_row_checkbox_selects_it_and_opens_no_cell() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = render(page_state(root.path()), 1320.0);
+        rt.update(|_, tx| tx.focus("memory-matrix-check-0", true));
+        rt.frame(0.0);
+        rt.repeat_key(Key::Enter.into());
+        rt.frame(0.0);
+        assert!(rt.state.memory.matrix_notes.is_empty());
+        rt.key(Key::Enter.into());
+        rt.frame(0.0);
+        assert_eq!(rt.state.memory.matrix_notes.len(), 1);
+        assert_eq!(rt.state.memory.layout_choice, layout::LayoutChoice::Matrix);
     }
 
     fn click(rt: &mut Runtime<State>, key: &str) {

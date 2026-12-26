@@ -2,9 +2,11 @@
 //!
 //! The panel and thread use Rune's shared motion tokens and follow the system's reduced motion setting.
 use super::ask_settings::{AskOptionsSection, PickerGroup, local_picker, picker_groups};
+use super::kit::line_input::LineInput;
 use super::kit::tokens::{Space, corner};
 use super::{
     AskRun, State, icons,
+    list::flat,
     meeting::{self, COLUMN},
     nav::Page,
     roles,
@@ -25,7 +27,11 @@ use sidenote::core::{
     self, Meeting, Message, ask::SUGGESTIONS, ask_all, ask_options::Thinking, ask_scope::AskScope,
     runners::discovery,
 };
-use std::{cell::Cell, rc::Rc, sync::LazyLock};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::LazyLock,
+};
 
 #[cfg(test)]
 mod dock_tests;
@@ -68,7 +74,7 @@ const CITE_TITLE: usize = 26;
 
 /// A title short enough for a link, with the characters Markdown would act on escaped.
 pub(super) fn short_title(title: &str) -> String {
-    let title = title.trim();
+    let title = flat(title);
     let cut = if title.chars().count() > CITE_TITLE {
         let head: String = title.chars().take(CITE_TITLE).collect();
         let head = head.rsplit_once(' ').map_or(head.as_str(), |(h, _)| h);
@@ -77,7 +83,7 @@ pub(super) fn short_title(title: &str) -> String {
             head.trim_end_matches([',', ';', ':', '-', ' '])
         )
     } else {
-        title.to_string()
+        title
     };
     let mut out = String::new();
     for c in cut.chars() {
@@ -382,6 +388,18 @@ fn slide(rise: f32, springs: SpringPair) -> Transition {
 fn keep_question_focus(s: &mut State, tx: &mut Tx) {
     s.question.focused = true;
     tx.focus_when_shown("ask-input", tx.focus_visible());
+}
+
+/// While the question box has the caret, a mouse press on `control` leaves it there.
+pub(super) fn keep_caret(s: &State, control: El) -> El {
+    control.preserve_focus_on_press(s.question.focused)
+}
+
+/// Drops focus, unless the question box still has the caret.
+pub(super) fn blur_other(tx: &mut Tx) {
+    if !tx.focus_within("ask-input") {
+        tx.blur();
+    }
 }
 
 fn submit(s: &mut State, question: &str, tx: &mut Tx) {
@@ -802,6 +820,7 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
             stick_bottom: false,
         })
         .child(messages);
+    let list = keep_thread_place(s, list);
     let list = if matches!(s.page(), Page::Check | Page::Memory) {
         list.scroll_anchor()
     } else {
@@ -2797,8 +2816,63 @@ pub(super) fn thread_shown(s: &State) -> bool {
         || s.unsaved_answer(&id).is_some()
 }
 
+/// Where the reader left the Ask thread. The thread mounts again on every page, so the place is
+/// kept here, for one conversation at a time.
+struct ThreadPlace {
+    key: ThreadKey,
+    y: f32,
+    /// The reader scrolled to the end, so the thread opens at its end even if it has grown.
+    end: bool,
+}
+
+/// The Ask scope, its chat and that chat's first message.
+type ThreadKey = (String, Option<String>, Option<String>);
+
+fn thread_key(s: &State) -> ThreadKey {
+    (
+        s.ask_key(),
+        s.active_scoped_thread_id().map(str::to_string),
+        s.saved.messages.first().and_then(|m| m.id.clone()),
+    )
+}
+
+fn keep_thread_place(s: &State, list: El) -> El {
+    let place = s.ask_scroll.thread.clone();
+    let key = thread_key(s);
+    list.chain_scroll_offset(move |at| {
+        if at.source == rune::ScrollSource::None {
+            return;
+        }
+        let (y, max) = (at.offset[1], at.max[1]);
+        let mut place = place.borrow_mut();
+        let by_reader = at.source != rune::ScrollSource::Programmatic;
+        let was_end = place.as_ref().is_some_and(|p| p.end && p.key == key);
+        *place = Some(ThreadPlace {
+            key: key.clone(),
+            y,
+            end: max > 0.0 && y >= max - 1.0 && (by_reader || was_end),
+        });
+    })
+    .on_mount(|s: &mut State, tx: &mut Tx| {
+        if s.pending_thread.is_some() {
+            return;
+        }
+        let key = thread_key(s);
+        match &*s.ask_scroll.thread.borrow() {
+            Some(place) if place.key == key && place.end => {
+                tx.scroll_to_bottom_instant("thread-scroll");
+            }
+            Some(place) if place.key == key && place.y > 0.0 => {
+                tx.scroll_to_instant("thread-scroll", 0.0, place.y);
+            }
+            _ => {}
+        }
+    })
+}
+
 #[derive(Default)]
 pub(super) struct DockScroll {
+    thread: Rc<RefCell<Option<ThreadPlace>>>,
     observed: Rc<Cell<Option<&'static str>>>,
     shown: Option<&'static str>,
     slash_index: Cell<usize>,
@@ -2810,7 +2884,7 @@ pub(super) struct DockScroll {
 fn dock_scroll_key(s: &State, key: &'static str) -> &'static str {
     match key {
         "check-scroll" if !s.check.report_open => "diary-feed",
-        "memory-scroll" if !s.memory.browse => "memory-landing",
+        "memory-scroll" => "memory-landing",
         _ => key,
     }
 }
@@ -2840,6 +2914,10 @@ pub(super) fn detail_scroll(s: &State, content: El, key: &'static str, covers: b
     } else {
         super::widgets::scroll(content, key)
     }
+}
+
+pub(super) fn forget_thread_place(s: &State) {
+    s.ask_scroll.thread.take();
 }
 
 pub(super) fn poll_scroll(s: &mut State, tx: &mut Tx) -> bool {
@@ -3161,9 +3239,7 @@ fn overlay_at(
         stack = stack.child(
             row().w_full().justify_end().child(
                 super::widgets::button(
-                    if s.check_back {
-                        "\u{2039} Back to the check"
-                    } else if s.returns_to_answer() {
+                    if s.returns_to_answer() {
                         "\u{2039} Back to your answer"
                     } else {
                         "\u{2191} Back to the summary point"
@@ -3344,7 +3420,7 @@ fn overlay_at(
         .text_style(roles::control_style(
             rune::TextStyle::new(13.5, 400.0).lh(20.0),
         ))
-        .on_edit(|s: &mut State| &mut s.question)
+        .on_line_edit(|s: &mut State| &mut s.question)
         .on_change(|s: &mut State, tx| {
             if at_menu_open(s) {
                 s.ask_scroll.at_index.set(0);
@@ -3820,6 +3896,13 @@ mod meeting_agent_tests {
             desc.rect,
             row.rect
         );
+    }
+
+    #[test]
+    fn citation_links_put_the_meeting_title_on_one_line() {
+        for raw in crate::ui::list::BROKEN_TITLES {
+            assert_eq!(short_title(raw), "Supplier catch up", "{raw:?}");
+        }
     }
 }
 

@@ -961,6 +961,42 @@ restart_test!(ended_meeting_restores_an_in_flight_resume, {
     api.assert_stops(0);
 });
 
+restart_test!(resume_never_takes_the_next_recording_started_in_hex, {
+    let (api, mut state) = restart_fixture();
+    let root = core::state_dir();
+    let (running, next) = ("150000-9", "160000-9");
+    let mut resume = paused_meeting(ACTIVE, START);
+    let before = resume.parts.clone();
+    resume.pending_start_ms = Some(159_000);
+    resume.save(&root).unwrap();
+    assert!(
+        resume
+            .record_pending_start_pid(&root, 159_000, std::process::id())
+            .unwrap()
+    );
+    manifest(running, 150_000, "recording");
+    status(&api, &mut state, "recording", Some(running), 150_000);
+    manifest(running, 150_000, "complete");
+    manifest(next, 160_000, "recording");
+    for id in [Some(next), None] {
+        status(&api, &mut state, "recording", id, 160_000);
+        let waiting = saved(&resume.id);
+        assert_eq!(waiting.parts, before);
+        assert_eq!(waiting.pending_start_ms, Some(159_000));
+        assert!(parts::owner(&root, next).unwrap().is_none());
+    }
+
+    manifest(next, 160_000, "complete");
+    status(&api, &mut state, "idle", None, 0);
+    finish_part_recovery(&mut state);
+    let expired = saved(&resume.id);
+    assert_eq!(expired.parts, before);
+    assert_eq!(expired.pending_start_ms, None);
+    assert!(parts::owner(&root, next).unwrap().is_none());
+    assert!(!state.pending_recording_start());
+    api.assert_stops(0);
+});
+
 restart_test!(fresh_idle_retires_an_unshown_interrupted_start, {
     let (api, mut state) = restart_fixture();
     let mut paused = owned();
@@ -1312,5 +1348,487 @@ restart_test!(
         );
         assert_eq!(saved(&meeting_id).pending_start_pid, expected);
         Fixture::finish(&mut state);
+    }
+);
+
+fn write_app_notes_config(root: &std::path::Path) {
+    fs::write(
+        root.join("config.json"),
+        r#"{"version":1,"features":{"indic_engine":false},"notes":{"engine":"app","auto":false}}"#,
+    )
+    .unwrap();
+}
+
+restart_test!(stop_summary_request_survives_restart_and_queues_once, {
+    use sidenote::core::{
+        meeting_completion::{self, NotesIntent},
+        notes,
+    };
+
+    let (api, mut state) = restart_fixture();
+    let root = core::state_dir();
+    write_app_notes_config(&root);
+    let input = core::meetings_dir().join(ACTIVE);
+    fs::create_dir_all(&input).unwrap();
+    fs::write(
+        input.join("manifest.json"),
+        json!({"id":ACTIVE,"created_at_ms":START,"status":"recording"}).to_string(),
+    )
+    .unwrap();
+    {
+        let mut data = api.data.lock().unwrap();
+        data.id = Some(ACTIVE);
+        data.meeting_state = Some("recording");
+        data.stop_state = Some("transcribing");
+    }
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    state.meeting_generate();
+    Fixture::finish(&mut state);
+    fs::write(
+        input.join("manifest.json"),
+        json!({"id":ACTIVE,"created_at_ms":START,"status":"transcribing","duration_ms":0})
+            .to_string(),
+    )
+    .unwrap();
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    let saved_stop = meeting_completion::reopen(&root, ACTIVE, ACTIVE)
+        .unwrap()
+        .expect("saved Stop receipt");
+    assert_eq!(saved_stop.notes, NotesIntent::Generate);
+    assert!(saved_stop.summary_pending);
+    assert_eq!(notes::status(ACTIVE), None);
+    drop(state);
+
+    let mut restarted = State::new();
+    let work = restarted.capture_live_work();
+    restarted.live_sync();
+    assert!(restarted.hex_has_finishing(ACTIVE));
+    assert!(restarted.pending_notes_submissions.is_empty());
+    assert_eq!(notes::status(ACTIVE), None);
+
+    fs::write(
+        input.join("manifest.json"),
+        json!({"id":ACTIVE,"created_at_ms":START,"status":"complete","duration_ms":1000})
+            .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        input.join("transcript.ndjson"),
+        r#"{"start_ms":0,"end_ms":1000,"text":"Northwind budget review","source":"microphone"}"#,
+    )
+    .unwrap();
+    restarted.hex.finishing_check = Some(Instant::now());
+    restarted.hex_connection_tick(&mut Tx::default());
+    assert!(restarted.pending_notes_submissions.contains_key(ACTIVE));
+    assert_eq!(restarted.pending_notes_submissions.len(), 1);
+    work.try_iter().for_each(|job| job());
+    assert_eq!(notes::status(ACTIVE), Some(notes::JobState::Queued));
+    assert!(!restarted.hex_has_finishing(ACTIVE));
+    assert_eq!(saved(ACTIVE).phase, parts::Phase::Ended);
+    assert!(
+        !meeting_completion::reopen(&root, ACTIVE, ACTIVE)
+            .unwrap()
+            .unwrap()
+            .summary_pending
+    );
+
+    let mut second_restart = State::new();
+    let _second_work = second_restart.capture_live_work();
+    second_restart.live_sync();
+    assert!(second_restart.pending_notes_submissions.is_empty());
+    assert!(!second_restart.hex_has_finishing(ACTIVE));
+});
+
+restart_test!(
+    startup_recovery_skips_unrequested_old_cancelled_and_existing_summaries,
+    {
+        use sidenote::core::{
+            meeting_completion::{self, NotesIntent, Stop, Wait},
+            notes,
+        };
+
+        let (_api, _seed) = restart_fixture();
+        let root = core::state_dir();
+        let hex = core::meetings_dir();
+        write_app_notes_config(&root);
+        let setup_complete = |id: &str, at: i64| {
+            let folder = hex.join(id);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(
+                folder.join("manifest.json"),
+                json!({"id":id,"created_at_ms":at,"status":"complete","duration_ms":1000})
+                    .to_string(),
+            )
+            .unwrap();
+            fs::write(
+                folder.join("transcript.ndjson"),
+                r#"{"start_ms":0,"end_ms":1000,"text":"Contoso quarterly sync","source":"microphone"}"#,
+            )
+            .unwrap();
+            parts::Meeting::begin(&root, id, at).unwrap()
+        };
+
+        let paused_id = "100000-1";
+        setup_complete(paused_id, 100_000);
+        meeting_completion::record_stop(
+            &root,
+            Stop {
+                aggregate_id: paused_id.into(),
+                part_id: paused_id.into(),
+                generation: 1,
+            },
+            NotesIntent::Pause,
+            130_000,
+        )
+        .unwrap();
+
+        let no_stop_id = "200000-2";
+        setup_complete(no_stop_id, 200_000);
+
+        let legacy_id = "300000-3";
+        setup_complete(legacy_id, 300_000);
+        fs::write(
+            parts::inputs(&root)
+                .join(legacy_id)
+                .join(format!("completion-{legacy_id}.json")),
+            json!({
+                "stop": {
+                    "aggregate_id": legacy_id,
+                    "part_id": legacy_id,
+                    "generation": 1
+                },
+                "notes": "Generate",
+                "deadline_unix_ms": 330_000,
+                "wait": "Waiting"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let cancelled_id = "400000-4";
+        setup_complete(cancelled_id, 400_000);
+        let cancelled_stop = Stop {
+            aggregate_id: cancelled_id.into(),
+            part_id: cancelled_id.into(),
+            generation: 1,
+        };
+        meeting_completion::record_stop(
+            &root,
+            cancelled_stop.clone(),
+            NotesIntent::Generate,
+            430_000,
+        )
+        .unwrap();
+        meeting_completion::set_wait(&root, &cancelled_stop, Wait::Cancelled).unwrap();
+
+        let existing_id = "500000-5";
+        setup_complete(existing_id, 500_000);
+        meeting_completion::record_stop(
+            &root,
+            Stop {
+                aggregate_id: existing_id.into(),
+                part_id: existing_id.into(),
+                generation: 1,
+            },
+            NotesIntent::Generate,
+            530_000,
+        )
+        .unwrap();
+        let existing_summary = r#"{"title":"Fabrikam existing summary","context":[],"topics":[],"todo":[],"to_settle":[]}"#;
+        let summary_path = parts::inputs(&root)
+            .join(existing_id)
+            .join("english-summary.json");
+        fs::write(&summary_path, existing_summary).unwrap();
+
+        let mut restarted = State::new();
+        let _work = restarted.capture_live_work();
+        restarted.live_sync();
+        assert!(restarted.pending_notes_submissions.is_empty());
+        for id in [paused_id, no_stop_id, legacy_id, cancelled_id, existing_id] {
+            assert_eq!(notes::status(id), None, "unexpected job for {id}");
+            assert!(!restarted.hex_has_finishing(id));
+        }
+        assert_eq!(fs::read_to_string(&summary_path).unwrap(), existing_summary);
+        assert!(
+            !meeting_completion::reopen(&root, existing_id, existing_id)
+                .unwrap()
+                .unwrap()
+                .summary_pending
+        );
+    }
+);
+
+restart_test!(
+    native_stop_summary_request_survives_close_before_stop_returns,
+    {
+        use sidenote::core::{
+            meeting_completion::{self, NotesIntent},
+            notes,
+        };
+        use std::sync::{Arc, Mutex, mpsc};
+
+        struct BlockingNativeStop {
+            id: sidenote_recorder::RecordingId,
+            arrived: Mutex<Option<mpsc::Sender<()>>>,
+            release: Mutex<Option<mpsc::Receiver<()>>>,
+        }
+
+        impl sidenote_recorder::RecorderBackend for BlockingNativeStop {
+            fn kind(&self) -> sidenote_recorder::BackendKind {
+                sidenote_recorder::BackendKind::Native
+            }
+
+            fn availability(&self) -> sidenote_recorder::Availability {
+                sidenote_recorder::Availability::Ready
+            }
+
+            fn start(
+                &self,
+                _request: &sidenote_recorder::StartRequest,
+            ) -> Result<sidenote_recorder::RecordingId, sidenote_recorder::RecorderError>
+            {
+                Err(sidenote_recorder::RecorderError::Busy)
+            }
+
+            fn stop(
+                &self,
+                id: &sidenote_recorder::RecordingId,
+            ) -> Result<sidenote_recorder::StopReport, sidenote_recorder::RecorderError>
+            {
+                if let Some(tx) = self.arrived.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = self.release.lock().unwrap().take() {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+                Ok(sidenote_recorder::StopReport {
+                    id: id.clone(),
+                    duration_ms: Some(1_000),
+                    capture_interrupted: false,
+                    capture_unclosed: false,
+                    no_speech: false,
+                })
+            }
+
+            fn status(
+                &self,
+            ) -> Result<sidenote_recorder::RecorderStatus, sidenote_recorder::RecorderError>
+            {
+                Ok(sidenote_recorder::RecorderStatus::Recording {
+                    id: self.id.clone(),
+                    started_at_ms: START as u64,
+                })
+            }
+
+            fn levels(
+                &self,
+            ) -> Result<Option<sidenote_recorder::Levels>, sidenote_recorder::RecorderError>
+            {
+                Ok(None)
+            }
+        }
+
+        let (_api, mut state) = restart_fixture();
+        let root = core::state_dir();
+        let hex = core::meetings_dir();
+        write_app_notes_config(&root);
+        let input = hex.join(ACTIVE);
+        fs::create_dir_all(&input).unwrap();
+        fs::write(
+            input.join("manifest.json"),
+            json!({"id":ACTIVE,"created_at_ms":START,"status":"recording"}).to_string(),
+        )
+        .unwrap();
+        parts::Meeting::begin(&root, ACTIVE, START).unwrap();
+        state.selected = Some(ACTIVE.into());
+        assert!(state.parts_select());
+        let (arrived_tx, arrived_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        state.hex.native_recorder = Some(Arc::new(BlockingNativeStop {
+            id: sidenote_recorder::RecordingId::new(ACTIVE).unwrap(),
+            arrived: Mutex::new(Some(arrived_tx)),
+            release: Mutex::new(Some(release_rx)),
+        }));
+
+        state.meeting_generate();
+        arrived_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let saved_stop = meeting_completion::reopen(&root, ACTIVE, ACTIVE)
+            .unwrap()
+            .expect("native Stop saved before backend.stop returned");
+        assert_eq!(saved_stop.notes, NotesIntent::Generate);
+        assert!(saved_stop.summary_pending);
+        let _ = release_tx.send(());
+        drop(state);
+
+        fs::write(
+            input.join("manifest.json"),
+            json!({"id":ACTIVE,"created_at_ms":START,"status":"complete","duration_ms":1000})
+                .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            input.join("transcript.ndjson"),
+            r#"{"start_ms":0,"end_ms":1000,"text":"Fabrikam launch plan","source":"microphone"}"#,
+        )
+        .unwrap();
+
+        let mut restarted = State::new();
+        let work = restarted.capture_live_work();
+        restarted.live_sync();
+        work.try_recv()
+            .expect("one queued summary after native mid-Stop restart")();
+        assert!(work.try_recv().is_err());
+        assert_eq!(notes::status(ACTIVE), Some(notes::JobState::Queued));
+        assert!(
+            !meeting_completion::reopen(&root, ACTIVE, ACTIVE)
+                .unwrap()
+                .unwrap()
+                .summary_pending
+        );
+    }
+);
+
+restart_test!(
+    restored_stop_updates_notes_that_cover_only_the_parts_before_a_resume,
+    {
+        use sidenote::core::{
+            meeting_completion::{self, NotesIntent, Stop},
+            notes,
+            recording_guard::{MIN_DURATION_MS, MIN_WORDS},
+        };
+
+        let (_api, _seed) = restart_fixture();
+        let root = core::state_dir();
+        let hex = core::meetings_dir();
+        write_app_notes_config(&root);
+        let (first, second) = ("600000-6", "700000-7");
+        for (id, at, text) in [
+            (first, 600_000, "Northwind budget review"),
+            (second, 700_000, "Northwind hiring plan"),
+        ] {
+            let folder = hex.join(id);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(
+                folder.join("manifest.json"),
+                json!({"id":id,"created_at_ms":at,"status":"complete","duration_ms":MIN_DURATION_MS})
+                    .to_string(),
+            )
+            .unwrap();
+            let text = format!("{text} ").repeat(MIN_WORDS);
+            fs::write(
+                folder.join("transcript.ndjson"),
+                json!({"start_ms":0,"end_ms":MIN_DURATION_MS,"text":text,"source":"microphone"})
+                    .to_string(),
+            )
+            .unwrap();
+        }
+        let mut meeting = parts::Meeting::begin(&root, first, 600_000).unwrap();
+        let input = meeting.prepare_notes(&root, &hex).unwrap();
+        fs::write(
+            input.join("english-summary.json"),
+            r#"{"title":"Northwind budget","context":[],"topics":[],"todo":[],"to_settle":[]}"#,
+        )
+        .unwrap();
+        meeting.resume(&root, second, 700_000).unwrap();
+        assert_eq!(saved(first).requested_parts, 1);
+        meeting_completion::record_stop(
+            &root,
+            Stop {
+                aggregate_id: first.into(),
+                part_id: second.into(),
+                generation: 1,
+            },
+            NotesIntent::Generate,
+            730_000,
+        )
+        .unwrap();
+
+        let mut restarted = State::new();
+        let work = restarted.capture_live_work();
+        restarted.live_sync();
+        work.try_recv()
+            .expect("one summary that covers the resumed part")();
+        assert!(work.try_recv().is_err());
+        assert_eq!(notes::status(first), Some(notes::JobState::Queued));
+        assert_eq!(saved(first).requested_parts, 2);
+        assert!(
+            !meeting_completion::reopen(&root, first, second)
+                .unwrap()
+                .unwrap()
+                .summary_pending
+        );
+    }
+);
+
+fn damaged_record() -> std::path::PathBuf {
+    let record = core::state_dir().join("local/meeting-parts/200000-2.json");
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(&record, "{").unwrap();
+    record
+}
+
+restart_test!(
+    a_damaged_meeting_does_not_stop_another_summary_after_restart,
+    {
+        use sidenote::core::meeting_completion::{self, NotesIntent, Stop};
+
+        let (_api, mut state) = restart_fixture();
+        let root = core::state_dir();
+        write_app_notes_config(&root);
+        manifest(ACTIVE, START, "transcribing");
+        parts::Meeting::begin(&root, ACTIVE, START).unwrap();
+        let stop = Stop {
+            aggregate_id: ACTIVE.into(),
+            part_id: ACTIVE.into(),
+            generation: 1,
+        };
+        meeting_completion::record_stop(&root, stop, NotesIntent::Generate, START + 30_000)
+            .unwrap()
+            .unwrap();
+        let damaged = damaged_record();
+
+        state.live_sync();
+
+        assert!(state.hex_has_finishing(ACTIVE));
+        assert!(!state.hex.stops_restore_failed);
+        assert_eq!(fs::read(&damaged).unwrap(), b"{");
+    }
+);
+
+restart_test!(
+    a_damaged_meeting_does_not_stop_another_from_being_restored,
+    {
+        let (_api, mut state) = restart_fixture();
+        let paused = paused_meeting(ACTIVE, START);
+        let damaged = damaged_record();
+
+        state.parts_sync();
+
+        let live = state
+            .live
+            .as_ref()
+            .expect("the readable meeting is restored");
+        assert_eq!(live.session.as_ref().unwrap().id, paused.id);
+        assert!(state.hex.parts_restore_checked);
+        assert_eq!(state.hex.error, Some("Could not read meeting parts."));
+        assert_eq!(fs::read(&damaged).unwrap(), b"{");
+    }
+);
+
+restart_test!(
+    a_damaged_meeting_does_not_stop_another_from_being_repaired,
+    {
+        let _scoped = crate::test_paths::scoped();
+        let (_api, mut state) = restart_fixture();
+        let folder = killed_part();
+        let damaged = damaged_record();
+
+        crate::ui::recording_end::close_lost_parts(&mut state);
+
+        assert!(!state.hex.repair_deferred);
+        let raw = fs::read(folder.join("manifest.json")).unwrap();
+        let repaired: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(repaired["status"], "complete");
+        assert_eq!(fs::read(&damaged).unwrap(), b"{");
     }
 );

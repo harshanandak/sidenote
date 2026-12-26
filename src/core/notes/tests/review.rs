@@ -191,6 +191,8 @@ fn missing_prepared_input_does_not_starve_healthy_notes() {
     for name in ["manifest.json", "transcript.ndjson", "quick-title.json"] {
         fs::copy(hex.join(ID).join(name), second.join(name)).unwrap();
     }
+    let part_backup = root.0.join("backup-part-input");
+    fs::rename(hex.join(ID), &part_backup).unwrap();
     queue::enqueue_in(&root.0, &hex, other, None, &settings).unwrap();
     let mut fake = Fake::new(vec![Ok(summary()), Ok(sorted())]);
     queue::drain(&root.0, &hex, &mut fake, || Ok(settings.clone())).unwrap();
@@ -206,7 +208,11 @@ fn missing_prepared_input_does_not_starve_healthy_notes() {
     );
     assert_eq!(fake.calls.len(), 2);
     // Restore A's input; the deferred job becomes eligible again and completes.
+    fs::rename(&part_backup, hex.join(ID)).unwrap();
     fs::rename(&backup, inputs.join(ID)).unwrap();
+    let mut waiting = queue::read(&root.0, ID).unwrap().unwrap();
+    waiting.next_try_at = Some(0);
+    store_io::write(&queue::job_path(&root.0, ID), &waiting).unwrap();
     let mut fake = Fake::new(vec![
         Ok(r#"{"title":"Delivery planning"}"#.into()),
         Ok(summary()),

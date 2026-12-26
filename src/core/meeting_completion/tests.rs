@@ -175,3 +175,108 @@ fn receipt_follows_aggregate_through_recycle_and_restore() {
     assert!(receipt.is_file());
     assert_eq!(reopen(&state, FIRST, SECOND).unwrap(), Some(saved));
 }
+
+#[test]
+fn old_receipt_without_summary_pending_loads_as_no_request() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    Meeting::begin(root, FIRST, 100).unwrap();
+    let path = meeting_parts::inputs(root)
+        .join(FIRST)
+        .join(format!("completion-{FIRST}.json"));
+    let legacy = serde_json::json!({
+        "stop": {
+            "aggregate_id": FIRST,
+            "part_id": FIRST,
+            "generation": 1
+        },
+        "notes": "Generate",
+        "deadline_unix_ms": DEADLINE,
+        "wait": "Waiting"
+    });
+    store_io::write(&path, &legacy).unwrap();
+
+    let loaded = reopen(root, FIRST, FIRST).unwrap().unwrap();
+    assert_eq!(loaded.notes, NotesIntent::Generate);
+    assert_eq!(loaded.wait, Wait::NeedsRecheck);
+    assert!(!loaded.summary_pending);
+    assert!(pending_summaries(root).unwrap().is_empty());
+}
+
+#[test]
+fn summary_pending_clears_once_and_stays_cleared_on_cancel_or_duplicate() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    Meeting::begin(root, FIRST, 100).unwrap();
+    Meeting::begin(root, OTHER, 300).unwrap();
+
+    let generate = stop(FIRST, 1);
+    let saved = record_stop(root, generate.clone(), NotesIntent::Generate, DEADLINE)
+        .unwrap()
+        .unwrap();
+    assert!(saved.summary_pending);
+
+    let pause = Stop {
+        aggregate_id: OTHER.into(),
+        part_id: OTHER.into(),
+        generation: 1,
+    };
+    let paused = record_stop(root, pause, NotesIntent::Pause, DEADLINE)
+        .unwrap()
+        .unwrap();
+    assert!(!paused.summary_pending);
+
+    let pending = pending_summaries(root).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].stop, generate);
+
+    let cleared = clear_summary(root, &generate).unwrap().unwrap();
+    assert!(!cleared.summary_pending);
+    assert!(pending_summaries(root).unwrap().is_empty());
+
+    let duplicate = record_stop(root, generate, NotesIntent::Generate, DEADLINE)
+        .unwrap()
+        .unwrap();
+    assert!(!duplicate.summary_pending);
+    assert!(pending_summaries(root).unwrap().is_empty());
+
+    let cancelled = stop(FIRST, 2);
+    record_stop(root, cancelled.clone(), NotesIntent::Generate, DEADLINE + 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending_summaries(root).unwrap().len(), 1);
+    set_wait(root, &cancelled, Wait::Cancelled)
+        .unwrap()
+        .unwrap();
+    assert!(!reopen(root, FIRST, FIRST).unwrap().unwrap().summary_pending);
+    assert!(pending_summaries(root).unwrap().is_empty());
+}
+
+#[test]
+fn a_damaged_meeting_does_not_hide_another_pending_summary() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    Meeting::begin(root, FIRST, 100).unwrap();
+    Meeting::begin(root, OTHER, 300).unwrap();
+    let generate = stop(FIRST, 1);
+    record_stop(root, generate.clone(), NotesIntent::Generate, DEADLINE)
+        .unwrap()
+        .unwrap();
+    let damaged = root.join(format!("local/meeting-parts/{OTHER}.json"));
+    std::fs::write(&damaged, "{").unwrap();
+
+    let pending = pending_summaries(root).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].stop, generate);
+    assert_eq!(std::fs::read(&damaged).unwrap(), b"{");
+}
+
+#[test]
+fn an_unreadable_parts_folder_is_not_reported_as_nothing_pending() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    std::fs::create_dir_all(root.join("local")).unwrap();
+    std::fs::write(root.join("local/meeting-parts"), "").unwrap();
+
+    assert!(pending_summaries(root).is_err());
+}

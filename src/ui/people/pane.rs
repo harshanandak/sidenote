@@ -10,6 +10,7 @@ use crate::ui::{
         list_row::{ListRowState, ListRowVariant, list_row},
         tokens::{Elevation, Radius, Size, Space, corner, row_height},
     },
+    list::flat,
     nav, roles, tasks, teams,
     theme::Palette,
     widgets::{
@@ -61,6 +62,39 @@ pub(in crate::ui) fn close_detail(s: &mut State, tx: &mut Tx) -> bool {
     true
 }
 
+/// Keeps the open card through a refresh whose list cannot be trusted.
+pub(in crate::ui) fn hold_detail(s: &mut State) {
+    let Some(id) = s.people.detail.as_deref() else {
+        return;
+    };
+    let person = roster(s).into_iter().find(|person| key(&person.name) == id);
+    if person.is_some() {
+        s.people.held = person;
+    }
+}
+
+/// Closes the open card when a trusted list no longer has its person.
+pub(in crate::ui) fn close_vanished_detail(s: &mut State) {
+    s.people.held = None;
+    let Some(id) = s.people.detail.as_deref() else {
+        return;
+    };
+    if !roster(s).iter().any(|person| key(&person.name) == id) {
+        s.people.detail = None;
+    }
+}
+
+/// Moves focus to the search box unless it is somewhere that outlives the person `id`.
+pub(in crate::ui) fn focus_search_after(s: &State, id: &str, tx: &mut Tx) {
+    let kept = tx.focused_path().is_some()
+        && !tx.focus_within("people-panel")
+        && !tx.focus_within(&format!("person-{id}"));
+    if s.page() == nav::Page::People && !kept {
+        tx.focus("people-search", tx.focus_visible());
+        tx.scroll_into_view_in("people-scroll", "people-search");
+    }
+}
+
 fn person_meetings<'a>(
     meetings: &'a [Meeting],
     affiliations: &Affiliations,
@@ -96,7 +130,7 @@ fn recurring_meeting(history: &[&Meeting]) -> Option<String> {
     // Use the latest repeated title and count its other recorded occurrences.
     titles.into_iter().find_map(|title| {
         let count = counts[&key(title)];
-        (count > 1).then(|| format!("{title} +{}", count - 1))
+        (count > 1).then(|| format!("{} +{}", flat(title), count - 1))
     })
 }
 
@@ -216,6 +250,7 @@ fn wrap(role: roles::Role, text: impl Into<String>, ink: Color) -> El {
 }
 
 fn task_row(task: &TaskItem, p: Palette) -> El {
+    let title = flat(&task.title);
     let (mark, status_ink) = match (task.done, task.status) {
         (true, _) => (&icons::DONE, p.ok),
         (_, TaskStatus::Todo) => (&icons::CIRCLE, p.faint),
@@ -237,7 +272,7 @@ fn task_row(task: &TaskItem, p: Palette) -> El {
     if !task.manual && !task.meeting_title.is_empty() {
         meta = meta
             .child(roles::META.line("·", p.faint))
-            .child(roles::META.line(task.meeting_title.clone(), p.soft));
+            .child(roles::META.line(flat(&task.meeting_title), p.soft));
     }
     let id = task.meeting_id.clone();
     let index = task.index;
@@ -254,7 +289,7 @@ fn task_row(task: &TaskItem, p: Palette) -> El {
                     .min_w(0.0)
                     .grow(1.0)
                     .gap(2.0)
-                    .child(wrap(roles::SMALL.medium(), &task.title, p.ink))
+                    .child(wrap(roles::SMALL.medium(), title.as_str(), p.ink))
                     .child(meta),
             ],
             ListRowVariant::Tall,
@@ -263,7 +298,7 @@ fn task_row(task: &TaskItem, p: Palette) -> El {
         )
         .px(Space::X0),
     )
-    .label(format!("Open the task: {}", task.title))
+    .label(format!("Open the task: {title}"))
     .focus_ring(1.0, 0.0, p.line)
     .hover(p.chip)
     .focus_fill(p.chip)
@@ -273,7 +308,7 @@ fn task_row(task: &TaskItem, p: Palette) -> El {
 
 fn meeting_row(meeting: &Meeting, today: NaiveDate, p: Palette) -> El {
     let id = meeting.id.clone();
-    let full = meeting.diary_title.clone();
+    let full = flat(&meeting.diary_title);
     let open = move |s: &mut State, tx: &mut Tx| s.select(&id, tx);
     let date = meeting.started.map(|d| short_day(d.date_naive(), today));
     pressable(
@@ -626,11 +661,12 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 3
 
 pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     let people = roster(s);
-    let person = s
-        .people
-        .detail
-        .as_ref()
-        .and_then(|id| people.iter().find(|person| key(&person.name) == *id));
+    let person = s.people.detail.as_ref().and_then(|id| {
+        people
+            .iter()
+            .chain(&s.people.held)
+            .find(|person| key(&person.name) == *id)
+    });
     let mut pages = s.people.history_pages.borrow_mut();
     let selected = person.and(s.people.detail.as_deref());
     if pages.person.as_deref() != selected {

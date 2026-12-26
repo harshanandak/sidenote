@@ -81,8 +81,7 @@ pub(super) fn note_title_in(meetings: &[sidenote::core::Meeting], id: &str) -> S
         meetings
             .iter()
             .find(|meeting| meeting.id == id)
-            .map_or(id, |meeting| meeting.title.as_str())
-            .into()
+            .map_or_else(|| id.into(), |meeting| flat(&meeting.title))
     }
 }
 
@@ -96,7 +95,7 @@ pub(super) fn note_date(meetings: &[sidenote::core::Meeting], id: &str) -> Strin
 }
 
 fn conflicts_count(m: &MemState) -> usize {
-    let query = m.search.text.trim().to_lowercase();
+    let query = m.search_query();
     m.shown_proposals(m.kind)
         .filter(|pp| {
             let pr = &pp.proposal;
@@ -105,8 +104,8 @@ fn conflicts_count(m: &MemState) -> usize {
                     .as_ref()
                     .is_none_or(|p| pr.project.as_ref() == Some(p))
                 && (query.is_empty()
-                    || pr.text.to_lowercase().contains(&query)
-                    || pr.rationale.to_lowercase().contains(&query))
+                    || normalize_search_text(&pr.text).contains(&query)
+                    || normalize_search_text(&pr.rationale).contains(&query))
         })
         .count()
 }

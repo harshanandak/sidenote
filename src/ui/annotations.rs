@@ -73,6 +73,8 @@ const MARK_BADGE_LARGE: f32 = 23.0;
 const MARK_BADGE_SMALL: f32 = 18.0;
 const PLACE_LIMIT: usize = 64;
 const LIST_PLACE: &str = "list";
+const ROW_KEY: &str = "annotation-row-";
+const PICK_KEY: &str = "meeting-capture-pick-";
 
 #[derive(Clone, Default)]
 struct PlaceMemory {
@@ -141,6 +143,49 @@ fn focus_opener(s: &State, place: &str, tx: &mut rune::Tx) {
         .and_then(|memory| memory.opener.clone());
     if let Some(control) = opener {
         tx.focus_when_shown(control, tx.focus_visible());
+    }
+}
+
+/// Moves focus to Refresh when a scan removed the focused capture. Left alone, Rune hands focus
+/// to the next row, and Enter opens a capture the person never chose.
+pub(super) fn leave_removed_row(s: &State, tx: &mut rune::Tx) {
+    let removed = tx
+        .focused()
+        .and_then(|focused| focused.strip_prefix(ROW_KEY))
+        .is_some_and(|key| {
+            !s.annotations
+                .captures
+                .iter()
+                .any(|capture| media::capture_key(capture) == key)
+        });
+    if removed {
+        tx.focus("annotations-refresh", tx.focus_visible());
+        if tx.focus_visible() {
+            tx.scroll_into_view_in("annotations-pane", "annotations-refresh");
+        }
+    }
+}
+
+/// Does the same for the capture picker in a meeting, which is gone once one capture is left.
+/// Focus moves to the open tab.
+pub(super) fn leave_removed_pick(s: &State, tx: &mut rune::Tx) {
+    let Some(key) = tx
+        .focused()
+        .and_then(|focused| focused.strip_prefix(PICK_KEY))
+    else {
+        return;
+    };
+    let Some(meeting) = s.current() else {
+        return;
+    };
+    let captures = s.meeting_pictures(&meeting.id);
+    let shown = captures.len() > 1
+        && captures
+            .iter()
+            .any(|capture| media::capture_key(capture) == key);
+    if !shown {
+        let tab = if captures.is_empty() { 0 } else { 3 };
+        tx.focus(super::meeting::READING_TAB_KEYS[tab], tx.focus_visible());
     }
 }
 
@@ -970,6 +1015,10 @@ impl State {
             let meeting_id = meeting_id.to_owned();
             self.reset_navigation();
             self.selected = Some(meeting_id);
+            self.switch_question_draft(
+                super::ask_settings::QuestionOwner::Shared,
+                self.question_owner(),
+            );
             self.load_saved();
             self.meeting_tab = super::meeting::Tab::Steps;
             self.annotations.leave_page();
@@ -1117,7 +1166,6 @@ impl State {
                 .children(step_tag),
         )
         .key(key)
-        .press_on_return()
         .label(label)
         .focus_ring(1.0, 0.0, p.line)
         .hover(p.chip)
@@ -1991,6 +2039,7 @@ fn close_capture_to_notes(s: &mut State, tx: &mut rune::Tx) {
     s.annotations.images.clear();
     s.annotations.review = None;
     s.annotations.note_open = false;
+    s.meeting_return = None;
     s.back_to_notes(tx);
 }
 
@@ -2102,7 +2151,7 @@ pub(in crate::ui) fn capture_picker(s: &State, captures: &[&Capture], p: Palette
             .map(|t| one_line(&t))
             .unwrap_or_else(|| format!("Capture {}", i + 1));
         let label = format!("Capture {} of {total}, {title}", i + 1);
-        let chip = super::widgets::quiet_button(&title, &format!("meeting-capture-pick-{i}"), p)
+        let chip = super::widgets::quiet_button(&title, &format!("{PICK_KEY}{key}"), p)
             .label(label)
             .checked(selected)
             .fill(if selected { p.sel } else { Color::TRANSPARENT })
@@ -2550,7 +2599,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, _narrow: bool, layer: &mut Vec<El>) 
             let mut rows = col().w_full();
             for c in &s.annotations.captures {
                 let capture_key = media::capture_key(c);
-                let row_key = format!("annotation-row-{capture_key}");
+                let row_key = format!("{ROW_KEY}{capture_key}");
                 let opener_key = row_key.clone();
                 rows = rows.child(
                     pressable(
@@ -2580,7 +2629,6 @@ pub fn pane(s: &State, k: &Kit, p: Palette, _narrow: bool, layer: &mut Vec<El>) 
                     .label(format!("{}: {}", c.app(), c.title()))
                     .radius(corner(9.0))
                     .hover(p.chip)
-                    .press_on_return()
                     .on_press(move |s: &mut State| {
                         remember_opener(s, LIST_PLACE.into(), &opener_key);
                         s.select_annotation_key(&capture_key);
@@ -4334,6 +4382,69 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_focused_capture_does_not_hand_focus_to_another() {
+        let root = tempfile::tempdir().unwrap();
+        let store = sidenote::core::StateStore::new(root.path().to_path_buf());
+        let mut s = State::new_in(Some(store), false);
+        (s.events_tx, s.events_rx) = std::sync::mpsc::channel();
+        s.config.features.annotations = true;
+        s.annotations.open = true;
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let base =
+            annotations::scan(&fixtures.join("tests/fixtures/annotations")).captures[0].clone();
+        let captures: Vec<Capture> = ["capture-a", "capture-b", "capture-c"]
+            .into_iter()
+            .map(|name| {
+                let mut capture = base.clone();
+                capture.folder = root.path().join(name);
+                capture
+            })
+            .collect();
+        let focused_row = format!("{ROW_KEY}{}", media::capture_key(&captures[1]));
+        s.annotations.captures = captures.clone();
+
+        let mut rt = alternate_page_runtime(s);
+        let focused = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .iter()
+                .find(|e| !e.exiting && e.focused)
+                .and_then(|e| e.key.as_deref().map(str::to_owned))
+        };
+        rt.update(|_, tx| tx.focus(focused_row.clone(), true));
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some(focused_row.as_str()));
+
+        let sent = rt.state.events_tx.send(Event::Annotations(Msg::Scanned {
+            scan: Scan {
+                captures: vec![captures[0].clone(), captures[2].clone()],
+                ..Scan::default()
+            },
+            roots: None,
+            shortcut: None,
+            disabled: false,
+            can_record: false,
+        }));
+        assert!(sent.is_ok());
+        rt.update(|s, tx| {
+            super::super::apply_pending(s, false, tx);
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.annotations.captures.len(), 2);
+        assert_eq!(focused(&rt).as_deref(), Some("annotations-refresh"));
+
+        let previous = SKIP_REFRESH_SPAWN.replace(true);
+        rt.key(rune::KeyEvent {
+            key: Key::Enter,
+            mods: rune::Mods::default(),
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        SKIP_REFRESH_SPAWN.set(previous);
+        assert!(rt.state.annotations.selected.is_none());
+    }
+
+    #[test]
     fn annotations_keep_scroll_and_focus_across_views_and_home() {
         let root = tempfile::tempdir().unwrap();
         let store = sidenote::core::StateStore::new(root.path().to_path_buf());
@@ -5012,8 +5123,9 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.presented("meeting-capture-picker").is_some());
-        assert!(rt.presented("meeting-capture-pick-0").is_some());
-        assert!(rt.presented("meeting-capture-pick-1").is_some());
+        for capture in &rt.state.annotations.captures {
+            assert!(rt.presented(&pick_key(capture)).is_some());
+        }
         let elements = rt.elements();
         let mut seen = std::collections::HashSet::new();
         for el in &elements {
@@ -5073,6 +5185,99 @@ mod tests {
         rt.frame(0.0);
         assert_eq!(rt.state.annotations.selected.as_ref(), Some(&second_folder));
         assert_eq!(rt.state.annotations.filmstrip_step, 1);
+    }
+
+    fn pick_key(capture: &Capture) -> String {
+        format!("{PICK_KEY}{}", media::capture_key(capture))
+    }
+
+    /// Focuses one capture in the picker, drops another in a scan and returns the focused key.
+    fn focus_pick_then_remove(
+        rt: &mut rune::Runtime<State>,
+        focus: usize,
+        remove: usize,
+    ) -> Option<String> {
+        let mut captures = rt.state.annotations.captures.clone();
+        let row = pick_key(&captures[focus]);
+        rt.update(|_, tx| tx.focus(row.clone(), true));
+        rt.frame(0.0);
+        assert_eq!(rt.presented_focus_key(), Some(row.as_str()));
+
+        captures.remove(remove);
+        let left = captures.len();
+        let sent = rt.state.events_tx.send(Event::Annotations(Msg::Scanned {
+            scan: Scan {
+                captures,
+                ..Scan::default()
+            },
+            roots: None,
+            shortcut: None,
+            disabled: false,
+            can_record: false,
+        }));
+        assert!(sent.is_ok());
+        rt.update(|s, tx| {
+            super::super::apply_pending(s, false, tx);
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.annotations.captures.len(), left);
+        rt.presented_focus_key().map(str::to_owned)
+    }
+
+    fn picker_runtime(
+        root: &std::path::Path,
+        count: usize,
+        selected: usize,
+    ) -> rune::Runtime<State> {
+        let mut s = meeting_with_captures(root, count);
+        (s.events_tx, s.events_rx) = std::sync::mpsc::channel();
+        s.annotations.selected = Some(s.annotations.captures[selected].folder.clone());
+        s.meeting_tab = super::super::meeting::Tab::Steps;
+        let mut rt = rune::Runtime::with_text(
+            s,
+            super::super::view,
+            (1280.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.on_key = Some(super::super::on_key);
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
+
+    fn press_enter(rt: &mut rune::Runtime<State>) {
+        rt.key(rune::KeyEvent {
+            key: Key::Enter,
+            mods: rune::Mods::default(),
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    #[test]
+    fn the_capture_picker_keeps_focus_on_its_capture_when_an_older_one_goes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = picker_runtime(root.path(), 3, 2);
+        let second = rt.state.annotations.captures[1].clone();
+        let focused = focus_pick_then_remove(&mut rt, 1, 0);
+        assert_eq!(focused, Some(pick_key(&second)));
+        press_enter(&mut rt);
+        assert_eq!(rt.state.annotations.selected, Some(second.folder));
+    }
+
+    #[test]
+    fn a_removed_focused_pick_does_not_hand_focus_to_another() {
+        for count in [3, 2] {
+            let root = tempfile::tempdir().unwrap();
+            let mut rt = picker_runtime(root.path(), count, 0);
+            let first = rt.state.annotations.captures[0].folder.clone();
+            let focused = focus_pick_then_remove(&mut rt, 1, 1);
+            assert_eq!(focused.as_deref(), Some("meeting-steps"));
+            press_enter(&mut rt);
+            assert_eq!(rt.state.annotations.selected, Some(first));
+        }
     }
 
     #[test]

@@ -2224,6 +2224,10 @@ fn cloud_recovery_discards_streamed_text_and_keeps_the_retry_question() {
 
     assert!(!rt.state.asks.contains_key(MEETING));
     assert!(rt.state.store.load(MEETING).unwrap().messages.is_empty());
+    assert!(rt.state.question.text.is_empty());
+    assert_no_ask_alert(&rt);
+
+    rt.update(|s, tx| s.select(MEETING, tx));
     assert_eq!(rt.state.question.text, STOP_QUESTION);
     assert_no_ask_alert(&rt);
 }
@@ -8754,7 +8758,6 @@ fn ask_memory_fixture(size: (f32, f32)) -> Runtime<State> {
         s.go_home();
         s.memory_open = true;
         s.memory.migrated = true;
-        s.memory.browse = true;
         s.memory.tab = memory::Tab::All;
         s.memory.records = vec![serde_json::from_value(serde_json::json!({
             "id": "ask-record", "type": "decision", "text": "Synthetic decision", "project": "Demo",
@@ -8886,6 +8889,104 @@ fn opening_and_closing_a_memory_record_keeps_ask_focus_draft_and_scroll() {
     }
 }
 
+/// Presses a real control with the mouse and types one letter, which must reach the question.
+fn press_and_keep_typing(rt: &mut Runtime<State>, key: &str) {
+    let before = rt.state.question.text.clone();
+    tap(rt, key);
+    settle_ask_bar(rt);
+    assert!(ask_editor(rt).focused, "{key} took the caret from Ask");
+    rt.key(Key::Text("x".into()).into());
+    rt.frame(0.0);
+    assert_eq!(rt.state.question.text, format!("{before}x"), "{key}");
+}
+
+#[test]
+fn pressing_a_memory_record_and_its_close_keeps_the_ask_caret() {
+    if in_parent("pressing_a_memory_record_and_its_close_keeps_the_ask_caret") {
+        return;
+    }
+    for (width, controls) in [
+        (1320.0, &["panel-close"][..]),
+        (640.0, &["panel-close", "panel-back"][..]),
+    ] {
+        let mut rt = ask_memory_fixture((width, 900.0));
+        settle_ask_bar(&mut rt);
+        focus_ask_card(&mut rt);
+        rt.key(Key::Text("Keep this draft".into()).into());
+        for tab in [memory::Tab::All, memory::Tab::Accepted] {
+            rt.update(|s, _| s.memory.tab = tab);
+            settle_ask_bar(&mut rt);
+            for close in controls {
+                press_and_keep_typing(&mut rt, "mrow-ask-record");
+                assert!(rt.state.memory.panel);
+                press_and_keep_typing(&mut rt, close);
+                assert!(!rt.state.memory.panel);
+            }
+        }
+    }
+}
+
+#[test]
+fn pressing_a_check_finding_and_its_close_keeps_the_ask_caret() {
+    if in_parent("pressing_a_check_finding_and_its_close_keeps_the_ask_caret") {
+        return;
+    }
+    for (width, controls) in [
+        (1320.0, &["panel-close"][..]),
+        (640.0, &["panel-close", "panel-back"][..]),
+    ] {
+        let mut rt = ask_page_fixture((width, 900.0));
+        rt.update(|s, _| {
+            s.go_home();
+            s.check_open = true;
+            s.check.report_open = true;
+        });
+        settle_ask_bar(&mut rt);
+        focus_ask_card(&mut rt);
+        rt.key(Key::Text("Keep this draft".into()).into());
+        rt.update(|s, _| {
+            let mut report = fade_check_report();
+            report.content.findings.truncate(1);
+            report.content.findings[0].id = "ask-finding".into();
+            s.check.report = Some(report);
+        });
+        settle_ask_bar(&mut rt);
+        for close in controls {
+            press_and_keep_typing(&mut rt, "frow-0");
+            assert!(rt.state.check.panel);
+            press_and_keep_typing(&mut rt, close);
+            assert!(!rt.state.check.panel);
+        }
+    }
+}
+
+#[test]
+fn a_memory_record_opened_without_ask_still_takes_and_drops_focus() {
+    if in_parent("a_memory_record_opened_without_ask_still_takes_and_drops_focus") {
+        return;
+    }
+    let mut rt = ask_memory_fixture((1320.0, 900.0));
+    settle_ask_bar(&mut rt);
+    for keyboard in [false, true] {
+        for (key, open) in [("mrow-ask-record", true), ("panel-close", false)] {
+            if keyboard {
+                rt.update(|_, tx| tx.focus(key, true));
+                rt.key(Key::Enter.into());
+            } else {
+                tap(&mut rt, key);
+            }
+            settle_ask_bar(&mut rt);
+            assert_eq!(rt.state.memory.panel, open, "keyboard={keyboard}");
+            let focused = rt.elements().into_iter().find(|e| e.focused && !e.exiting);
+            assert_eq!(
+                focused.and_then(|e| e.key).as_deref(),
+                open.then_some(key),
+                "keyboard={keyboard}"
+            );
+        }
+    }
+}
+
 #[test]
 fn memory_ask_keeps_the_top_paragraph_when_a_detail_reflows_the_thread() {
     if in_parent("memory_ask_keeps_the_top_paragraph_when_a_detail_reflows_the_thread") {
@@ -8958,6 +9059,124 @@ fn memory_ask_keeps_the_top_paragraph_when_a_detail_reflows_the_thread() {
             );
         }
     }
+}
+
+/// A two-message all-meetings thread on Memory, long enough to scroll, moved with the wheel.
+fn scrolled_memory_thread(dy: f32) -> Runtime<State> {
+    let mut rt = ask_memory_fixture((1320.0, 900.0));
+    rt.update(|s, _| {
+        s.saved.messages = long_ask_thread("first");
+        s.store.save(core::ALL_KEY, &s.saved).unwrap();
+    });
+    settle_ask_bar(&mut rt);
+    wheel_ask_thread(&mut rt, dy);
+    rt
+}
+
+fn long_ask_thread(id: &str) -> Vec<Message> {
+    vec![
+        Message {
+            role: "user".into(),
+            text: "What did Northwind decide?".into(),
+            id: Some(format!("{id}-question")),
+            ..Default::default()
+        },
+        Message {
+            role: "assistant".into(),
+            text: "This is a synthetic answer with room to scroll.\n\n".repeat(36),
+            id: Some(format!("{id}-answer")),
+            ..Default::default()
+        },
+    ]
+}
+
+fn wheel_ask_thread(rt: &mut Runtime<State>, dy: f32) {
+    let [x, y, w, h] = presented_rect(rt, "thread-scroll");
+    rt.wheel(x + w / 2.0, y + h / 2.0, dy);
+    settle_ask_bar(rt);
+}
+
+fn ask_thread_offset(rt: &Runtime<State>) -> f32 {
+    element(rt, &rt.state.msg_key(1)).scrolled[1]
+}
+
+#[test]
+fn the_ask_thread_keeps_its_place_from_memory_to_home_and_back() {
+    if in_parent("the_ask_thread_keeps_its_place_from_memory_to_home_and_back") {
+        return;
+    }
+    let mut rt = scrolled_memory_thread(-300.0);
+    let place = ask_thread_offset(&rt);
+    assert!(place > 100.0, "the wheel moved the thread to {place}");
+
+    tap(&mut rt, "nav-home");
+    settle_ask_bar(&mut rt);
+    assert!(rt.state.page() == nav::Page::Home);
+    assert!((ask_thread_offset(&rt) - place).abs() <= 1.0);
+
+    wheel_ask_thread(&mut rt, -120.0);
+    let place = ask_thread_offset(&rt);
+    tap(&mut rt, "view-memory");
+    settle_ask_bar(&mut rt);
+    assert!(rt.state.page() == nav::Page::Memory);
+    assert!((ask_thread_offset(&rt) - place).abs() <= 1.0);
+}
+
+#[test]
+fn an_ask_thread_left_at_its_end_while_answering_opens_at_its_end() {
+    if in_parent("an_ask_thread_left_at_its_end_while_answering_opens_at_its_end") {
+        return;
+    }
+    let mut rt = scrolled_memory_thread(0.0);
+    let answer = |rt: &mut Runtime<State>, lines: usize| {
+        rt.update(|s, _| {
+            let mut run = crate::ui::AskRun::stand_in("Codex", &[], 0);
+            run.text = "A synthetic reply that is still being written.\n\n".repeat(lines);
+            s.asks.insert(core::ALL_KEY.into(), run);
+        });
+        settle_ask_bar(rt);
+    };
+    answer(&mut rt, 4);
+    wheel_ask_thread(&mut rt, -9000.0);
+    let old_end = ask_thread_offset(&rt);
+    answer(&mut rt, 12);
+
+    tap(&mut rt, "nav-home");
+    settle_ask_bar(&mut rt);
+    let opened = ask_thread_offset(&rt);
+    assert!(opened > old_end + 50.0, "{opened} after {old_end}");
+    wheel_ask_thread(&mut rt, -9000.0);
+    assert!((ask_thread_offset(&rt) - opened).abs() <= 1.0);
+}
+
+#[test]
+fn another_ask_scope_or_chat_never_gets_the_kept_place() {
+    if in_parent("another_ask_scope_or_chat_never_gets_the_kept_place") {
+        return;
+    }
+    let mut rt = scrolled_memory_thread(-300.0);
+    assert!(ask_thread_offset(&rt) > 100.0);
+    rt.update(|s, tx| {
+        let mut saved = s.store.load(MEETING).unwrap();
+        saved.messages = long_ask_thread("meeting");
+        s.store.save(MEETING, &saved).unwrap();
+        s.select(MEETING, tx);
+        s.set_ask_scope(false);
+        s.pending_thread = None;
+    });
+    settle_ask_bar(&mut rt);
+    assert_eq!(rt.state.ask_key(), MEETING);
+    assert!(ask_thread_offset(&rt) < 50.0);
+
+    let mut rt = scrolled_memory_thread(-300.0);
+    assert!(ask_thread_offset(&rt) > 100.0);
+    tap(&mut rt, "ask-clear");
+    settle_ask_bar(&mut rt);
+    assert!(rt.state.saved.messages.is_empty());
+    tap(&mut rt, "nav-home");
+    rt.update(|s, _| s.saved.messages = long_ask_thread("second"));
+    settle_ask_bar(&mut rt);
+    assert!(ask_thread_offset(&rt) < 50.0);
 }
 
 /// After Stop the live page writes notes with the stopped meeting still attached: Ask stays on
@@ -9656,5 +9875,89 @@ fn recording_capsule_stays_inside_ask_bar_at_every_width_and_theme() {
                 "width={width} dark={dark}: bar moved or resized when capsule appeared"
             );
         }
+    }
+}
+
+fn palette_key(rt: &mut Runtime<State>, key: Key, ctrl: bool) {
+    rt.key(KeyEvent {
+        key,
+        mods: rune::Mods {
+            ctrl,
+            ..Default::default()
+        },
+    });
+    settle_ask_bar(rt);
+}
+
+fn draft_then_palette(open: fn(&mut State), query: &str) -> Runtime<State> {
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, _| open(s));
+    settle_ask_bar(&mut rt);
+    focus_ask_card(&mut rt);
+    palette_key(&mut rt, Key::Text("Draft I typed".into()), false);
+    rt.update(|s, _| s.question.set_selection(6, 6));
+    settle_ask_bar(&mut rt);
+    palette_key(&mut rt, Key::Command('k'), true);
+    assert!(rt.state.finder.is_some());
+    if !query.is_empty() {
+        palette_key(&mut rt, Key::Text(query.into()), false);
+    }
+    assert_eq!(rt.state.finder_query.text, query);
+    assert_eq!(rt.state.question.text, "Draft I typed");
+    rt
+}
+
+#[test]
+fn palette_ask_without_a_question_keeps_the_typed_draft_and_cursor() {
+    if in_parent("palette_ask_without_a_question_keeps_the_typed_draft_and_cursor") {
+        return;
+    }
+    for (open, in_meeting) in [
+        (State::go_home as fn(&mut State), false),
+        (stay_on_meeting as fn(&mut State), true),
+    ] {
+        for by_row in [true, false] {
+            let mut rt = draft_then_palette(open, if by_row { "ask" } else { "" });
+            assert_eq!(rt.state.selected.is_some(), in_meeting);
+            if by_row {
+                let row = rt
+                    .elements()
+                    .into_iter()
+                    .find(|e| {
+                        !e.exiting
+                            && e.label.as_deref() == Some("Ask")
+                            && e.key
+                                .as_deref()
+                                .is_some_and(|key| key.starts_with("finder-row-"))
+                    })
+                    .and_then(|e| e.key)
+                    .expect("Ask row");
+                tap(&mut rt, &row);
+                settle_ask_bar(&mut rt);
+            } else {
+                palette_key(&mut rt, Key::Tab, false);
+            }
+            assert!(rt.state.finder.is_none());
+            assert_eq!(rt.state.selected.is_some(), in_meeting);
+            assert_eq!(rt.state.question.text, "Draft I typed");
+            assert_eq!(rt.state.question.range(), (6, 6));
+            assert!(rt.state.question.focused);
+            palette_key(&mut rt, Key::Text("that ".into()), false);
+            assert_eq!(rt.state.question.text, "Draft that I typed");
+        }
+    }
+}
+
+#[test]
+fn palette_ask_your_agent_puts_its_question_in_the_bar() {
+    if in_parent("palette_ask_your_agent_puts_its_question_in_the_bar") {
+        return;
+    }
+    for open in [State::go_home as fn(&mut State), stay_on_meeting] {
+        let mut rt = draft_then_palette(open, "zebra plans");
+        palette_key(&mut rt, Key::Tab, false);
+        assert!(rt.state.finder.is_none());
+        assert_eq!(rt.state.question.text, "zebra plans");
+        assert!(rt.state.question.focused);
     }
 }

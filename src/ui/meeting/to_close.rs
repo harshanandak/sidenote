@@ -169,6 +169,7 @@ fn next_focus_key(
 fn clear_memory_filters(s: &mut State, tab: memory::Tab) {
     s.open_memory();
     s.memory.tab = tab;
+    s.memory.tab_auto = false;
     s.memory.kind = None;
     s.memory.project = None;
     s.memory.meeting = None;
