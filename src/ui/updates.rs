@@ -14,6 +14,8 @@ const RESTARTING: &str = "Restarting to install the update…";
 const CONFIRMATION_NOTICE: &str = "update-confirmation";
 pub(super) const READY: &str = "Sidenote tries each update automatically at most once. Choose Install and restart to install or retry.";
 
+pub(super) type InstallRun = Box<dyn FnOnce(&dyn Fn(Phase)) -> Result<(), String> + Send>;
+
 pub struct Updates {
     pub status: Status,
     channel: Channel,
@@ -286,12 +288,21 @@ impl State {
         let events = self.events_tx.clone();
         let wake = self.waker.clone();
         self.start_pending_update(move |publish| {
-            updates::window_start(publish, |status| {
-                let _ = events.send(Event::ListenerStartupStatus(status));
+            let send = |event| {
+                let _ = events.send(event);
                 if let Some(wake) = &wake {
                     wake();
                 }
-            })
+            };
+            updates::window_start(
+                publish,
+                |status| send(Event::ListenerStartupStatus(status)),
+                || {
+                    let (answer, admitted) = std::sync::mpsc::channel();
+                    send(Event::InstallAsked(answer));
+                    admitted.recv().unwrap_or(false)
+                },
+            )
         });
     }
     pub(super) fn listener_startup_status(&mut self, status: updates::ListenerStatus) {
@@ -531,6 +542,10 @@ impl State {
         {
             return None;
         }
+        let next = super::tasks::AfterSave::Install(Box::new(run));
+        let Some(super::tasks::AfterSave::Install(run)) = self.drafts_settled(next) else {
+            return None;
+        };
         self.updates.applying = true;
         self.updates.status.phase = Phase::Preparing;
         self.updates.status.error = None;

@@ -4,10 +4,11 @@
 //! is a cache: it lives in its own DB under the state folder, is never read by `sidenote-sync`,
 //! and is deleted and rebuilt whenever it is missing, unreadable or from another schema.
 //!
-//! Text is folded with Rust `to_lowercase` before it reaches FTS5, and the trigram tokenizer runs
-//! case-sensitively over that folded text, so a match for a query of three or more characters is
-//! exactly the substring test `search.rs` performs. Shorter queries have no trigram, so they fall
-//! back to the same substring test over stored rows.
+//! Text is normalized with `search::normalize_search_text` (lowercasing, final sigma, and
+//! collapsing whitespace runs) before it reaches FTS5, and the trigram tokenizer runs
+//! case-sensitively over that normalized text, so a match for a query of three or more characters
+//! is the same substring test `search.rs` performs. Shorter queries have no trigram, so they fall
+//! back to `PreparedQuery::matches_field` over stored rows.
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use std::{
     borrow::Borrow,
@@ -20,7 +21,7 @@ use std::{
 pub mod catalog;
 
 /// Bump when the table layout or the meaning of a stored column changes; older files are rebuilt.
-pub const SCHEMA_VERSION: i32 = 4;
+pub const SCHEMA_VERSION: i32 = 5;
 /// Sources written per transaction, so a large rebuild never holds the write lock for long.
 pub const BATCH: usize = 128;
 /// After a sync, a WAL larger than this is truncated rather than only checkpointed.
@@ -172,26 +173,6 @@ pub fn is_corrupt(error: &Error) -> bool {
 
 pub fn fold(text: &str) -> String {
     text.to_lowercase().replace('ς', "σ")
-}
-
-fn contains_folded(body: &str, folded_needle: &str, ascii_needle: bool) -> bool {
-    if ascii_needle && body.is_ascii() {
-        let needle = folded_needle.as_bytes();
-        let haystack = body.as_bytes();
-        return match needle {
-            [] => true,
-            [b] => haystack.iter().any(|&c| c.to_ascii_lowercase() == *b),
-            [b0, b1] => haystack
-                .windows(2)
-                .any(|w| w[0].to_ascii_lowercase() == *b0 && w[1].to_ascii_lowercase() == *b1),
-            _ => haystack.windows(needle.len()).any(|w| {
-                w.iter()
-                    .zip(needle)
-                    .all(|(&h, &n)| h.to_ascii_lowercase() == n)
-            }),
-        };
-    }
-    fold(body).contains(folded_needle)
 }
 
 const SCHEMA: &str = "
@@ -700,7 +681,8 @@ impl KnowledgeIndex {
         kinds: &[Kind],
         include_transcript: bool,
     ) -> Result<Vec<Hit>> {
-        let folded = fold(query.trim());
+        let prepared = super::search::PreparedQuery::new(query);
+        let folded = prepared.normalized();
         if folded.is_empty() || kinds.is_empty() {
             return Ok(Vec::new());
         }
@@ -746,14 +728,13 @@ impl KnowledgeIndex {
         let mut rows = stmt.query([])?;
         let mut hits = Vec::new();
         let mut last = None;
-        let ascii_needle = folded.is_ascii();
         while let Some(r) = rows.next()? {
             let source: i64 = r.get(0)?;
             if last == Some(source) {
                 continue;
             }
             let body_ref = r.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?;
-            if contains_folded(body_ref, &folded, ascii_needle) {
+            if prepared.matches_field(body_ref) {
                 last = Some(source);
                 let matched_row = row_stmt.query_row([source], row)?;
                 hits.push(Hit {
@@ -856,7 +837,10 @@ fn insert_source(tx: &Transaction<'_>, s: &Source) -> rusqlite::Result<()> {
             continue;
         }
         field.execute(params![source, ord as i64, name, body])?;
-        fts.execute(params![tx.last_insert_rowid(), fold(body)])?;
+        fts.execute(params![
+            tx.last_insert_rowid(),
+            super::search::normalize_search_text(body)
+        ])?;
     }
     Ok(())
 }

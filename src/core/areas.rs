@@ -305,6 +305,9 @@ impl Projects {
         self.retain_project_identity()
     }
     pub fn is_area_alias(&self, name: &str) -> bool {
+        if name.trim() == super::UNSORTED {
+            return false;
+        }
         let normalized = normalized_name(name);
         self.other
             .keys()
@@ -596,6 +599,9 @@ impl Catalog {
         self.problems.dedup();
     }
     pub fn project<'a>(&'a self, p: &Projects, name: &str) -> Option<&'a Project> {
+        if name.trim() == super::UNSORTED {
+            return None;
+        }
         let resolved = p.resolve(name);
         for candidate in [name, resolved.as_str()] {
             if let Some(id) = p
@@ -673,6 +679,9 @@ impl Catalog {
         Some(self.current_target(&target))
     }
     fn named_target(&self, p: &Projects, name: &str) -> Option<Target> {
+        if name.trim() == super::UNSORTED {
+            return None;
+        }
         if let Some(LegacyAlias::Area { area_id }) = self
             .legacy_aliases
             .iter()

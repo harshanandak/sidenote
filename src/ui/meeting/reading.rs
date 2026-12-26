@@ -4,7 +4,7 @@ use super::note_frame::title_style;
 use super::*;
 use crate::ui::kit::tokens::{Radius, Space, corner, row_height};
 use crate::ui::roles::{CONTROL, META, READ};
-use crate::ui::{icons, kit::motion, notes_status, rows, tasks, widgets};
+use crate::ui::{icons, kit::motion, list::flat, notes_status, rows, tasks, widgets};
 use rune::KeyEvent;
 use rune_kit::{Placement, Popover};
 use sidenote::core::{self, TaskItem, TaskStatus, Urgency};
@@ -460,7 +460,11 @@ fn header(
             .children(actions)
             .child(menu)
     };
-    let back = crate::ui::kit::icon_button::back_button("Back to Notes", p)
+    let label = s
+        .meeting_return
+        .as_ref()
+        .map_or("Back to Notes", |place| place.origin.label());
+    let back = crate::ui::kit::icon_button::back_button(label, p)
         .key("meeting-back")
         .on_press(State::back_to_notes)
         .on_key(|s: &mut State, event, tx| {
@@ -476,9 +480,10 @@ fn header(
     facts_items.extend(meeting_facts(m, p));
     facts_items.extend(project::reading_chip(s, k, &m.id, p, layer));
     facts_items.extend(super::transcribe_again::progress(s, m, p));
+    let title = flat(&m.title);
     note_frame::NoteFrame {
         key_prefix: "meeting",
-        title: &m.title,
+        title: &title,
         back,
         title_action,
         align_action_to_top: frame.phone,
@@ -663,7 +668,7 @@ fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
             p,
         )
         .key("meeting-empty-summary-choose-tool")
-        .on_press(|s: &mut State| s.open_ai_notes())
+        .on_press(State::open_ai_notes_from_page)
     };
     crate::ui::kit::empty_state::empty_state(
         "No summary yet",
@@ -730,7 +735,7 @@ fn narrative(
             body = body
                 .child(heading("Context", "partial-sec-context".into(), first))
                 .child(
-                    READ.wrap(partial.context.join(" "), p.body)
+                    READ.wrap(flat(&partial.context.join(" ")), p.body)
                         .key("partial-ctx-0")
                         .selectable(true),
                 );
@@ -779,7 +784,7 @@ fn narrative(
         body = body
             .child(heading("Context", "sec-context".into(), first, None))
             .child(
-                READ.wrap(summary.context.join(" "), p.body)
+                READ.wrap(flat(&summary.context.join(" ")), p.body)
                     .key("ctx-0")
                     .selectable(true),
             );
@@ -909,7 +914,7 @@ fn narrative(
                             .key(format!("meeting-next-step-owner-{}", task.index))
                         }))
                         .child(
-                            READ.wrap(tasks::shown_title(s, &task), p.body)
+                            READ.wrap(tasks::flat_title(s, &task), p.body)
                                 .wrap_anywhere()
                                 .min_w(120.0)
                                 .grow(1.0)
@@ -1075,7 +1080,7 @@ fn other_rail_task(s: &State, t: &TaskItem, p: Palette) -> El {
         (&*icons::CIRCLE, p.soft)
     };
     let verb = if t.done { "open" } else { "done" };
-    let title_str = tasks::shown_title(s, t);
+    let title_str = tasks::flat_title(s, t);
     let late = t.is_overdue(s.tasks.today);
     let meta_text = match (t.owner.as_deref(), late) {
         (Some(owner), true) => Some((format!("{owner}, late"), p.warn)),
@@ -1085,11 +1090,11 @@ fn other_rail_task(s: &State, t: &TaskItem, p: Palette) -> El {
     };
     let mut title_el = roles::COMPACT_SECTION
         .regular()
-        .line(title_str, if t.done { p.faint } else { p.body })
+        .line(title_str.as_str(), if t.done { p.faint } else { p.body })
         .grow(Space::X1)
         .min_w(Space::X0)
         .shrink()
-        .help_when_truncated(title_str)
+        .help_when_truncated(title_str.as_str())
         .key("title");
     if t.done {
         title_el = title_el.strike(0, title_str.len(), None);
@@ -1188,9 +1193,10 @@ fn rail_task(s: &State, t: &TaskItem, width: f32, p: Palette) -> El {
         }
         s.toggle_task_at(&id, &text);
     });
+    let title = tasks::flat_title(s, t);
     let task = rows::Task {
         row: rows::Row {
-            title: tasks::shown_title(s, t),
+            title: &title,
             interactive: true,
             ..rows::Row::default()
         },
@@ -1797,6 +1803,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     }
     let frame = row().w_full().min_w(0.0).justify_center();
     let columns = row()
+        .key("meeting-columns")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -2889,6 +2896,11 @@ mod tests {
             ),
         ] {
             std::fs::write(jobs.join(format!("{id}.json")), record).unwrap();
+            let _claim = (expected == "Writing notes").then(|| {
+                let claim = std::fs::File::create(jobs.join(format!("{id}.lock"))).unwrap();
+                claim.lock().unwrap();
+                claim
+            });
             refresh(&mut rt);
             if facts_chip {
                 shown(&rt, "meeting-notes-state-text", expected);
@@ -6414,6 +6426,47 @@ mod tests {
             } else {
                 element(&rt, "prompt-list-pane");
             }
+        }
+    }
+
+    #[test]
+    fn meeting_page_flattens_title_and_opening_paragraph_line_breaks() {
+        let _scoped = crate::test_paths::scoped();
+        let id = header_fixture(999, false, true, None);
+        let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
+        for (raw_title, raw_summary) in [
+            ("Supplier\ncatch up", "Call\nthe\nsupplier about lamps"),
+            (
+                "Supplier\r\ncatch up",
+                "Call\r\nthe\r\nsupplier about lamps",
+            ),
+        ] {
+            rt.update(|s, _| {
+                let meeting = s.meetings.iter_mut().find(|m| m.id == id).unwrap();
+                meeting.title = raw_title.into();
+                meeting.summary.context = vec![raw_summary.into()];
+            });
+            settle_reading(&mut rt);
+
+            let elements = rt.elements();
+            let title = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("meeting-title"))
+                .expect("missing meeting-title");
+            assert_eq!(title.text.as_deref(), Some("Supplier catch up"));
+            assert_eq!(title.help.as_deref(), Some("Supplier catch up"));
+            assert_eq!(title.rect[3], 32.0);
+
+            let ctx = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("ctx-0"))
+                .expect("missing ctx-0");
+            assert_eq!(ctx.text.as_deref(), Some("Call the supplier about lamps"));
+            assert!(ctx.rect[3] <= READ.lh + 1.0, "{:?}", ctx.rect);
+
+            let saved = rt.state.meetings.iter().find(|m| m.id == id).unwrap();
+            assert_eq!(saved.title, raw_title);
+            assert_eq!(saved.summary.context, vec![raw_summary.to_string()]);
         }
     }
 }

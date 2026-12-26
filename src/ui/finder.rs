@@ -6,13 +6,14 @@
 use super::{
     State, hex,
     kit::motion,
-    list::{people_line, snippet},
+    list::{flat, people_line, snippet},
     nav::Page,
     roles,
     tasks::View,
     theme::Palette,
     widgets::{ButtonRole, button, hairline, keycap, pressable},
 };
+use crate::ui::kit::line_input::LineInput;
 use rune::{Align, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, el, row};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::{self, SearchHit};
@@ -53,13 +54,13 @@ pub struct Finder {
 }
 
 fn contains(haystack: &str, needle: &str) -> bool {
-    haystack.to_lowercase().contains(needle)
+    core::normalize_search_text(haystack).contains(needle)
 }
 
 /// What the palette lists for `query`. Pages and actions come after the meetings when there is
 /// a query, and before them when the box is empty.
 fn entries(s: &State, query: &str) -> Vec<Entry> {
-    let q = query.trim().to_lowercase();
+    let q = core::normalize_search_text(query);
     let typed = !q.is_empty();
     let f = &s.config.features;
 
@@ -205,10 +206,7 @@ fn entries(s: &State, query: &str) -> Vec<Entry> {
         }
     }
     if typed {
-        for hit in core::search(&s.meetings, query.trim())
-            .into_iter()
-            .take(MEETING_ROWS)
-        {
+        for hit in core::search_first(&s.meetings, query.trim(), MEETING_ROWS) {
             if let Some(m) = s.meetings.iter().find(|m| m.id == hit.meeting_id) {
                 meetings.push(Entry {
                     section: "Meetings",
@@ -374,11 +372,14 @@ impl State {
     }
 
     /// Focuses the current Ask bar, falling back to the Meetings list.
+    /// An empty `question` keeps the draft and its cursor.
     pub fn focus_ask(&mut self, question: &str) {
         if !matches!(self.page(), Page::Home | Page::Meetings | Page::Companies) || self.on_live() {
             self.go_meetings();
         }
-        self.question = TextEdit::new(question);
+        if !question.trim().is_empty() {
+            self.question = TextEdit::new(question);
+        }
         self.question.focused = true;
     }
 
@@ -416,18 +417,19 @@ pub fn key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 fn result_row(i: usize, e: &Entry, active: bool, p: Palette) -> El {
     // A meeting needs two lines and its match; a page or an action reads on one line.
     let single = !matches!(e.target, Target::Meeting(_));
+    let title = flat(&e.title);
     let mut text_col = col().grow(1.0).min_w(0.0).gap(1.0);
     if single {
         text_col = text_col.child(
             row()
                 .gap(10.0)
                 .items_center()
-                .child(roles::NAME.line(&e.title, p.ink))
+                .child(roles::NAME.line(title.as_str(), p.ink))
                 .child(roles::META.line(&e.detail, p.faint).grow(1.0)),
         );
     } else {
         text_col = text_col
-            .child(roles::NAME.line(&e.title, p.ink))
+            .child(roles::NAME.line(title.as_str(), p.ink))
             .child(roles::META.line(&e.detail, p.soft));
     }
     if let Some(hit) = &e.hit {
@@ -446,7 +448,7 @@ fn result_row(i: usize, e: &Entry, active: bool, p: Palette) -> El {
     }
     pressable(r)
         .key(format!("finder-row-{i}"))
-        .label(e.title.clone())
+        .label(title)
         .hover(p.chip)
         .on_press(move |s: &mut State, tx: &mut rune::Tx| s.finder_run(i, tx))
 }
@@ -469,7 +471,7 @@ pub fn overlay(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
         .placeholder("\u{2009}Search or jump to")
         .label("Search notes, pages and actions")
         .height(52.0)
-        .on_edit(|s: &mut State| &mut s.finder_query)
+        .on_line_edit(|s: &mut State| &mut s.finder_query)
         .on_change(|s: &mut State, _| s.finder_changed())
         .on_key(key)
         .build(k)
@@ -573,6 +575,37 @@ pub fn overlay(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finder_first_rows_match_full_search() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.meetings = ["budgeting", "budegt", "rebudget", "budget"]
+            .into_iter()
+            .cycle()
+            .take(16)
+            .enumerate()
+            .map(|(i, title)| {
+                super::super::perf_meeting(
+                    i.to_string(),
+                    title.into(),
+                    chrono::Local::now(),
+                    Default::default(),
+                )
+            })
+            .collect();
+        for query in ["budget", "budg", "budegt", "udge", "missing"] {
+            let rows: Vec<_> = entries(&state, query)
+                .into_iter()
+                .filter_map(|entry| entry.hit)
+                .collect();
+            let expected: Vec<_> = core::search(&state.meetings, query)
+                .into_iter()
+                .take(MEETING_ROWS)
+                .collect();
+            assert_eq!(rows, expected);
+        }
+    }
 
     #[test]
     fn new_note_action_matches_note_meeting_and_record() {
@@ -949,5 +982,167 @@ mod tests {
             assert_eq!(rt.state.question.text, QUERY);
             assert!(rt.state.question.focused);
         }
+    }
+
+    #[test]
+    fn finder_flattens_meeting_titles_labels_and_keeps_match_ranges() {
+        crate::test_paths::isolate();
+        for raw in ["Supplier\ncatch up", "Supplier\r\ncatch up"] {
+            let mut state = State::new();
+            state.meetings = vec![super::super::perf_meeting(
+                "synthetic-1".into(),
+                raw.into(),
+                chrono::Local::now(),
+                Default::default(),
+            )];
+            let mut rt = rune::Runtime::with_text(
+                state,
+                |s: &State, _| {
+                    let p = super::super::theme::palette(true);
+                    overlay(s, &super::super::theme::kit(&p), p, false).unwrap_or_else(el)
+                },
+                (1280.0, 900.0),
+                rune::Env::default(),
+                rune::text::TextSystem::new(
+                    crate::ui::theme::fonts(),
+                    (crate::ui::theme::SANS, "Inter Variable"),
+                ),
+            );
+            rt.update(|s, _| s.open_finder());
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+
+            let recent_idx = rt
+                .state
+                .finder
+                .as_ref()
+                .expect("finder open")
+                .entries
+                .iter()
+                .position(|e| e.target == Target::Meeting("synthetic-1".into()))
+                .expect("recent meeting entry");
+            let recent_key = format!("finder-row-{recent_idx}");
+            let elements = rt.elements();
+            let recent_row = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(recent_key.as_str()))
+                .unwrap_or_else(|| panic!("missing {recent_key}"));
+            assert_eq!(
+                recent_row.label.as_deref(),
+                Some("Supplier catch up"),
+                "recent {raw:?}"
+            );
+            let recent_text = elements
+                .iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&recent_row.path)
+                        && e.text.as_deref() == Some("Supplier catch up")
+                })
+                .unwrap_or_else(|| panic!("missing recent title for {raw:?}"));
+            assert!(
+                recent_text.rect[3] <= roles::NAME.lh + 1.0,
+                "recent {raw:?}: {:?}",
+                recent_text.rect
+            );
+
+            rt.update(|s, _| {
+                s.finder_query.text = "catch".into();
+                s.finder_changed();
+            });
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+
+            let finder = rt.state.finder.as_ref().expect("finder open");
+            assert_eq!(
+                finder.entries[0].target,
+                Target::Meeting("synthetic-1".into())
+            );
+            let hit = finder.entries[0].hit.as_ref().expect("meeting title hit");
+            assert_eq!(hit.source, core::SearchSource::Title);
+            let (flat_text, ranges) =
+                super::super::list::flat_ranges(&hit.snippet.text, &hit.snippet.matches);
+            assert_eq!(flat_text, "Supplier catch up");
+            assert_eq!(ranges, vec![9..14]);
+            assert_eq!(&flat_text[ranges[0].clone()], "catch");
+
+            let elements = rt.elements();
+            let row = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("finder-row-0"))
+                .expect("missing finder-row-0");
+            assert_eq!(
+                row.label.as_deref(),
+                Some("Supplier catch up"),
+                "search {raw:?}"
+            );
+            let shown: Vec<_> = elements
+                .iter()
+                .filter(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&row.path)
+                        && e.text.as_deref() == Some("Supplier catch up")
+                })
+                .collect();
+            assert_eq!(shown.len(), 2, "expected title and snippet for {raw:?}");
+            for node in shown {
+                assert!(
+                    node.rect[3] <= roles::NAME.lh + 1.0,
+                    "search {raw:?}: {:?}",
+                    node.rect
+                );
+            }
+            assert!(
+                !elements.iter().any(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&row.path)
+                        && e.text.as_deref().is_some_and(|t| t.contains(['\n', '\r']))
+                }),
+                "search {raw:?}: raw line break remained"
+            );
+            assert_eq!(rt.state.meetings[0].title, raw);
+        }
+    }
+
+    #[test]
+    fn finder_finds_a_project_by_the_name_shown() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.config.features.projects = true;
+        for name in [
+            "Contoso\nautumn review",
+            "Contoso\r\nautumn review",
+            "Contoso  autumn review",
+        ] {
+            state.areas.catalog.projects.insert(
+                "contoso".into(),
+                core::areas::Project {
+                    schema_version: 1,
+                    id: "contoso".into(),
+                    name: name.into(),
+                    area_id: None,
+                    status: core::areas::Status::Active,
+                    converted_to: None,
+                    extra: Default::default(),
+                },
+            );
+            for typed in ["contoso autumn", "Contoso  autumn"] {
+                assert!(
+                    entries(&state, typed)
+                        .iter()
+                        .any(|e| matches!(&e.target, Target::Project(found) if found == name)),
+                    "{name:?} {typed:?}"
+                );
+            }
+        }
+        let targets = |query: &str| -> Vec<Target> {
+            entries(&state, query)
+                .into_iter()
+                .map(|e| e.target)
+                .collect()
+        };
+        assert_eq!(targets("  "), targets(""));
     }
 }

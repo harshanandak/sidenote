@@ -4,6 +4,7 @@ use super::{
     hex::settings,
     widgets::{ButtonRole, row_action},
 };
+use crate::ui::kit::line_input::LineInput;
 use rune::{El, TextEdit, col, row};
 use rune_kit::{Kit, Switch, TextInput};
 use sidenote::core::{
@@ -472,6 +473,10 @@ impl State {
         if self.ai_notes.settings.is_none() {
             self.refresh_ai_notes();
         }
+    }
+    /// [`Self::open_ai_notes`] from a page that Back should return to where it was scrolled.
+    pub(in crate::ui) fn open_ai_notes_from_page(&mut self, tx: &mut rune::Tx) {
+        super::hex::settings::open_from_page(self, tx, Self::open_ai_notes);
     }
     pub fn notes_finished(&mut self, generation: u64, result: Result<Completion, String>) {
         if generation != self.ai_notes.generation {
@@ -1028,7 +1033,11 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
                 "Edit the instructions used to write meeting summaries.",
                 row_action("Edit", "summary-template-edit", p)
                     .label("Edit Meeting summary instructions")
-                    .on_press(|s: &mut State| super::prompt_library::show(s, "meeting-summary")),
+                    .on_press(|_: &mut State, tx: &mut rune::Tx| {
+                        super::hex::settings::follow_link_to(tx, |s| {
+                            super::prompt_library::show(s, "meeting-summary");
+                        });
+                    }),
                 false,
                 p,
             ));
@@ -1044,9 +1053,11 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
                     ButtonRole::Secondary,
                     p,
                 )
-                .on_press(|s: &mut State| {
-                    s.hex.section = super::hex::Section::Privacy;
-                    super::scene_scroll(s, "notes-privacy");
+                .on_press(|_: &mut State, tx: &mut rune::Tx| {
+                    super::hex::settings::follow_link_to(tx, |s| {
+                        s.hex.section = super::hex::Section::Privacy;
+                        super::scene_scroll(s, "notes-privacy");
+                    });
                 }),
             )
             .children(summaries_on.then(|| {
@@ -1273,7 +1284,7 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
             .items_center()
             .child(
                 field(&a.name, "Your name")
-                    .on_edit(|s: &mut State| &mut s.ai_notes.name)
+                    .on_line_edit(|s: &mut State| &mut s.ai_notes.name)
                     .build(k)
                     .key("notes-name")
                     .grow(1.0)
@@ -1340,16 +1351,25 @@ pub fn setup_card(s: &State, p: Palette) -> Option<El> {
                 "today-notes-setup",
                 p,
             )
-            .on_press(|s: &mut State| s.open_ai_notes()),
+            .on_press(State::open_ai_notes_from_page),
         )
-        .child(
-            button("What is sent", "today-notes-privacy", p).on_press(|s: &mut State| {
-                s.open_hex();
-                s.hex.section = super::hex::Section::Privacy;
-                s.ai_notes.privacy_open = true;
-                super::scene_scroll(s, "notes-privacy");
-            }),
-        );
+        .child(button("What is sent", "today-notes-privacy", p).on_press(
+            |s: &mut State, tx: &mut rune::Tx| {
+                let open = |s: &mut State| {
+                    s.hex.section = super::hex::Section::Privacy;
+                    s.ai_notes.privacy_open = true;
+                    super::scene_scroll(s, "notes-privacy");
+                };
+                if s.on_hex() {
+                    super::hex::settings::follow_link_to(tx, open);
+                } else {
+                    super::hex::settings::open_from_page(s, tx, |s| {
+                        s.open_hex();
+                        open(s);
+                    });
+                }
+            },
+        ));
     let consent = "After you turn on Meeting summary, meeting text is sent through your selected agent account.";
     let setup = if installed {
         empty_state(

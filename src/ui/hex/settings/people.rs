@@ -2,7 +2,10 @@
 use super::{Kit, Switch, TextInput, card, row_control, row_field_kit, setting_row};
 use crate::ui::{
     State,
-    kit::tokens::{Radius, Size, Space},
+    kit::{
+        line_input::LineInput,
+        tokens::{Radius, Size, Space},
+    },
     roles,
     theme::Palette,
     widgets::{ButtonRole, button, row_action},
@@ -37,7 +40,16 @@ fn save_config(
 pub(super) fn add_domain(s: &mut State) {
     let raw = s.hex.shell.people.domain_input.text.clone();
     let result = save_config(s, |config| {
-        core::people::add_team_domain(&mut config.team_domains, &raw)?;
+        let mut added = false;
+        for part in raw.split(',').map(str::trim).filter(|d| !d.is_empty()) {
+            core::orgs::normalize_domain(part)
+                .map_err(|_| crate::ui::companies::invalid_domain_message(part))?;
+            core::people::add_team_domain(&mut config.team_domains, part)?;
+            added = true;
+        }
+        if !added {
+            core::people::add_team_domain(&mut config.team_domains, &raw)?;
+        }
         Ok(())
     });
     if result.is_ok() {
@@ -96,7 +108,7 @@ fn domain_editor(s: &State, k: &Kit, p: Palette) -> El {
         .height(Size::CONTROL)
         .label("Add team domain")
         .placeholder("northwind.example")
-        .on_edit(|s: &mut State| &mut s.hex.shell.people.domain_input)
+        .on_list_edit(|s: &mut State| &mut s.hex.shell.people.domain_input)
         .on_submit(|s: &mut State, _| add_domain(s))
         .build(&row_field_kit(k, p))
         .key("people-domain-input")
@@ -246,6 +258,18 @@ mod tests {
         rt
     }
 
+    fn tap(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.frame(0.25);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
     fn meeting_with_people(root: &std::path::Path, id: &str, people: &[&str]) -> core::Meeting {
         let dir = root.join("fixture-meetings").join(id);
         std::fs::create_dir_all(&dir).unwrap();
@@ -284,19 +308,19 @@ mod tests {
         add_domain(&mut s);
         assert_eq!(s.hex.shell.saved, None);
         assert_eq!(s.config.team_domains, vec!["northwind.example"]);
-        assert!(
-            s.hex
-                .shell
-                .people
-                .error
-                .as_deref()
-                .is_some_and(|msg| msg.contains("Personal"))
+        assert_eq!(s.hex.shell.people.domain_input.text, "gmail.com");
+        assert_eq!(
+            s.hex.shell.people.error.as_deref(),
+            Some("\"gmail.com\" is a personal email domain and can't be added as a team domain")
         );
 
         s.hex.shell.people.domain_input = TextEdit::new("not a domain");
         add_domain(&mut s);
         assert_eq!(s.config.team_domains, vec!["northwind.example"]);
-        assert!(s.hex.shell.people.error.is_some());
+        assert_eq!(
+            s.hex.shell.people.error.as_deref(),
+            Some("\"not a domain\" is not a valid domain")
+        );
 
         remove_domain(&mut s, "northwind.example");
         assert!(s.config.team_domains.is_empty());
@@ -511,6 +535,110 @@ mod tests {
                     overflow.and_then(|el| el.key.as_deref())
                 );
             }
+        }
+    }
+
+    #[test]
+    fn pasted_team_domains_add_each_or_reject_all_on_invalid() {
+        let _scoped = crate::test_paths::scoped();
+        for newline in ["\n", "\r\n"] {
+            let root = tempfile::tempdir().unwrap();
+            let mut rt = runtime(test_state(root.path()), (1280.0, 900.0), false);
+            tap(&mut rt, "people-domains-edit");
+            tap(&mut rt, "people-domain-input");
+            assert!(rt.state.hex.shell.people.domain_input.focused);
+
+            rt.paste(["northwind.example", "contoso.example"].join(newline));
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(
+                rt.state.hex.shell.people.domain_input.text,
+                "northwind.example, contoso.example"
+            );
+            tap(&mut rt, "people-domain-add");
+            assert_eq!(
+                rt.state.config.team_domains,
+                vec!["northwind.example", "contoso.example"]
+            );
+            assert_eq!(
+                Config::load_in(root.path()).unwrap().team_domains,
+                vec!["northwind.example", "contoso.example"]
+            );
+            assert!(rt.state.hex.shell.people.domain_input.text.is_empty());
+            assert_eq!(rt.state.hex.shell.people.error, None);
+
+            tap(&mut rt, "people-domain-input");
+            rt.paste("fabrikam.example");
+            rt.settle_all();
+            rt.frame(0.0);
+            tap(&mut rt, "people-domain-add");
+            assert_eq!(
+                rt.state.config.team_domains,
+                vec!["northwind.example", "contoso.example", "fabrikam.example"]
+            );
+            assert!(rt.state.hex.shell.people.domain_input.text.is_empty());
+            assert_eq!(rt.state.hex.shell.people.error, None);
+
+            let invalid_root = tempfile::tempdir().unwrap();
+            let mut rt = runtime(test_state(invalid_root.path()), (1280.0, 900.0), false);
+            tap(&mut rt, "people-domains-edit");
+            tap(&mut rt, "people-domain-input");
+            rt.paste(["northwind.example", "not a domain", "contoso.example"].join(newline));
+            rt.settle_all();
+            rt.frame(0.0);
+            tap(&mut rt, "people-domain-add");
+            assert!(rt.state.config.team_domains.is_empty());
+            assert!(
+                Config::load_in(invalid_root.path())
+                    .unwrap()
+                    .team_domains
+                    .is_empty()
+            );
+            assert_eq!(rt.state.hex.shell.saved, None);
+            assert_eq!(
+                rt.state.hex.shell.people.domain_input.text,
+                "northwind.example, not a domain, contoso.example"
+            );
+            assert_eq!(
+                rt.state.hex.shell.people.error.as_deref(),
+                Some("\"not a domain\" is not a valid domain")
+            );
+            assert!(rt.find("people-settings-error").is_some());
+
+            rt.update(|s, _| s.hex.shell.people.domain_input = TextEdit::default());
+            rt.frame(0.0);
+            tap(&mut rt, "people-domain-input");
+            rt.paste(["northwind.example", "gmail.com"].join(newline));
+            rt.settle_all();
+            rt.frame(0.0);
+            tap(&mut rt, "people-domain-add");
+            assert!(rt.state.config.team_domains.is_empty());
+            assert!(
+                Config::load_in(invalid_root.path())
+                    .unwrap()
+                    .team_domains
+                    .is_empty()
+            );
+            assert_eq!(
+                rt.state.hex.shell.people.domain_input.text,
+                "northwind.example, gmail.com"
+            );
+            assert_eq!(rt.state.hex.shell.saved, None);
+            assert_eq!(
+                rt.state.hex.shell.people.error.as_deref(),
+                Some(
+                    "\"gmail.com\" is a personal email domain and can't be added as a team domain"
+                )
+            );
+            assert!(rt.find("people-settings-error").is_some());
+            assert!(rt.elements().iter().any(|e| {
+                !e.exiting
+                    && e.key.as_deref() == Some("people-settings-error")
+                    && e.text.as_deref()
+                        == Some(
+                            "\"gmail.com\" is a personal email domain and can't be added as a team domain"
+                        )
+            }));
         }
     }
 }

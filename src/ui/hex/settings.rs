@@ -1,5 +1,6 @@
 //! Settings layout and destinations. Hex keys are routed, never renamed or migrated.
 use super::*;
+use crate::ui::kit::line_input::LineInput;
 use crate::ui::{
     ai_notes, cards, icons, import,
     kit::{
@@ -82,7 +83,11 @@ struct ReturnTo {
     filter: nav::Filter,
     live: bool,
     meeting_tab: crate::ui::meeting::Tab,
+    meeting_return: Option<crate::ui::MeetingReturn>,
+    scroll: Option<(OriginScroll, [f32; 2])>,
 }
+/// The scroll area Settings was opened from, and the tab it showed for a meeting.
+type OriginScroll = (&'static str, Option<crate::ui::meeting::Tab>);
 struct LinkedFrom {
     page: Page,
     tab: usize,
@@ -90,13 +95,42 @@ struct LinkedFrom {
 }
 pub(super) fn remember_back(s: &mut State) {
     s.hex.shell.linked_from.clear();
+    if s.on_hex() {
+        return;
+    }
     s.hex.shell.back = Some(ReturnTo {
         page: s.page(),
         selected: s.selected.clone(),
         filter: s.filter.clone(),
         live: s.live_open,
         meeting_tab: s.meeting_tab,
+        meeting_return: s.meeting_return.take(),
+        scroll: None,
     });
+}
+
+fn origin_scroll(s: &State) -> Option<OriginScroll> {
+    if s.page() != nav::Page::Meetings || s.on_live() {
+        return None;
+    }
+    if s.selected.is_none() {
+        return Some(("list-scroll", None));
+    }
+    let tab = crate::ui::meeting::main_tab(s, s.current()?);
+    Some(("meeting-scroll", Some(tab)))
+}
+
+/// Opens Settings with `open`, so Back returns to where the Notes list or meeting was scrolled.
+pub(in crate::ui) fn open_from_page(s: &mut State, tx: &mut Tx, open: impl FnOnce(&mut State)) {
+    let origin = origin_scroll(s);
+    open(s);
+    if let Some(origin) = origin {
+        tx.read_scroll_offset(origin.0, move |s: &mut State, pos, _| {
+            if let Some(back) = &mut s.hex.shell.back {
+                back.scroll = pos.map(|pos| (origin, pos.offset));
+            }
+        });
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -334,6 +368,11 @@ pub(crate) fn navigate(s: &mut State, page: Page, tab: usize) {
 
 /// Opens another Settings page from a link, so Back returns to the link where it was.
 fn follow_link(tx: &mut Tx, page: Page, tab: usize) {
+    follow_link_to(tx, move |s| navigate(s, page, tab));
+}
+
+/// [`follow_link`] for a link that `open` takes to one place on the other page.
+pub(in crate::ui) fn follow_link_to(tx: &mut Tx, open: impl FnOnce(&mut State) + 'static) {
     tx.read_scroll_offset("hex-scroll", move |s: &mut State, pos, _| {
         let (from, from_tab) = active(s);
         let mut links = std::mem::take(&mut s.hex.shell.linked_from);
@@ -342,7 +381,7 @@ fn follow_link(tx: &mut Tx, page: Page, tab: usize) {
             tab: from_tab,
             offset: pos.map_or(0.0, |pos| pos.offset[1]),
         });
-        navigate(s, page, tab);
+        open(s);
         s.hex.shell.linked_from = links;
     });
 }
@@ -360,7 +399,7 @@ fn remember_tab(s: &mut State, page: Page, tab: usize) {
     }
 }
 
-fn back(s: &mut State) {
+fn back(s: &mut State, tx: &mut Tx) {
     let mut links = std::mem::take(&mut s.hex.shell.linked_from);
     if let Some(from) = links.pop() {
         navigate(s, from.page, from.tab);
@@ -379,6 +418,7 @@ fn back(s: &mut State) {
         s.selected = dest.selected;
         s.live_open = dest.live;
         s.meeting_tab = dest.meeting_tab;
+        s.meeting_return = dest.meeting_return;
         match dest.page {
             nav::Page::Tasks => s.view = tasks::View::Tasks,
             nav::Page::Memory if s.config.features.memory => s.memory_open = true,
@@ -389,7 +429,31 @@ fn back(s: &mut State) {
             nav::Page::People if s.config.features.people => s.view = tasks::View::People,
             _ => {}
         }
+        s.switch_question_draft(
+            crate::ui::ask_settings::QuestionOwner::Shared,
+            s.question_owner(),
+        );
+        if matches!(
+            dest.page,
+            nav::Page::Companies
+                | nav::Page::TeamDetail
+                | nav::Page::Projects
+                | nav::Page::ProjectDetail
+                | nav::Page::Chats
+        ) {
+            let company_tab = s.companies.tab;
+            s.restore_citation_origin(dest.page);
+            if s.companies.selected.is_some() {
+                s.companies.tab = company_tab;
+            }
+        }
         s.refresh_list();
+        if let Some((origin, [x, y])) = dest.scroll
+            && origin_scroll(s) == Some(origin)
+        {
+            s.pending_scroll = None;
+            tx.scroll_to_instant(origin.0, x, y);
+        }
     }
 }
 
@@ -1761,7 +1825,7 @@ fn settings_list(s: &State, k: &Kit, p: Palette, width: f32, docked: bool) -> El
                 .label("Search settings")
                 .height(30.0)
                 .plain()
-                .on_edit(|s: &mut State| &mut s.hex.filter)
+                .on_line_edit(|s: &mut State| &mut s.hex.filter)
                 .on_submit(|s: &mut State, tx: &mut Tx| {
                     if let Some(dest) = results(s).into_iter().next() {
                         open_search_result(s, tx, dest);
@@ -2017,9 +2081,9 @@ fn daily_check_needs_memory(s: &State, k: &Kit, p: Palette) -> El {
                 .px(Space::X0)
                 .py(Space::X7)
                 .focus_ring(Space::X2, Space::X2, p.accent)
-                .on_press(|s: &mut State| {
+                .on_press(|s: &mut State, tx: &mut Tx| {
                     if let Some(dest) = index(s).into_iter().find(|d| d.key == "feature-Memory") {
-                        jump(s, dest);
+                        follow_link_to(tx, move |s| jump(s, dest));
                     }
                 }),
         );
@@ -2756,7 +2820,7 @@ fn devices(s: &State, k: &Kit, p: Palette) -> El {
         TextInput::new(&s.hex.shell.device_name)
             .height(30.0)
             .label("This device's name")
-            .on_edit(|s: &mut State| &mut s.hex.shell.device_name)
+            .on_line_edit(|s: &mut State| &mut s.hex.shell.device_name)
             .on_submit(|s: &mut State, _| save_device_name(s))
             .build(&row_field_kit(k, p))
             .key("device-name-input")
@@ -3170,12 +3234,16 @@ fn knowledge_base(s: &State, k: &Kit, p: Palette) -> El {
                 .on_edit(move |s: &mut State| &mut s.hex.shell.kb_fields[index])
                 .build(&field_kit)
         } else {
-            TextInput::new(&s.hex.shell.kb_fields[index])
+            let input = TextInput::new(&s.hex.shell.kb_fields[index])
                 .height(30.0)
                 .label(label)
-                .placeholder(if index == 1 { "origin/main" } else { "" })
-                .on_edit(move |s: &mut State| &mut s.hex.shell.kb_fields[index])
-                .build(&field_kit)
+                .placeholder(if index == 1 { "origin/main" } else { "" });
+            let input = if index == 3 {
+                input.on_line_edit(move |s: &mut State| &mut s.hex.shell.kb_fields[index])
+            } else {
+                input.on_edit(move |s: &mut State| &mut s.hex.shell.kb_fields[index])
+            };
+            input.build(&field_kit)
         };
         body = body.child(
             col()
@@ -4024,7 +4092,7 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             s.hex.filter = TextEdit::default();
             tx.blur();
         } else {
-            back(s);
+            back(s, tx);
             tx.blur();
         }
         return true;

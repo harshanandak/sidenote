@@ -1,6 +1,7 @@
 //! Area operations share project merge's backup, assignment inventory and guarded publication.
 use super::{
-    Projects, TaskStore, areas::*, memory::MemoryFile, project_merge, store_io, sync_state,
+    Projects, TaskStore, areas::*, home_rows::tidy, memory::MemoryFile, project_merge, store_io,
+    sync_state,
 };
 use project_merge::{digest, raw_assignments};
 use serde::{Deserialize, Serialize};
@@ -497,7 +498,7 @@ impl TaskStore {
             push(
                 task_key(t),
                 "task",
-                format!("{}: {}", t.meeting_title, t.task),
+                format!("{}: {}", tidy(&t.meeting_title), t.task),
                 c.project(p, &t.project)
                     .filter(|p| p.converted_to.is_none())
                     .map(|p| p.id.clone()),
@@ -525,7 +526,7 @@ impl TaskStore {
             push(
                 meeting_key(&m.id),
                 "meeting",
-                m.title.clone(),
+                tidy(&m.title),
                 project,
                 target.map(|t| t.area_id.clone()),
             );
@@ -739,6 +740,7 @@ impl TaskStore {
                 &self.root,
                 "projects.json",
                 |p: &mut Projects| {
+                    p.repair_unsorted_project();
                     if serde_json::to_value(&*p)? != serde_json::to_value(&original)? {
                         return Err(invalid("Items changed. Review a fresh preview."));
                     }
@@ -898,6 +900,7 @@ impl TaskStore {
             &self.root,
             "projects.json",
             |p: &mut Projects| {
+                p.repair_unsorted_project();
                 if serde_json::to_value(&*p)? != serde_json::to_value(&original)? {
                     return Err(invalid("Items changed before Undo. Reload and try again."));
                 }
@@ -1201,6 +1204,85 @@ mod tests {
         let error = store.apply_area(&preview).unwrap_err();
         assert_eq!(error.to_string(), "simulated pre-link publish failure");
         assert_eq!(operation_backups(root.path()).len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn previews_show_a_broken_meeting_title_on_one_line() -> io::Result<()> {
+        for raw in ["Supplier\ncatch up", "Supplier\r\ncatch up"] {
+            let root = tempfile::tempdir()?;
+            let _scoped = ScopedPaths::begin(root.path())?;
+            let folder = super::super::meetings_dir().join("1800000000000-1");
+            fs::create_dir_all(&folder)?;
+            for (file, value) in [
+                (
+                    "english-summary.json",
+                    json!({"title": raw, "todo": [{"task": "Send the quote"}]}),
+                ),
+                (
+                    "manifest.json",
+                    json!({"created_at_ms": 1_800_000_000_000_i64}),
+                ),
+                ("tasks.json", json!({"meeting_project": "Northwind"})),
+            ] {
+                fs::write(folder.join(file), value.to_string())?;
+            }
+            let store = TaskStore::new(root.path().to_owned());
+            store.add_project("Northwind")?;
+            let projects = store.add_project("Fabrikam")?;
+            sync_state::update_checked(
+                root.path(),
+                "memory/records.json",
+                |file: &mut MemoryFile| {
+                    file.records.push(serde_json::from_value(json!({
+                        "id": "r1", "type": "decision", "text": "First line\nsecond line",
+                        "project": "Northwind", "sources": [], "first_seen": null,
+                        "last_confirmed": null, "status": "active", "basis": "owner_confirmed",
+                        "supersedes": null, "updated_at": "2026-12-01T00:00:00Z",
+                        "source_fingerprint": "synthetic"
+                    }))?);
+                    Ok(())
+                },
+            )?;
+
+            let labels = |references: Vec<Reference>| -> Vec<String> {
+                references.into_iter().map(|r| r.label).collect()
+            };
+            let shown = [
+                "Supplier catch up",
+                "First line\nsecond line",
+                "Supplier catch up: Send the quote",
+            ];
+            assert_eq!(
+                labels(store.area_references()?.references),
+                shown,
+                "{raw:?}"
+            );
+            let rows = projects
+                .area_catalog()?
+                .projects
+                .into_keys()
+                .map(|project_id| MigrationRow {
+                    project_id,
+                    area_name: "Studio".into(),
+                    convert: false,
+                    children: Default::default(),
+                    assignments: Default::default(),
+                })
+                .collect();
+            let preview = store.preview_area(Action::Migrate { rows })?;
+            assert_eq!(labels(preview.references), shown, "{raw:?}");
+
+            let merge = store.preview_merge("Northwind", "Fabrikam")?;
+            assert_eq!(merge.meetings, ["Supplier catch up"], "{raw:?}");
+            assert_eq!(
+                merge.tasks,
+                ["Supplier catch up: Send the quote"],
+                "{raw:?}"
+            );
+            assert_eq!(merge.memory, ["r1: First line\nsecond line"], "{raw:?}");
+            assert_eq!(project_merge::scan()?[0].title, raw);
+        }
         Ok(())
     }
 }

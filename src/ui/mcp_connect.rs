@@ -279,7 +279,6 @@ pub fn section(s: &State, p: Palette) -> El {
             .focus_ring(2.0, -2.0, p.accent)
             .label(format!("Show config for {}", client.name()))
             .expanded(open)
-            .press_on_return()
             .on_press(move |s: &mut State| {
                 s.connection.client = client;
                 s.connection.show_details = !open;
