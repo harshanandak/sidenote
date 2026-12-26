@@ -595,6 +595,36 @@ fn the_language_picker_says_why_it_is_empty() {
 }
 
 #[test]
+fn restore_is_available_beside_the_language_choices() {
+    if isolated() {
+        return;
+    }
+    let mut rt = page(true);
+    rt.set_viewport((390.0, 844.0), 1.0);
+    settle(&mut rt);
+    std::fs::write(
+        core::meetings_dir()
+            .join(ID)
+            .join("previous-transcript.json"),
+        "{}",
+    )
+    .unwrap();
+    open_more(&mut rt);
+    tap(&mut rt, "transcribe-again");
+    offer(&mut rt, &OFFERED);
+    let restore = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("transcribe-restore"))
+        .unwrap();
+    assert_eq!(restore.visible, restore.rect);
+    assert!(rt.find("transcribe-start").is_some());
+    tap(&mut rt, "transcribe-restore");
+    assert!(rt.find("transcribe-dialog").is_none());
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
 fn a_meeting_without_its_recording_can_only_restore() {
     if isolated() {
         return;

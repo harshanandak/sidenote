@@ -204,6 +204,16 @@ fn reading_ask_focus_layer_has_prompt_and_history_actions() {
         "Draft a short email about this meeting. Use only what was discussed and keep it ready to copy."
     );
     assert!(rt.state.question.focused);
+    let draft = rt.state.question.text.clone();
+    rt.update(|s, _| s.question.clear());
+    settle(&mut rt);
+    click(&mut rt, "ask-options");
+    click(&mut rt, "ask-options-prompts");
+    rt.update(|_, tx| tx.focus("ask-options-prompt-Follow-up email", true));
+    settle(&mut rt);
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.question.text, draft);
+    assert!(rt.state.question.focused);
     isolated_process::acknowledge_pass();
 }
 
