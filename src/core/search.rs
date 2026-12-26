@@ -1,3 +1,5 @@
+mod first;
+pub use first::search_first;
 mod forgiving;
 use super::Meeting;
 use std::ops::Range;
@@ -15,7 +17,7 @@ pub enum SearchSource {
     Notes,
     Transcript,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchHit {
     pub meeting_id: String,
     pub source: SearchSource,
@@ -367,19 +369,20 @@ impl Meeting {
             )))
     }
 
-    fn find_hit_in_fields(
-        &self,
-        prepared: &PreparedQuery,
+    fn find_hit_in_fields<'a>(
+        &'a self,
+        prepared: &'a PreparedQuery,
         include_transcript: bool,
-    ) -> Option<SearchHit> {
+    ) -> Option<first::Candidate<'a>> {
         let (text, source) = self
             .search_fields()
             .take_while(|(_, source)| include_transcript || *source != SearchSource::Transcript)
             .find(|(text, _)| prepared.matches_field(text))?;
-        Some(SearchHit {
-            meeting_id: self.id.clone(),
+        Some(first::Candidate {
+            meeting: self,
             source,
-            snippet: prepared.make_snippet(text),
+            text,
+            snippet: first::Match::Exact(prepared),
         })
     }
 
@@ -387,7 +390,10 @@ impl Meeting {
         if !self.search.contains_normalized(&prepared.normalized) {
             return None;
         }
-        self.find_hit_in_fields(prepared, include_transcript)
+        Some(
+            self.find_hit_in_fields(prepared, include_transcript)?
+                .finish(),
+        )
     }
 
     pub fn search_hit(&self, query: &str) -> Option<SearchHit> {
@@ -413,7 +419,7 @@ pub fn search(meetings: &[Meeting], query: &str) -> Vec<SearchHit> {
     for meeting in meetings {
         if let Some(hit) = meeting.exact_hit(&prepared, true) {
             if let Some(tier) = meeting.search.partial_tier(&prepared.normalized) {
-                partials.push(((tier, 0, 0), hit));
+                partials.push((first::partial_key(tier), hit));
             } else {
                 hits.push(hit);
             }
@@ -576,7 +582,7 @@ impl Iterator for SearchQuery<'_> {
             {
                 return None;
             }
-            let hit = meeting.find_hit_in_fields(&self.prepared, true)?;
+            let hit = meeting.find_hit_in_fields(&self.prepared, true)?.finish();
             self.misses.pop();
             if let Some(tier) = meeting.search.partial_tier(&self.prepared.normalized) {
                 self.partials.push(((tier, 0, 0), hit));
