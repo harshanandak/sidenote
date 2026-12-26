@@ -961,6 +961,42 @@ restart_test!(ended_meeting_restores_an_in_flight_resume, {
     api.assert_stops(0);
 });
 
+restart_test!(resume_never_takes_the_next_recording_started_in_hex, {
+    let (api, mut state) = restart_fixture();
+    let root = core::state_dir();
+    let (running, next) = ("150000-9", "160000-9");
+    let mut resume = paused_meeting(ACTIVE, START);
+    let before = resume.parts.clone();
+    resume.pending_start_ms = Some(159_000);
+    resume.save(&root).unwrap();
+    assert!(
+        resume
+            .record_pending_start_pid(&root, 159_000, std::process::id())
+            .unwrap()
+    );
+    manifest(running, 150_000, "recording");
+    status(&api, &mut state, "recording", Some(running), 150_000);
+    manifest(running, 150_000, "complete");
+    manifest(next, 160_000, "recording");
+    for id in [Some(next), None] {
+        status(&api, &mut state, "recording", id, 160_000);
+        let waiting = saved(&resume.id);
+        assert_eq!(waiting.parts, before);
+        assert_eq!(waiting.pending_start_ms, Some(159_000));
+        assert!(parts::owner(&root, next).unwrap().is_none());
+    }
+
+    manifest(next, 160_000, "complete");
+    status(&api, &mut state, "idle", None, 0);
+    finish_part_recovery(&mut state);
+    let expired = saved(&resume.id);
+    assert_eq!(expired.parts, before);
+    assert_eq!(expired.pending_start_ms, None);
+    assert!(parts::owner(&root, next).unwrap().is_none());
+    assert!(!state.pending_recording_start());
+    api.assert_stops(0);
+});
+
 restart_test!(fresh_idle_retires_an_unshown_interrupted_start, {
     let (api, mut state) = restart_fixture();
     let mut paused = owned();

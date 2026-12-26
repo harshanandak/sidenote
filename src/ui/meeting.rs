@@ -2,7 +2,7 @@
 use super::{
     State, ask, icons,
     kit::tokens::{Radius, Size, Space, corner},
-    list::text_title,
+    list::{flat, text_title},
     more, project, roles,
     theme::{self, Palette},
     todo,
@@ -1911,7 +1911,7 @@ fn document(
             32.0
         });
     body = body
-        .child(screen_header(text(&m.title), None, Vec::new(), p).pb(16.0))
+        .child(screen_header(text(flat(&m.title)), None, Vec::new(), p).pb(16.0))
         .child(chips(s, k, m, p, layer));
     if let Some(form) = project::form(s, k, &m.id, p) {
         body = body.child(form);
@@ -1998,7 +1998,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                     .w_full()
                     .px(if narrow { 20.0 } else { 40.0 })
                     .pt(if narrow { 8.0 } else { 18.0 })
-                    .child(text_title(&m.title, 24.0, p).mb(12.0))
+                    .child(text_title(&flat(&m.title), 24.0, p).mb(12.0))
                     .child(tab_row(s, k, m, p, layer)),
             )
             .child(
@@ -2859,5 +2859,32 @@ mod tests {
             .unwrap(),
         );
         assert_eq!(super::transcript_jump_target(&m, "0:45", true), Some(1));
+    }
+
+    #[test]
+    fn tabbed_page_and_transcript_header_put_the_title_on_one_line() {
+        use crate::ui::list::{TITLED_MEETING, assert_titles_on_one_line};
+        for tab in [super::Tab::Summary, super::Tab::Transcript] {
+            assert_titles_on_one_line(
+                &["Supplier catch up"],
+                |s| {
+                    s.meeting_ui.tabs = true;
+                    s.selected = Some(TITLED_MEETING.into());
+                    s.meeting_tab = tab;
+                    s.meetings[0].lines = vec![super::core::Line {
+                        at: "00:00:04".into(),
+                        seconds: Some(4),
+                        who: "Avery".into(),
+                        language: "English".into(),
+                        text: "Hello".into(),
+                    }]
+                    .into();
+                },
+                |s, _| {
+                    let p = theme::palette(true);
+                    pane(s, &theme::kit(&p), p, false, &mut Vec::new())
+                },
+            );
+        }
     }
 }

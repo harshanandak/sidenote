@@ -1872,6 +1872,26 @@ mod tests {
     }
 
     #[test]
+    fn group_choice_survives_turning_people_off_and_on() {
+        crate::test_paths::isolate();
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("config.json"),
+            r#"{"version":1,"features":{"people":true},"notes":{}}"#,
+        )
+        .unwrap();
+        let mut state = State::new();
+        state.store.root = root.path().to_path_buf();
+        state.config = core::Config::load_in(root.path()).unwrap();
+        state.people.grouping = Grouping::None;
+        for on in [false, true] {
+            state.toggle_feature(core::Feature::People);
+            assert_eq!(state.config.features.people, on);
+        }
+        assert_eq!(state.people.grouping, Grouping::None);
+    }
+
+    #[test]
     fn confirm_answers_save_remove_people_and_survive_reload() {
         let (_root, mut rt) = confirm_fixture(1320.0, 900.0);
         rt.update(|_, tx| tx.focus("confirm-person-jamie", true));
