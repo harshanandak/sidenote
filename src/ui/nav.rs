@@ -872,23 +872,29 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
             let selected = mode == target;
             segment(
                 "nav-workspace-mode",
-                segment_label(label, selected, SegmentedVariant::Compact, seg_p),
+                segment_label(label, selected, SegmentedVariant::Regular, seg_p),
                 None,
                 selected,
                 SegmentedVariant::Compact,
                 seg_p,
             )
             .key(key)
+            .h(Size::CONTROL - 2.0 * Space::X2)
+            .w(0.0)
             .grow(Space::X1)
             .justify_center()
             .help("Switch with Ctrl+Shift+L")
             .on_press(move |s: &mut State| s.set_sidebar_mode(target))
         });
-        segmented_track(segs, SegmentedVariant::Compact, seg_p).w_full()
+        segmented_track(segs, SegmentedVariant::Compact, seg_p)
+            .key("nav-workspace-track")
+            .w_full()
+            .h(Size::CONTROL)
+            .gap(Space::X2)
     } else {
         row()
             .w_full()
-            .h(Size::SEGMENT_COMPACT)
+            .h(ROW_H)
             .px(ROW_PAD)
             .items_center()
             .child(roles::META.line("Chats", p.faint))
@@ -1033,8 +1039,15 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
         .key("nav-workspace-switcher")
         .w_full()
         .mt(roles::SECTION_GAP)
-        .gap(Space::X6)
-        .child(header)
+        .gap(Space::X4)
+        .child(
+            row()
+                .key("nav-workspace-header")
+                .w_full()
+                .h(ROW_H)
+                .items_center()
+                .child(header),
+        )
         .child(col().w_full().gap(ROW_GAP).children(rows))
 }
 
@@ -4007,6 +4020,47 @@ mod tests {
             rt.wheel_event(swipe_event(dx, 0.0, phase, time).at(x, y));
             settle(&mut rt);
             assert_eq!(rt.state.sidebar_mode, mode);
+        }
+    }
+
+    #[test]
+    fn sidebar_workspace_header_geometry_matches_both_modes() {
+        for (projects, mode, first) in [
+            (true, core::SidebarMode::Projects, "nav-all-projects"),
+            (true, core::SidebarMode::Chats, "nav-all-chats"),
+            (false, core::SidebarMode::Chats, "nav-all-chats"),
+        ] {
+            let mut rt = new_meeting_runtime(1320.0, false);
+            rt.update(|s, _| {
+                s.sidebar_open.set(true);
+                s.config.features.projects = projects;
+                s.sidebar_mode = mode;
+                s.tasks.names = Vec::new();
+                s.chats_index = Default::default();
+            });
+            settle(&mut rt);
+            let elements = rt.elements();
+            let rect = |key: &str| {
+                elements
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("missing {key}"))
+                    .rect
+            };
+            let header = rect("nav-workspace-header");
+            assert_eq!(header[3], 32.0);
+            assert_eq!(rect(first)[1] - header[1] - header[3], 4.0);
+            if projects {
+                let track = rect("nav-workspace-track");
+                assert_eq!(track[3], 28.0);
+                assert_eq!(track[1] - header[1], 2.0);
+                let half = (track[2] - 6.0) / 2.0;
+                for key in ["nav-mode-projects", "nav-mode-chats"] {
+                    let item = rect(key);
+                    assert_eq!(item[3], 24.0);
+                    assert!((item[2] - half).abs() <= 0.5);
+                }
+            }
         }
     }
 
