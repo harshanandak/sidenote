@@ -231,17 +231,36 @@ class QaRoutineNegativeTests(unittest.TestCase):
             responder.join(1.0)
         self.assertFalse(responder.is_alive())
 
+    def test_settings_reject_wrong_content_even_with_correct_navigation(self):
+        for page, wrong in (("Meetings", "recorder-native-note"), ("Recording", "notes-options")):
+            tree = {"elements": [{"key": "settings-title", "text": page},
+                                 {"key": "settings-tab-0", "itemSelected": True}, {"key": wrong}]}
+            self.assertIn("missing content", qa.validate_settings_tree(tree, page))
+            self.assertIn("missing content", qa.validate_settings_tree(tree, page, 0))
+
     def test_real_settings_tab_trees_pass_combined_validation(self):
         cases = {
-            "settings-summaries-tab-headless.json": ("Meetings", 1),
-            "settings-daily-check-tab-headless.json": ("Meetings", 2),
-            "settings-engine-tab-headless.json": ("Meetings", 3),
+            "settings-summaries-tab-headless.json": ("Meetings", 0),
+            "settings-daily-check-tab-headless.json": ("Meetings", 1),
+            "settings-engine-tab-headless.json": ("Recording", 0),
             "settings-speech-tab-headless.json": ("Models and agents", 1),
         }
         fixture_dir = Path(__file__).with_name("testdata")
         trees = {}
         for filename, expected in cases.items():
             payload = json.loads((fixture_dir / filename).read_text(encoding="utf-8"))
+            # Translate the archived four-tab navigation, retaining its actual content.
+            if expected[0] != "Models and agents":
+                title = qa.find_key(payload, "settings-title")
+                self.assertEqual(title["text"], "Meetings")
+                title["text"] = expected[0]
+                old_tab = {"summaries": 1, "daily": 2, "engine": 3}[filename.split("-")[1]]
+                selected = qa.find_key(payload, f"settings-tab-{old_tab}")
+                self.assertTrue(selected["itemSelected"])
+                payload["elements"] = [el for el in payload["elements"]
+                                       if not el.get("key", "").startswith("settings-tab-")]
+                selected["key"] = f"settings-tab-{expected[1]}"
+                payload["elements"].append(selected)
             trees[expected] = payload
             with self.subTest(fixture=filename, page=expected[0], tab=expected[1]):
                 self.assertIsNone(qa.validate_settings_tree(payload, *expected))

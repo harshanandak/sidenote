@@ -73,13 +73,13 @@ SETTINGS_PAGE_NAMES = (
 
 SETTINGS_PAGE_CONTENT = {
     "General": ("notes-identity", "feature-Tasks", "feature-People", "feature-Projects", "feature-Memory"),
-    "Meetings": ("recorder-microphone-row",),
+    "Meetings": ("notes-options",),
     "Prompt library": ("prompt-list",),
     "Experimental features": ("feature-Annotations and pictures",),
     "Tasks": ("work-tasks-layout",),
     "Models and agents": ("ask-agent-row",),
     "Connected apps": ("mcp-connect",),
-    "Recording": ("recorder-microphone-row",),
+    "Recording": ("recorder-native-note",),
     "Appearance and startup": ("sidenote-theme-mode",),
     "Sync": ("this-pc-name",),
     "Privacy and data": ("notes-privacy",),
@@ -88,9 +88,9 @@ SETTINGS_PAGE_CONTENT = {
 }
 
 SETTINGS_TAB_CONTENT = {
-    ("Meetings", 1): ("notes-options",),
-    ("Meetings", 2): ("feature-Daily check",),
-    ("Meetings", 3): ("meeting-engine",),
+    ("Meetings", 0): ("notes-options",),
+    ("Meetings", 1): ("feature-Daily check",),
+    ("Recording", 0): ("meeting-engine",),
     ("Models and agents", 1): ("speech-models",),
 }
 
@@ -2869,13 +2869,13 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                 if any(item == f"12_settings_{slug}" for item in completed_steps):
                     coverage["settings_pages"].append(page)
             for page, tab, slug in (
-                ("Meetings", 1, "summaries"),
-                ("Meetings", 2, "daily-check"),
-                ("Meetings", 3, "engine"),
+                ("Meetings", 0, "summaries"),
+                ("Meetings", 1, "daily-check"),
+                ("Recording", 0, "engine"),
                 ("Models and agents", 1, "speech"),
             ):
                 page_key = f"settings-page-{page}"
-                if page in coverage["settings_pages"] or page == "Meetings":
+                if page in coverage["settings_pages"] or page in ("Meetings", "Recording"):
                     tab_step = f"12_settings_{slug}_tab"
                     dynamic_step(
                         tab_step,
