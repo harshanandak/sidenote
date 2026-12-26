@@ -1718,3 +1718,24 @@ fn person_pane_to_close_follows_knowledge_base_aliases_but_not_shared_ones() {
     assert_eq!(rt.state.memory.person.as_deref(), Some("Avery Reed"));
     assert!(rt.state.memory.person_matches(&["Avery R".to_owned()]));
 }
+
+#[test]
+fn person_pane_puts_meeting_titles_on_one_line() {
+    ui::list::assert_titles_on_one_line(
+        &[
+            "Supplier catch up",
+            "Open Supplier catch up",
+            "Supplier catch up +1",
+        ],
+        |_| {},
+        |s, _| {
+            let p = ui::theme::palette(true);
+            let meeting = &s.meetings[0];
+            let often = super::recurring_meeting(&[meeting, meeting]).unwrap();
+            rune::col()
+                .child(super::meeting_row(meeting, date(0).date_naive(), p))
+                .child(super::task_row(&s.tasks.all[0], p))
+                .child(ui::roles::META.wrap(often, p.soft))
+        },
+    );
+}

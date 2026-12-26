@@ -97,7 +97,7 @@ fn recurring_meeting(history: &[&Meeting]) -> Option<String> {
     // Use the latest repeated title and count its other recorded occurrences.
     titles.into_iter().find_map(|title| {
         let count = counts[&key(title)];
-        (count > 1).then(|| format!("{title} +{}", count - 1))
+        (count > 1).then(|| format!("{} +{}", flat(title), count - 1))
     })
 }
 
@@ -239,7 +239,7 @@ fn task_row(task: &TaskItem, p: Palette) -> El {
     if !task.manual && !task.meeting_title.is_empty() {
         meta = meta
             .child(roles::META.line("·", p.faint))
-            .child(roles::META.line(task.meeting_title.clone(), p.soft));
+            .child(roles::META.line(flat(&task.meeting_title), p.soft));
     }
     let id = task.meeting_id.clone();
     let index = task.index;
@@ -275,7 +275,7 @@ fn task_row(task: &TaskItem, p: Palette) -> El {
 
 fn meeting_row(meeting: &Meeting, today: NaiveDate, p: Palette) -> El {
     let id = meeting.id.clone();
-    let full = meeting.diary_title.clone();
+    let full = flat(&meeting.diary_title);
     let open = move |s: &mut State, tx: &mut Tx| s.select(&id, tx);
     let date = meeting.started.map(|d| short_day(d.date_naive(), today));
     pressable(
