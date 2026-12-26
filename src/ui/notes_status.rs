@@ -356,7 +356,7 @@ pub(super) fn short_override(s: &State, id: &str) -> bool {
         .settings
         .as_ref()
         .or(s.config.notes.as_ref())
-        .is_some_and(|n| n.engine() == core::notes::Engine::App)
+        .is_some_and(|n| n.engine() != core::notes::Engine::Off)
         && session(s, id).is_some_and(|m| m.parts.len() > 1)
 }
 
