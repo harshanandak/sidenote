@@ -707,6 +707,7 @@ impl Live {
                 .iter()
                 .map(|(seconds, you, text)| LiveLine {
                     seconds: *seconds,
+                    subsec_ms: None,
                     you: *you,
                     speaker: None,
                     text: (*text).to_string(),
@@ -1604,7 +1605,7 @@ impl State {
             if !self.live_close() {
                 return;
             }
-            if let Ok(fresh) = sidenote::core::Meeting::load(&folder)
+            if let Ok(fresh) = sidenote::core::Meeting::load_generated(&folder)
                 && let Some(meeting) = self.meetings.iter_mut().find(|m| m.id == id)
             {
                 *meeting = fresh;
@@ -2051,6 +2052,102 @@ enum TranscriptBody {
     Rows,
 }
 
+#[cfg(test)]
+thread_local! {
+    static TRANSCRIPT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Prefers sub-second start so a growing rolling turn keeps its key; falls back to content for whole-second rows.
+fn transcript_keys(lines: &[LiveLine]) -> Vec<String> {
+    let mut occurrences = HashMap::<_, usize>::new();
+    lines
+        .iter()
+        .map(|line| {
+            let gap = line.text == "Recording resumed";
+            let (source, turn) = match line.subsec_ms {
+                Some(ms) => ("ms", u64::from(ms)),
+                None => {
+                    let mut hash = super::theme::Fnv::new();
+                    hash.text(line.speaker.as_deref().unwrap_or_default());
+                    hash.text(&line.text);
+                    ("text", hash.finish())
+                }
+            };
+            let occurrence = occurrences
+                .entry((line.seconds, line.you, gap, source, turn))
+                .or_default();
+            let id = format!(
+                "live-line-{}-{}-{gap}-{source}{turn}-{occurrence}",
+                line.seconds, line.you
+            );
+            *occurrence += 1;
+            id
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod transcript_key_tests {
+    use super::{LiveLine, feed_io, transcript_keys};
+
+    #[test]
+    fn rolling_turn_keeps_its_key_across_insert_drop_and_growth() {
+        let mut rows = feed_io::parse_rolling(
+            r#"{"source":"microphone","start_ms":3100,"text":"First"}
+{"source":"microphone","start_ms":3800,"text":"Second"}"#,
+        );
+        let initial = transcript_keys(&rows);
+        assert_ne!(initial[0], initial[1]);
+        assert_eq!(initial[0], "live-line-3-true-false-ms100-0");
+        assert_eq!(initial[1], "live-line-3-true-false-ms800-0");
+
+        rows.insert(
+            0,
+            feed_io::parse_rolling(r#"{"source":"microphone","start_ms":3050,"text":"Earlier"}"#)
+                .pop()
+                .unwrap(),
+        );
+        assert_eq!(transcript_keys(&rows)[2], initial[1]);
+
+        rows.remove(0);
+        rows.remove(0);
+        assert_eq!(transcript_keys(&rows)[0], initial[1]);
+
+        rows[0].text = "Second words still growing".into();
+        assert_eq!(transcript_keys(&rows)[0], initial[1]);
+    }
+
+    #[test]
+    fn markdown_rows_use_content_and_suffix_only_identical_duplicates() {
+        let line = |speaker: Option<&str>, text: &str| LiveLine {
+            seconds: 3,
+            subsec_ms: None,
+            you: speaker.is_none(),
+            speaker: speaker.map(str::to_owned),
+            text: text.into(),
+        };
+        let mut rows = vec![line(None, "First"), line(None, "Second")];
+        let initial = transcript_keys(&rows);
+        assert_ne!(initial[0], initial[1]);
+
+        rows.insert(0, line(None, "Earlier"));
+        assert_eq!(transcript_keys(&rows)[2], initial[1]);
+
+        rows.remove(0);
+        rows.remove(0);
+        assert_eq!(transcript_keys(&rows)[0], initial[1]);
+
+        rows.push(line(None, "Second"));
+        let dupes = transcript_keys(&rows);
+        assert!(dupes[0].ends_with("-0"));
+        assert!(dupes[1].ends_with("-1"));
+        assert_eq!(dupes[0].strip_suffix('0'), dupes[1].strip_suffix('1'));
+
+        let speakers = transcript_keys(&[line(Some("Alice"), "Yes"), line(Some("Bob"), "Yes")]);
+        assert_ne!(speakers[0], speakers[1]);
+    }
+}
+
 fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
     let look = super::theme::palette_epoch(&p);
     let highlights = live.highlight_times();
@@ -2068,65 +2165,71 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
                 lh: 21.0,
                 ..roles::NAME.bold()
             };
-            let mut occurrences = HashMap::<_, usize>::new();
             let marked = recording_control::highlights::lines(&highlights, &feed.lines);
+            let keys = std::rc::Rc::new(transcript_keys(&feed.lines));
+            let ids = keys.clone();
+            let lines = feed.lines.clone();
             col()
                 .w_full()
                 .pb(8.0)
-                .children(feed.lines.iter().enumerate().map(|(at, line)| {
-                    let marked = marked.contains(&at);
-                    let gap = line.text == "Recording resumed";
-                    // The feed exposes seconds and speaker. Distinguish repeated rows within that slot.
-                    let occurrence = occurrences
-                        .entry((line.seconds, line.you, gap))
-                        .or_default();
-                    let id = format!(
-                        "live-line-{}-{}-{}-{occurrence}",
-                        line.seconds, line.you, gap
-                    );
-                    *occurrence += 1;
-                    let speaker =
-                        line.speaker
-                            .as_deref()
-                            .unwrap_or(if line.you { "You" } else { "Others" });
-                    memo(id, (row_context, &line.text, speaker, marked), || {
-                        if gap {
-                            return row()
+                .growth(rune::GrowthSpec::default())
+                .virtual_rows(
+                    lines.len(),
+                    35.0,
+                    move |_: &State, at| keys[at].clone().into(),
+                    move |_: &State, at| {
+                        #[cfg(test)]
+                        TRANSCRIPT_BUILDS.with(|n| n.set(n.get() + 1));
+                        let line = &lines[at];
+                        let id = &ids[at];
+                        let gap = line.text == "Recording resumed";
+                        let marked = marked.contains(&at);
+                        let speaker = line.speaker.as_deref().unwrap_or(if line.you {
+                            "You"
+                        } else {
+                            "Others"
+                        });
+                        memo(id, (row_context, &line.text, speaker, marked), || {
+                            if gap {
+                                return row()
+                                    .w_full()
+                                    .justify_center()
+                                    .py(8.0)
+                                    .child(roles::META.line("Recording resumed", p.faint));
+                            }
+                            let elapsed = elapsed_stamp(line.seconds);
+                            row()
                                 .w_full()
-                                .justify_center()
-                                .py(8.0)
-                                .child(roles::META.line("Recording resumed", p.faint));
-                        }
-                        let elapsed = elapsed_stamp(line.seconds);
-                        row()
-                            .w_full()
-                            .gap(14.0)
-                            .items_start()
-                            .py(7.0)
-                            .child(
-                                time_role
-                                    .line(elapsed, p.link.unwrap_or(p.ink))
-                                    .w(time_width)
-                                    .key("live-transcript-time"),
-                            )
-                            .child(
-                                speaker_role
-                                    .line(speaker, p.ink)
-                                    .help_when_truncated(speaker)
-                                    .w(78.0)
-                                    .key("live-transcript-speaker"),
-                            )
-                            .child(
-                                roles::COMPACT_READ
-                                    .wrap(&line.text, p.body)
-                                    .wrap_anywhere()
-                                    .grow(1.0)
-                                    .min_w(0.0)
-                                    .key("live-transcript-words"),
-                            )
-                            .children(marked.then(|| recording_control::highlights::mark(p)))
-                    })
-                }))
+                                .gap(14.0)
+                                .items_start()
+                                .py(7.0)
+                                .child(
+                                    time_role
+                                        .line(elapsed, p.link.unwrap_or(p.ink))
+                                        .w(time_width)
+                                        .key("live-transcript-time"),
+                                )
+                                .child(
+                                    speaker_role
+                                        .line(speaker, p.ink)
+                                        .help_when_truncated(speaker)
+                                        .w(78.0)
+                                        .key("live-transcript-speaker"),
+                                )
+                                .child(
+                                    roles::COMPACT_READ
+                                        .wrap(&line.text, p.body)
+                                        .wrap_anywhere()
+                                        .grow(1.0)
+                                        .min_w(0.0)
+                                        .key("live-transcript-words"),
+                                )
+                                .children(marked.then(|| recording_control::highlights::mark(p)))
+                        })
+                    },
+                )
+                .virtual_rows_version((live.recording_id, feed.version))
+                .virtual_fill(rune::VirtualFill::Eager)
         },
     )
 }
@@ -3773,6 +3876,7 @@ mod writer_tests {
                         let mut feed = live.feed.lock().unwrap();
                         feed.lines = vec![LiveLine {
                             seconds: 1,
+                            subsec_ms: None,
                             you: true,
                             speaker: None,
                             text: "Invented words".into(),
@@ -4308,6 +4412,7 @@ mod writer_tests {
                     let mut feed = live.feed.lock().unwrap();
                     feed.lines = vec![LiveLine {
                         seconds: 1,
+                        subsec_ms: None,
                         you: true,
                         speaker: None,
                         text: "Listening".into(),

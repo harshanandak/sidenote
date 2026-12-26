@@ -1,5 +1,5 @@
 use super::{
-    El, Kit, Palette, State, TextEdit, TextInput, Tx, UiPrefs, col, highlight, panel, roles, row,
+    El, Kit, Palette, State, TextEdit, TextInput, Tx, UiPrefs, col, highlight, roles, row,
     row_field_kit,
 };
 use crate::ui::icons;
@@ -287,8 +287,8 @@ fn apply_snapshot(s: &mut State, snap: Snapshot) {
     }
 }
 
-fn persist_snapshot(s: &State, snap: &Snapshot) -> std::io::Result<()> {
-    let prefs = UiPrefs {
+fn appearance_prefs(snap: &Snapshot) -> UiPrefs {
+    UiPrefs {
         theme_mode: snap.theme_mode,
         light_theme: Some(snap.light_theme),
         dark_theme: Some(snap.dark_theme),
@@ -311,8 +311,15 @@ fn persist_snapshot(s: &State, snap: &Snapshot) -> std::io::Result<()> {
         shadows_enabled: snap.look.shadows_enabled,
         movement_mode: snap.look.movement_mode,
         ..UiPrefs::default()
-    };
-    UiPrefs::save_appearance_prefs(&s.store.root, &prefs)
+    }
+}
+
+fn persist_snapshot(s: &State, before: &Snapshot, after: &Snapshot) -> std::io::Result<()> {
+    UiPrefs::save_appearance_changes(
+        &s.store.root,
+        &appearance_prefs(before),
+        &appearance_prefs(after),
+    )
 }
 
 pub(super) fn current_token_rgb(s: &State, dark: bool, token: ColourToken) -> [u8; 3] {
@@ -368,7 +375,7 @@ fn commit_change(s: &mut State, next: Snapshot) -> bool {
         s.hex.shell.appearance.accent_error = false;
         return false;
     }
-    let failed = persist_snapshot(s, &next).is_err();
+    let failed = persist_snapshot(s, &prev, &next).is_err();
     s.theme_choice_save_failed = failed;
     if failed {
         return false;
@@ -404,7 +411,7 @@ pub(super) fn undo(s: &mut State) -> bool {
     let Some(prev) = s.hex.shell.appearance.undo_stack.pop() else {
         return false;
     };
-    let failed = persist_snapshot(s, &prev).is_err();
+    let failed = persist_snapshot(s, &snapshot(s), &prev).is_err();
     s.theme_choice_save_failed = failed;
     if failed {
         s.hex.shell.appearance.undo_stack.push(prev);
@@ -633,28 +640,16 @@ fn my_theme_section(s: &State, k: &Kit, p: Palette, showing_dark: bool, system_d
     let low_contrast =
         text_contrast_ratio(accent_rgb, page_preview.bg) < MIN_READABLE_ACCENT_CONTRAST;
     let accent_changed = token_is_changed(s, showing_dark, ColourToken::Accent);
-    let customise_row = row()
-        .w_full()
-        .items_center()
-        .justify_between()
-        .gap(Space::X12)
-        .px(Space::X14)
-        .py(Space::X12)
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(Space::X0)
-                .gap(Space::X2)
-                .child(roles::CONTROL.line("Make your own", p.ink))
-                .child(roles::SMALL.wrap(
-                    "Starts from the theme you picked. The built-in themes never change.",
-                    p.soft,
-                )),
-        )
-        .child(
-            button("Customise", "theme-customise", ButtonRole::Secondary, p)
-                .on_press(move |s: &mut State| customise_current(s, system_dark)),
-        );
+    let customise_row = super::setting_row(
+        s,
+        "theme-customise-row",
+        "Make your own",
+        "Starts from the theme you picked. The built-in themes never change.",
+        button("Customise", "theme-customise", ButtonRole::Secondary, p)
+            .on_press(move |s: &mut State| customise_current(s, system_dark)),
+        true,
+        p,
+    );
     let swatch = el()
         .key("my-theme-accent-swatch")
         .w(Space::X20)
@@ -745,45 +740,28 @@ fn my_theme_section(s: &State, k: &Kit, p: Palette, showing_dark: bool, system_d
         }));
     let any_my_theme = ui.my_light_base.is_some() || ui.my_dark_base.is_some();
     let theme_file_row = col()
-        .key("theme-file-row")
         .w_full()
-        .px(Space::X16)
-        .py(Space::X9)
-        .gap(Space::X6)
-        .child(
+        .child(super::setting_row(
+            s,
+            "theme-file-row",
+            "Theme file",
+            "Send your theme to someone, or open one they sent you",
             row()
-                .w_full()
-                .flex_wrap()
                 .items_center()
-                .justify_between()
-                .gap(Space::X12)
+                .gap(Space::X8)
                 .child(
-                    col()
-                        .grow(Space::X1)
-                        .min_w(Space::X0)
-                        .gap(Space::X2)
-                        .child(roles::CONTROL.line("Theme file", p.ink))
-                        .child(roles::SMALL.wrap(
-                            "Send your theme to someone, or open one they sent you",
-                            p.soft,
-                        )),
+                    button("Open", "theme-file-open", ButtonRole::Ghost, p)
+                        .button_disabled(ui.theme_file_busy)
+                        .on_press(open_theme_file),
                 )
                 .child(
-                    row()
-                        .items_center()
-                        .gap(Space::X8)
-                        .child(
-                            button("Open", "theme-file-open", ButtonRole::Ghost, p)
-                                .button_disabled(ui.theme_file_busy)
-                                .on_press(open_theme_file),
-                        )
-                        .child(
-                            button("Save", "theme-file-save", ButtonRole::Ghost, p)
-                                .button_disabled(ui.theme_file_busy || !any_my_theme)
-                                .on_press(save_theme_file),
-                        ),
+                    button("Save", "theme-file-save", ButtonRole::Ghost, p)
+                        .button_disabled(ui.theme_file_busy || !any_my_theme)
+                        .on_press(save_theme_file),
                 ),
-        )
+            true,
+            p,
+        ))
         .children((!any_my_theme).then(|| {
             roles::SMALL
                 .wrap("Make My theme first to save it.", p.soft)
@@ -795,20 +773,15 @@ fn my_theme_section(s: &State, k: &Kit, p: Palette, showing_dark: bool, system_d
                 .key("theme-file-status")
                 .role(if *is_error { "alert" } else { "status" })
         }));
-    col()
-        .key("sidenote-my-theme")
-        .w_full()
-        .min_w(Space::X0)
-        .mt(Space::X16)
-        .gap(Space::X6)
-        .child(roles::CONTROL.bold().line("Your own", p.soft).ml(Space::X4))
-        .child(
-            panel(p)
-                .w_full()
-                .child(customise_row)
-                .child(theme_file_row)
-                .child(accent_row),
-        )
+    super::card(
+        "Your own",
+        col()
+            .child(customise_row)
+            .child(theme_file_row)
+            .child(accent_row),
+        p,
+    )
+    .key("sidenote-my-theme")
 }
 
 struct ThemeGroup<T> {
