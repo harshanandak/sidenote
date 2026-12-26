@@ -2414,6 +2414,176 @@ mod tests {
     }
 
     #[test]
+    fn company_person_row_controls_fit_without_overlap_at_just_fit_width() {
+        let (_root, mut rt) = confirm_fixture(671.0, 900.0);
+        rt.update(|s, _| {
+            s.app_w.set(671.0);
+            let mut orgs = core::orgs::OrgsSnapshot::default();
+            orgs.orgs.insert(
+                "northwind".into(),
+                meetings_domain::entity::Register::new(
+                    meetings_domain::PERSONAL_WORKSPACE_ID,
+                    core::orgs::Organization {
+                        name: "Northwind".into(),
+                        domains: vec!["northwind.example".into()],
+                        ..Default::default()
+                    },
+                ),
+            );
+            s.orgs = std::sync::Arc::new(orgs);
+            s.companies.data.catalog.people.insert(
+                "jamie".into(),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: Some("northwind".into()),
+                    email: Some("jamie@northwind.example".into()),
+                },
+            );
+            s.companies.open = true;
+            s.companies.selected = Some("northwind".into());
+            s.companies.tab = 1;
+        });
+        settle(&mut rt);
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("Relationship")),
+            "table header should be hidden below COLUMN width"
+        );
+
+        rt.set_viewport((672.0, 900.0), 1.0);
+        rt.update(|s, _| s.app_w.set(672.0));
+        settle(&mut rt);
+        let elements = rt.elements();
+        assert!(
+            elements
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("Relationship")),
+            "table header should show at the just-fit width"
+        );
+        let find = |key: &str| {
+            elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+        };
+        let row = find("person-jamie").rect;
+        let email = find("person-email-value-jamie");
+        assert_eq!(email.text.as_deref(), Some("jamie@northwind.example"));
+        let controls = [
+            find("person-suggestion-jamie"),
+            find("person-confirm-jamie"),
+            find("person-side-jamie"),
+            find("person-more-jamie"),
+        ];
+        for control in controls {
+            let rect = control.rect;
+            assert!(
+                rect[2] > 0.0 && rect[3] > 0.0,
+                "{:?} has empty rect {rect:?}",
+                control.key
+            );
+            assert!(
+                !control.inert && control.opacity > 0.0 && control.visible[3] > 0.0,
+                "{:?} is not visible: inert={} opacity={} visible={:?}",
+                control.key,
+                control.inert,
+                control.opacity,
+                control.visible
+            );
+            assert!(
+                rect[0] >= row[0] - 0.5
+                    && rect[0] + rect[2] <= row[0] + row[2] + 0.5
+                    && rect[1] >= row[1] - 0.5
+                    && rect[1] + rect[3] <= row[1] + row[3] + 0.5,
+                "{:?} {rect:?} escapes row {row:?}",
+                control.key
+            );
+        }
+        for (i, left) in controls.iter().enumerate() {
+            for right in &controls[i + 1..] {
+                let a = left.rect;
+                let b = right.rect;
+                let separated = a[0] + a[2] <= b[0] + 0.5
+                    || b[0] + b[2] <= a[0] + 0.5
+                    || a[1] + a[3] <= b[1] + 0.5
+                    || b[1] + b[3] <= a[1] + 0.5;
+                assert!(
+                    separated,
+                    "{:?} {a:?} overlaps {:?} {b:?}",
+                    left.key, right.key
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn external_row_controls_fit_without_overlap_at_just_fit_width() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = fixture(671.0, 900.0);
+        rt.update(|s, _| {
+            s.app_w.set(671.0);
+            s.people
+                .prefs
+                .people_sides
+                .insert("tamsin vale".into(), Side::External);
+            s.open_people_tab(1);
+        });
+        settle(&mut rt);
+        assert!(rt.find("people-columns").is_none());
+
+        rt.set_viewport((672.0, 900.0), 1.0);
+        rt.update(|s, _| s.app_w.set(672.0));
+        settle(&mut rt);
+        assert!(rt.find("people-columns").is_some());
+        let elements = rt.elements();
+        let find = |key: &str| {
+            elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+        };
+        let row = find("person-tamsin vale").rect;
+        let controls = [
+            find("person-open-tamsin vale"),
+            find("person-last-tamsin vale"),
+            find("person-more-tamsin vale"),
+        ];
+        for control in controls {
+            let rect = control.rect;
+            assert!(
+                rect[2] > 0.0 && rect[3] > 0.0,
+                "{:?} has empty rect {rect:?}",
+                control.key
+            );
+            assert!(!control.inert, "{:?} should not be inert", control.key);
+            assert!(
+                rect[0] >= row[0] - 0.5
+                    && rect[0] + rect[2] <= row[0] + row[2] + 0.5
+                    && rect[1] >= row[1] - 0.5
+                    && rect[1] + rect[3] <= row[1] + row[3] + 0.5,
+                "{:?} {rect:?} escapes row {row:?}",
+                control.key
+            );
+        }
+        for (i, left) in controls.iter().enumerate() {
+            for right in &controls[i + 1..] {
+                let a = left.rect;
+                let b = right.rect;
+                let separated = a[0] + a[2] <= b[0] + 0.5
+                    || b[0] + b[2] <= a[0] + 0.5
+                    || a[1] + a[3] <= b[1] + 0.5
+                    || b[1] + b[3] <= a[1] + 0.5;
+                assert!(
+                    separated,
+                    "{:?} {a:?} overlaps {:?} {b:?}",
+                    left.key, right.key
+                );
+            }
+        }
+    }
+
+    #[test]
     fn people_page_uses_the_shared_shell_header_and_states() {
         let mut rt = fixture(1320.0, 900.0);
         assert_eq!(rt.presented("page-frame").unwrap().0[2], 1040.0);

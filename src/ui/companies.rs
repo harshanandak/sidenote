@@ -732,6 +732,15 @@ impl State {
             Err(_) => self.companies.org_read_error = true,
         }
     }
+    pub(super) fn company_read_status(&self) -> Option<&'static str> {
+        if self.companies.read_error || self.companies.org_read_error {
+            Some("Could not read companies.")
+        } else if self.companies.reading || self.orgs_unread() || self.companies.migrating {
+            Some("Reading companies...")
+        } else {
+            None
+        }
+    }
     pub(super) fn load_missing_orgs(&mut self) {
         if !self.companies.read_error && self.orgs.orgs.is_empty() {
             self.reload_orgs();
@@ -3537,6 +3546,43 @@ mod tests {
             body[1] - (title[1] + title[3]),
             crate::ui::kit::tokens::Space::X6
         );
+    }
+
+    #[test]
+    fn narrow_company_opens_by_keyboard_and_escape_returns_to_people() {
+        let root = tempfile::tempdir().unwrap();
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        store
+            .update_org("northwind", |o| o.name = "Northwind".into())
+            .unwrap();
+        let mut rt = directory_at(root.path(), 360.0);
+        rt.on_key = Some(crate::ui::on_key);
+        assert!(rt.state.narrow.get());
+        assert!(rt.find("companies-title").is_some());
+        assert!(rt.find("company-northwind").is_some());
+
+        rt.update(|_, tx| tx.focus("company-northwind", true));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.focused && e.key.as_deref() == Some("company-northwind"))
+        );
+
+        rt.key(rune::Key::Enter.into());
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.companies.open);
+        assert_eq!(rt.state.companies.selected.as_deref(), Some("northwind"));
+        assert!(rt.find("company-title").is_some());
+
+        rt.key(rune::Key::Escape.into());
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(!rt.state.companies.open);
+        assert_eq!(rt.state.view, crate::ui::tasks::View::People);
+        assert!(rt.find("people-roster").is_some());
     }
 
     #[test]
