@@ -1045,6 +1045,7 @@ pub(super) fn body(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         .w_full()
         .key("meeting-engine")
         .child(pipeline(s, p))
+        .child(notes(s, k, p, layer, &statuses))
         .child(group(
             s,
             k,
@@ -1054,7 +1055,6 @@ pub(super) fn body(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             &Field::TRANSCRIPTION,
             &statuses,
         ))
-        .child(notes(s, k, p, layer, &statuses))
         .child(deferred)
 }
 
@@ -1544,6 +1544,28 @@ mod tests {
     }
 
     #[test]
+    fn recording_sections_follow_the_engine_overview_in_order() {
+        crate::test_paths::isolate();
+        let mut s = State::new();
+        s.open_hex();
+        super::super::navigate(&mut s, Page::Hex, 0);
+        let mut rt = super::super::tests::settings_runtime(s, (1320.0, 3200.0));
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let top = |key: &str| {
+            elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+                .rect[1]
+        };
+        assert!(top("engine-speakers") < top("engine-notes"));
+        assert!(top("engine-notes") < top("engine-transcription"));
+        assert!(top("engine-transcription") < top("engine-unused-section"));
+    }
+
+    #[test]
     fn engine_cards_share_the_settings_row_inset_at_both_widths() {
         crate::test_paths::isolate();
         for (width, dark) in [
@@ -1586,11 +1608,11 @@ mod tests {
                 "engine-language",
                 "engine-speech",
                 "engine-speakers",
+                "engine-notes-writer",
                 "engine-model-en",
                 "engine-model-hi",
                 "engine-model-te",
                 "engine-worker-threads",
-                "engine-notes-writer",
                 "engine-step-tasks",
                 "engine-import",
             ] {
