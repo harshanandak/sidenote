@@ -4,9 +4,9 @@ use super::{
     ask::DOCK_BUTTON,
     cards, icons,
     kit::{
-        ControlState, Kit,
+        Kit,
         ask_pill::ask_pill_field,
-        button::{ButtonVariant, button, paint as button_paint, stateful_shell},
+        button::{ButtonVariant, button},
         dialog::dialog_field,
         empty_state::empty_state,
         segmented::{SegmentedVariant, segment, segment_label, segmented_track},
@@ -116,6 +116,7 @@ pub struct ChatsUi {
     pub rename_input: TextEdit,
     rename_error: Option<String>,
     pub scope_picker: bool,
+    scope_cursor: usize,
     pub scope_filter: TextEdit,
     pub retry_model_menu: Option<String>,
     pub running: Option<ChatRun>,
@@ -1556,96 +1557,214 @@ fn meeting_choice(m: &core::Meeting) -> String {
     }
 }
 
-/// A scope button that keeps its natural size when it fits, shrinks to the panel
-/// when longer, cuts the label with an ellipsis, and keeps the full label for accessibility.
-fn scope_choice_button(label: String, variant: ButtonVariant, p: Palette) -> El {
-    let paint = button_paint(variant, p);
-    let base = row()
-        .h(Size::CONTROL)
-        .px(Space::X12)
-        .gap(Space::X6)
-        .items_center()
-        .justify_start()
-        .shrink()
-        .radius(Radius::BUTTON)
-        .clip_rounded(Radius::BUTTON)
-        .child(roles::CONTROL.medium().line(label.clone(), paint.ink))
-        .role("button")
+const SCOPE_WIDTH: f32 = 280.0;
+const SCOPE_HEIGHT: f32 = 32.0;
+const SCOPE_VISIBLE: usize = 6;
+
+enum ScopeItem {
+    All,
+    Project(String, String),
+    Meeting(usize),
+}
+
+impl ScopeItem {
+    fn scope(&self, s: &State) -> ChatScope {
+        match self {
+            Self::All => ChatScope::AllMeetings,
+            Self::Project(id, _) => ChatScope::Project(id.clone()),
+            Self::Meeting(i) => ChatScope::Meeting(s.meetings[*i].id.clone()),
+        }
+    }
+
+    fn key(&self, s: &State) -> String {
+        match self {
+            Self::All => "chat-scope-all".into(),
+            Self::Project(id, _) => format!("chat-scope-proj-{id}"),
+            Self::Meeting(i) => format!("chat-scope-meeting-{}", s.meetings[*i].id),
+        }
+    }
+
+    fn row(&self, s: &State, p: Palette, index: usize) -> El {
+        let (name, kind, label, icon) = match self {
+            Self::All => (
+                "All notes".into(),
+                "",
+                "All notes".into(),
+                &icons::FILE_TEXT,
+            ),
+            Self::Project(_, name) => (
+                flat(name),
+                "Project",
+                format!("Project: {}", flat(name)),
+                &icons::FOLDER,
+            ),
+            Self::Meeting(i) => {
+                let m = &s.meetings[*i];
+                let title = flat(&m.title);
+                let name = match m.started {
+                    Some(at) => format!("{} · {title}", at.format("%-d %b %Y, %H:%M")),
+                    None => title,
+                };
+                (name, "Meeting", meeting_choice(m), &icons::CALENDAR_CHECK)
+            }
+        };
+        let scope = self.scope(s);
+        let selected = s
+            .chats
+            .active
+            .as_ref()
+            .is_some_and(|t| t.meta.scope == scope);
+        let role = if selected {
+            roles::COMPACT_SECTION
+        } else {
+            roles::COMPACT_SECTION.regular()
+        };
+        pressable(
+            row()
+                .w_full()
+                .h(SCOPE_HEIGHT)
+                .items_center()
+                .px(Space::X10)
+                .gap(Space::X10)
+                .child(icons::draw(icon, icons::ROW, p.soft).a11y_hidden())
+                .child(role.line(name, p.ink).grow(1.0).shrink())
+                .children((!kind.is_empty()).then(|| roles::META.line(kind, p.faint))),
+        )
+        .key(self.key(s))
+        .role("radio")
+        .checked(selected)
         .label(label)
-        .focusable(true)
-        .cursor(rune::Cursor::Pointer);
-    stateful_shell(base, ControlState::Rest, &paint, Radius::BUTTON, p)
+        .radius(Radius::ROW)
+        .fill(if index == s.chats.scope_cursor {
+            p.sel
+        } else {
+            p.card
+        })
+        .hover(p.chip)
+        .on_key(scope_key)
+        .on_press(move |s: &mut State, tx: &mut Tx| choose_scope(s, tx, scope.clone()))
+    }
+}
+
+fn scope_items(s: &State) -> Vec<ScopeItem> {
+    let query = core::normalize_search_text(&s.chats.scope_filter.text);
+    let matches =
+        |name: &str| query.is_empty() || core::normalize_search_text(name).contains(&query);
+    let mut items = Vec::new();
+    if matches("All notes") {
+        items.push(ScopeItem::All);
+    }
+    items.extend(
+        project_entries(s)
+            .into_iter()
+            .filter(|x| matches(&x.name))
+            .map(|x| ScopeItem::Project(x.id, x.name)),
+    );
+    items.extend(
+        s.meetings
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| matches(&m.title))
+            .map(|(i, _)| ScopeItem::Meeting(i)),
+    );
+    items
+}
+
+fn choose_scope(s: &mut State, tx: &mut Tx, scope: ChatScope) {
+    s.fork_active_chat_scope(scope);
+    tx.focus("chat-scope-toggle", true);
+}
+
+fn submit_scope(s: &mut State, tx: &mut Tx) {
+    if let Some(item) = scope_items(s).get(s.chats.scope_cursor) {
+        let scope = item.scope(s);
+        choose_scope(s, tx, scope);
+    }
+}
+
+fn scope_key(s: &mut State, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    match e.key {
+        rune::Key::Escape => {
+            s.chats.scope_picker = false;
+            tx.focus("chat-scope-toggle", true);
+        }
+        rune::Key::Up | rune::Key::Down => {
+            let last = scope_items(s).len().saturating_sub(1);
+            let i = &mut s.chats.scope_cursor;
+            *i = if e.key == rune::Key::Up {
+                i.saturating_sub(1)
+            } else {
+                (*i + 1).min(last)
+            };
+            tx.focus("chat-scope-search", true);
+            tx.scroll_to_y(
+                "chat-scope-list",
+                i.saturating_sub(SCOPE_VISIBLE - 1) as f32 * SCOPE_HEIGHT,
+            );
+        }
+        _ => return false,
+    }
+    true
 }
 
 fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
-    let query = core::normalize_search_text(&s.chats.scope_filter.text);
-    let projects: Vec<_> = project_entries(s)
-        .into_iter()
-        .filter(|proj| query.is_empty() || core::normalize_search_text(&proj.name).contains(&query))
-        .collect();
-    let meetings: Vec<_> = s
-        .meetings
-        .iter()
-        .filter(|m| query.is_empty() || core::normalize_search_text(&m.title).contains(&query))
-        .collect();
-    let mut panel = cards::panel(p)
-        .key("chats-scope-picker")
-        .w_full()
-        .px(Space::X14)
-        .py(Space::X12)
-        .gap(Space::X8)
-        .child(roles::META.line(
-            if s.scope_changes_in_place() {
-                "Choose which notes this chat can use."
-            } else {
-                "Changing the scope starts a new chat, so notes don't mix."
-            },
-            p.faint,
-        ))
-        .child(dialog_field(
-            &s.chats.scope_filter,
-            ("chat-scope-search", "Filter projects or meetings..."),
-            |s| &mut s.chats.scope_filter,
-            |_s, _tx: &mut Tx| {},
-            k,
-            p,
-        ))
-        .child(
-            row()
-                .w_full()
-                .flex_wrap()
-                .gap(Space::X6)
-                .child(
-                    scope_choice_button("All notes".into(), ButtonVariant::Neutral, p)
-                        .key("chat-scope-all")
-                        .on_press(|s: &mut State| s.fork_active_chat_scope(ChatScope::AllMeetings)),
-                )
-                .children(projects.into_iter().take(24).map(|proj| {
-                    let pid = proj.id.clone();
-                    scope_choice_button(
-                        format!("Project: {}", proj.name),
-                        ButtonVariant::Neutral,
-                        p,
-                    )
-                    .key(format!("chat-scope-proj-{}", proj.id))
-                    .on_press(move |s: &mut State| {
-                        s.fork_active_chat_scope(ChatScope::Project(pid.clone()))
-                    })
-                })),
+    let items = Arc::new(scope_items(s));
+    let n = items.len();
+    let list = if n == 0 {
+        roles::META
+            .wrap("No matching notes.", p.faint)
+            .key("chat-scope-empty")
+    } else {
+        let keys = items.clone();
+        let rows = col().w_full().virtual_rows(
+            n,
+            SCOPE_HEIGHT,
+            move |s: &State, i| std::borrow::Cow::Owned(keys[i].key(s)),
+            move |s: &State, i| items[i].row(s, p, i),
         );
-    if !meetings.is_empty() {
-        panel = panel.child(row().w_full().flex_wrap().gap(Space::X6).children(
-            meetings.into_iter().take(24).map(|m| {
-                let mid = m.id.clone();
-                scope_choice_button(meeting_choice(m), ButtonVariant::Ghost, p)
-                    .key(format!("chat-scope-meeting-{}", m.id))
-                    .on_press(move |s: &mut State| {
-                        s.fork_active_chat_scope(ChatScope::Meeting(mid.clone()))
-                    })
-            }),
-        ));
-    }
-    panel
+        col()
+            .w_full()
+            .h(n.min(SCOPE_VISIBLE) as f32 * SCOPE_HEIGHT)
+            .key("chat-scope-list")
+            .role("radiogroup")
+            .label("Chat scope")
+            .scroll(rune::ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(rows)
+    };
+    col().w_full().items_start().child(
+        cards::panel(p)
+            .key("chats-scope-picker")
+            .w_full()
+            .max_w(SCOPE_WIDTH)
+            .px(Space::X6)
+            .py(Space::X6)
+            .gap(Space::X6)
+            .child(
+                dialog_field(
+                    &s.chats.scope_filter,
+                    ("chat-scope-search", "Filter projects or meetings..."),
+                    |s| {
+                        s.chats.scope_cursor = 0;
+                        &mut s.chats.scope_filter
+                    },
+                    submit_scope,
+                    k,
+                    p,
+                )
+                .on_key(scope_key),
+            )
+            .child(list)
+            .child(roles::META.wrap(
+                if s.scope_changes_in_place() {
+                    "Choose which notes this chat can use."
+                } else {
+                    "Changing the scope starts a new chat, so notes don't mix."
+                },
+                p.faint,
+            )),
+    )
 }
 
 fn retry_model_choices(s: &State, local_locked: bool) -> Vec<(String, String, Option<String>)> {
@@ -1889,7 +2008,14 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El 
             [
                 button("Scope", ButtonVariant::Neutral, p)
                     .key("chat-scope-toggle")
-                    .on_press(|s: &mut State| s.chats.scope_picker = !s.chats.scope_picker),
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        s.chats.scope_picker = !s.chats.scope_picker;
+                        if s.chats.scope_picker {
+                            s.chats.scope_filter = TextEdit::new("");
+                            s.chats.scope_cursor = 0;
+                            tx.focus("chat-scope-search", true);
+                        }
+                    }),
                 button(
                     if active.meta.pinned { "Pinned" } else { "Pin" },
                     ButtonVariant::Ghost,
@@ -2376,7 +2502,7 @@ mod tests {
                 .find(|e| {
                     !e.exiting
                         && e.path.starts_with(&button_prefix)
-                        && e.text.as_deref() == Some(expected_label.as_str())
+                        && e.text.as_deref() == Some(name)
                 })
                 .unwrap_or_else(|| panic!("missing long project text at {width}"));
             assert!(
@@ -2410,7 +2536,7 @@ mod tests {
                 .find(|e| {
                     !e.exiting
                         && e.path.starts_with(&short_prefix)
-                        && e.text.as_deref() == Some("Project: Harbour")
+                        && e.text.as_deref() == Some("Harbour")
                 })
                 .unwrap_or_else(|| panic!("missing short project text at {width}"));
             assert!(
@@ -2509,7 +2635,7 @@ mod tests {
             .find(|e| {
                 !e.exiting
                     && e.path.starts_with(&button_prefix)
-                    && e.text.as_deref() == Some(expected_label.as_str())
+                    && e.text.as_deref().is_some_and(|t| t.ends_with(title))
             })
             .expect("missing long meeting text");
         assert!(
