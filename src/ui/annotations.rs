@@ -73,6 +73,7 @@ const MARK_BADGE_LARGE: f32 = 23.0;
 const MARK_BADGE_SMALL: f32 = 18.0;
 const PLACE_LIMIT: usize = 64;
 const LIST_PLACE: &str = "list";
+const ROW_KEY: &str = "annotation-row-";
 
 #[derive(Clone, Default)]
 struct PlaceMemory {
@@ -141,6 +142,26 @@ fn focus_opener(s: &State, place: &str, tx: &mut rune::Tx) {
         .and_then(|memory| memory.opener.clone());
     if let Some(control) = opener {
         tx.focus_when_shown(control, tx.focus_visible());
+    }
+}
+
+/// Moves focus to Refresh when a scan removed the focused capture. Left alone, Rune hands focus
+/// to the next row, and Enter opens a capture the person never chose.
+pub(super) fn leave_removed_row(s: &State, tx: &mut rune::Tx) {
+    let removed = tx
+        .focused()
+        .and_then(|focused| focused.strip_prefix(ROW_KEY))
+        .is_some_and(|key| {
+            !s.annotations
+                .captures
+                .iter()
+                .any(|capture| media::capture_key(capture) == key)
+        });
+    if removed {
+        tx.focus("annotations-refresh", tx.focus_visible());
+        if tx.focus_visible() {
+            tx.scroll_into_view_in("annotations-pane", "annotations-refresh");
+        }
     }
 }
 
@@ -2554,7 +2575,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, _narrow: bool, layer: &mut Vec<El>) 
             let mut rows = col().w_full();
             for c in &s.annotations.captures {
                 let capture_key = media::capture_key(c);
-                let row_key = format!("annotation-row-{capture_key}");
+                let row_key = format!("{ROW_KEY}{capture_key}");
                 let opener_key = row_key.clone();
                 rows = rows.child(
                     pressable(
@@ -4333,6 +4354,69 @@ mod tests {
             s.annotations.selected = None;
             s.select_annotation_key("missing-capture-key");
         });
+        assert!(rt.state.annotations.selected.is_none());
+    }
+
+    #[test]
+    fn a_removed_focused_capture_does_not_hand_focus_to_another() {
+        let root = tempfile::tempdir().unwrap();
+        let store = sidenote::core::StateStore::new(root.path().to_path_buf());
+        let mut s = State::new_in(Some(store), false);
+        (s.events_tx, s.events_rx) = std::sync::mpsc::channel();
+        s.config.features.annotations = true;
+        s.annotations.open = true;
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let base =
+            annotations::scan(&fixtures.join("tests/fixtures/annotations")).captures[0].clone();
+        let captures: Vec<Capture> = ["capture-a", "capture-b", "capture-c"]
+            .into_iter()
+            .map(|name| {
+                let mut capture = base.clone();
+                capture.folder = root.path().join(name);
+                capture
+            })
+            .collect();
+        let focused_row = format!("{ROW_KEY}{}", media::capture_key(&captures[1]));
+        s.annotations.captures = captures.clone();
+
+        let mut rt = alternate_page_runtime(s);
+        let focused = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .iter()
+                .find(|e| !e.exiting && e.focused)
+                .and_then(|e| e.key.as_deref().map(str::to_owned))
+        };
+        rt.update(|_, tx| tx.focus(focused_row.clone(), true));
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some(focused_row.as_str()));
+
+        let sent = rt.state.events_tx.send(Event::Annotations(Msg::Scanned {
+            scan: Scan {
+                captures: vec![captures[0].clone(), captures[2].clone()],
+                ..Scan::default()
+            },
+            roots: None,
+            shortcut: None,
+            disabled: false,
+            can_record: false,
+        }));
+        assert!(sent.is_ok());
+        rt.update(|s, tx| {
+            super::super::apply_pending(s, false, tx);
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.annotations.captures.len(), 2);
+        assert_eq!(focused(&rt).as_deref(), Some("annotations-refresh"));
+
+        let previous = SKIP_REFRESH_SPAWN.replace(true);
+        rt.key(rune::KeyEvent {
+            key: Key::Enter,
+            mods: rune::Mods::default(),
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        SKIP_REFRESH_SPAWN.set(previous);
         assert!(rt.state.annotations.selected.is_none());
     }
 

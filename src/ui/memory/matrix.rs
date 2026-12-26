@@ -112,7 +112,7 @@ fn compute_counts(m: &MemState) -> Counts {
         }
     }
     if !layout::pending_only(m.tab) {
-        let query = m.search.text.trim().to_lowercase();
+        let query = m.search_query();
         for record in &m.records {
             if !(m.record_matches_tab(record, m.tab) && m.record_matches_filters(record, &query)) {
                 continue;
@@ -373,7 +373,7 @@ fn cell_facts<'a>(
     let waiting = layout::matching_proposals(m, m.kind, Some(m.tab))
         .filter(|pp| pp.proposal.record_type == kind && in_row(deck::note(pp)))
         .collect();
-    let query = m.search.text.trim().to_lowercase();
+    let query = m.search_query();
     let remembered = if layout::pending_only(m.tab) {
         Vec::new()
     } else {
@@ -554,9 +554,13 @@ pub(super) fn open_cell(s: &mut State, note: &str, kind: RecordType, folded: boo
     }
     s.memory.layout_choice = layout::LayoutChoice::List;
     s.memory.kind = Some(kind);
-    s.memory.meeting = (!folded).then(|| note.to_owned());
+    let meeting = (!folded).then(|| note.to_owned());
+    s.memory.meeting.clone_from(&meeting);
     s.reconcile_memory_selection();
-    s.write_memory_filters(true);
+    s.save_memory_choice(|prefs| {
+        prefs.memory_kind = Some(kind);
+        prefs.memory_meeting = meeting;
+    });
 }
 
 fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx, include_enter: bool) -> bool {
