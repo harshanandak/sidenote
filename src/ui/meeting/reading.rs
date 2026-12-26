@@ -680,7 +680,9 @@ pub(in crate::ui) fn saved_generate_offered(s: &State, m: &Meeting) -> bool {
         || s.notes_blocked_by_parts(&m.id)
         || m.device.is_some()
         || super::transcribe_again::notes_blocked(s, m)
-        || (m.lines.is_empty() && !notes_status::ready_to_generate(s, m))
+        || (m.lines.is_empty()
+            && !super::transcribe_again::words_saved(s, m)
+            && !notes_status::ready_to_generate(s, m))
         || s.ai_notes.pending.is_some()
         || s.notes_request_problem().is_some()
         || notes_status::job_in_progress(s, m)
@@ -711,7 +713,7 @@ fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
         )
         .key("meeting-empty-summary");
     }
-    if m.lines.is_empty() {
+    if m.lines.is_empty() && !super::transcribe_again::words_saved(s, m) {
         return crate::ui::kit::empty_state::empty_state(
             "No summary yet",
             "There is no transcript to summarise yet.",
@@ -1666,7 +1668,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let strip = frame.strip;
     let side = frame.side;
     let phone = frame.phone;
-    let transcript = s.meeting_tab == Tab::Transcript && !m.lines.is_empty();
+    let transcript = s.meeting_tab == Tab::Transcript && !super::transcribe_again::needs_check(m);
     let steps_open = main_tab(s, m) == Tab::Steps;
     let yield_thread = transcript
         && transcript_yields_thread(

@@ -272,8 +272,12 @@ pub(in crate::ui) fn needs_check(m: &Meeting) -> bool {
 
 /// Whether notes must wait: the saved words are still being checked, or there are none to use.
 pub(in crate::ui) fn notes_blocked(s: &State, m: &Meeting) -> bool {
-    needs_check(m)
-        && !matches!(&s.transcribe.status, Some((id, status)) if id == &m.id && status.saved_words)
+    needs_check(m) && !words_saved(s, m)
+}
+
+/// Whether the check found words in the recording's folder, even when the page has no lines.
+pub(super) fn words_saved(s: &State, m: &Meeting) -> bool {
+    matches!(&s.transcribe.status, Some((id, status)) if id == &m.id && status.saved_words)
 }
 
 pub(in crate::ui) fn missing_reason(s: &State, m: &Meeting) -> Option<&'static str> {
