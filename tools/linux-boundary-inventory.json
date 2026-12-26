@@ -211,7 +211,7 @@
 
   "src/core/meeting_delete.rs": "d18685f154771a37898a435c91fd5ba2cb8239fa9dc7d28a95f4e9ae9fed7de2",
 
-  "src/core/meeting_evidence.rs": "8e85ec655d793e4e035f9c1b72c9e10f1410838c76283148337f30ef59c76206",
+  "src/core/meeting_evidence.rs": "a170f247870e199692d17f2efe9f352664292655139a8252c963ec4cc6291e39",
 
   "src/core/meeting_evidence/speech_host_tests.rs": "2585e0adf54387350e30e656c8fdc3cbd40e5853360bb06a9bae193ad2f6cf79",
 
