@@ -611,13 +611,9 @@
 
   "src/ui/annotations/note_links.rs": "fbd7ab6dbe69cf2934bcc4f128af06b148fd4f710bbc437e927d3ba2a8d76d89",
 
-<<<<<<< f1652e3d3c24f0059b647117b55b885276d8ca98
   "src/ui/annotations/notebooks.rs": "18492e1765e6dbe15367eb090719dcc9186fecb6666b3f9395fc14178fd58910",
-=======
-  "src/ui/annotations/notebooks.rs": "f90d950e7b604c9c4ab3f4909fb562704bb5198ec3c6fbdb2fe41446c9b6c9f4",
 
   "src/ui/annotations/pictures.rs": "7dc1b8fdb4253ff073c5e0a68d7ad321ee510640019abff99de7823e4752cf4a",
->>>>>>> 39bc2772558d64a6d2daebc73288361ca7b1ff6e
 
   "src/ui/annotations/video.rs": "6b11c25e7d8f7c01fac99659c48a442be9375ec18fb4977c99cc3d0aa8f177f0",
 

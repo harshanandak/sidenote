@@ -437,6 +437,7 @@ impl Annotations {
         self.notebooks.shared = None;
         self.notebooks.picker = None;
         self.notebooks.pending = None;
+        self.pictures.book_validation = None;
         self.notebooks.images.clear();
         self.notebooks.images_seq = self.notebooks.images_seq.wrapping_add(1);
     }
@@ -1419,6 +1420,8 @@ impl State {
             } if self.annotations.notebooks.selected.as_deref() == Some(book_id.as_str())
                 && seq == self.annotations.notebooks.images_seq =>
             {
+                self.annotations.pictures.book_validation =
+                    Some(result.as_ref().map(|_| ()).map_err(Clone::clone));
                 match result {
                     Ok(images) => self.annotations.notebooks.images = images,
                     Err(e) => self.annotations.status = e,
@@ -3849,12 +3852,12 @@ mod tests {
 
     fn picture_reply(s: &State) -> Msg {
         loop {
-            if let Event::Annotations(Msg::PicturesReady) = s
+            if let Event::Annotations(msg @ (Msg::PicturesReady | Msg::NotebookImages { .. })) = s
                 .events_rx
                 .recv_timeout(std::time::Duration::from_secs(30))
                 .unwrap()
             {
-                return Msg::PicturesReady;
+                return msg;
             }
         }
     }

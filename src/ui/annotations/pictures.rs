@@ -3,7 +3,6 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 type Frames = BTreeMap<u64, Image>;
 type Preview = (PathBuf, Result<(ApprovedCapture, Frames), String>);
-type Book = (String, Result<BTreeMap<String, Image>, String>);
 
 pub(super) struct Read<T> {
     _live: Arc<()>,
@@ -25,7 +24,6 @@ pub(super) struct Pictures {
     gate: Arc<std::sync::Mutex<()>>,
     pub preview: Option<Read<Preview>>,
     pub note: Option<Read<(PathBuf, Frames)>>,
-    pub book: Option<Read<Book>>,
     pub book_validation: Option<Result<(), String>>,
 }
 
@@ -83,14 +81,6 @@ impl State {
             && a.approved.as_ref().is_some_and(|v| v.folder == folder)
         {
             a.note_images = images;
-        }
-        if let Some(result) = take(&mut a.pictures.book) {
-            let result = match result {
-                Ok((id, result)) if Some(&id) == a.notebooks.selected.as_ref() => result,
-                Ok(_) => return,
-                Err(e) => Err(e),
-            };
-            a.pictures.book_validation = Some(result.map(|images| a.notebooks.images = images));
         }
     }
 
@@ -161,28 +151,6 @@ impl State {
                 images.insert(index, image);
             });
             (a.folder, images)
-        }));
-        self.finish_scene_pictures();
-    }
-
-    pub(super) fn load_book_images(&mut self) {
-        self.annotations.pictures.book = None;
-        self.annotations.pictures.book_validation = None;
-        self.annotations.notebooks.images.clear();
-        let Some(book) = self.book() else { return };
-        let Some(doc) = book.note.clone() else { return };
-        let id = book.id.clone();
-        self.annotations.pictures.book = Some(self.read_pictures(move |cache| {
-            let result = annotations::notebook::validate(&doc).map(|()| {
-                let mut images = BTreeMap::new();
-                for asset in &doc.assets {
-                    read_frames(cache, &asset.approved, |index, image| {
-                        images.insert(format!("{}:{index}", asset.key), image);
-                    });
-                }
-                images
-            });
-            (id, result)
         }));
         self.finish_scene_pictures();
     }

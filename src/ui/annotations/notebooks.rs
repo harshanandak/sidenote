@@ -49,7 +49,7 @@ impl State {
         }
     }
     /// None after a failed read: the kept copies may be older than the files.
-    pub(super) fn book(&self) -> Option<&Notebook> {
+    fn book(&self) -> Option<&Notebook> {
         if self.annotations.notebooks.error.is_some() {
             return None;
         }
@@ -339,8 +339,8 @@ impl State {
             Err(e) => self.annotations.status = e,
         }
     }
-<<<<<<< f1652e3d3c24f0059b647117b55b885276d8ca98
     pub(in crate::ui) fn load_book_images(&mut self) {
+        self.annotations.pictures.book_validation = None;
         self.annotations.notebooks.images.clear();
         self.annotations.notebooks.images_seq =
             self.annotations.notebooks.images_seq.wrapping_add(1);
@@ -351,14 +351,15 @@ impl State {
             return;
         };
         let wake = self.waker.clone().unwrap_or_else(|| Arc::new(|| {}));
+        let seq = self.annotations.notebooks.images_seq;
         if rune::tooling::headless_run().is_some() {
-            match book_images(&doc, wake, true) {
-                Ok(images) => self.annotations.notebooks.images = images,
-                Err(e) => self.annotations.status = e,
-            }
+            self.apply_annotations(Msg::NotebookImages {
+                book_id,
+                seq,
+                result: book_images(&doc, wake, true),
+            });
             return;
         }
-        let seq = self.annotations.notebooks.images_seq;
         let sender = self.events_tx.clone();
         std::thread::spawn(move || {
             let result = book_images(&doc, wake.clone(), false);
@@ -370,8 +371,6 @@ impl State {
             wake();
         });
     }
-=======
->>>>>>> 39bc2772558d64a6d2daebc73288361ca7b1ff6e
     fn edit_book_note(&mut self) {
         let Some(doc) = self.book().and_then(|b| b.note.as_ref()).cloned() else {
             return;
