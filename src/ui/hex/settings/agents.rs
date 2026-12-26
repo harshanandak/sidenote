@@ -40,7 +40,7 @@ impl AgentStatus {
 
     fn color(self, p: Palette) -> Color {
         match self {
-            Self::Ready => p.ok,
+            Self::Ready => p.link.unwrap_or(p.ok),
             Self::NotSignedIn | Self::CheckFailed | Self::NoModels => p.warn,
             Self::NotInstalled | Self::NotSetUp | Self::NotReachable => p.faint,
             Self::Installed | Self::Checking => p.soft,
@@ -208,10 +208,11 @@ fn agent_rows(s: &State) -> Vec<AgentRow> {
 }
 
 fn status_badge(item: &AgentRow, p: Palette) -> El {
-    let (color, dot, label) = if item.status == AgentStatus::Ready {
-        (p.accent, Space::X7, roles::SMALL.bold())
+    let color = item.status.color(p);
+    let (dot, label) = if item.status == AgentStatus::Ready {
+        (Space::X7, roles::SMALL.bold())
     } else {
-        (item.status.color(p), Space::X6, roles::SMALL.medium())
+        (Space::X6, roles::SMALL.medium())
     };
     row()
         .items_center()
@@ -340,7 +341,7 @@ fn agents_group(s: &State, p: Palette) -> El {
                 .h(Space::X18)
                 .px(Space::X7)
                 .radius(Space::X9)
-                .fill(p.accent)
+                .fill(p.button_fill)
                 .key(format!("agent-default-{}", item.id)),
             );
         }
@@ -620,10 +621,10 @@ mod tests {
                 let badge = keyed("agent-default-claude");
                 assert_eq!(badge.rect[3], 18.0);
                 assert_eq!(badge.radius, 9.0);
-                assert_eq!(badge.fill, p.accent);
+                assert_eq!(badge.fill, p.button_fill);
                 assert_eq!(badge.text_color, Some(p.button_ink));
                 for (key, label, size, color) in [
-                    ("agent-status-claude", "Ready", 7.0, p.accent),
+                    ("agent-status-claude", "Ready", 7.0, p.link.unwrap_or(p.ok)),
                     ("agent-status-codex", "Not installed", 6.0, p.faint),
                 ] {
                     let status = keyed(key);

@@ -42,6 +42,7 @@ thread_local! {
     /// How many more writes work, to stop a swap at each of them.
     static TEST_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
 }
+pub const LIVE_ONLY: &str = "sidenote_live_only";
 const LIVE: &str = "transcript.ndjson";
 const ORIGINAL: &str = "hex-original/transcript.ndjson";
 const READABLE: &str = "english-transcript.md";
@@ -205,6 +206,8 @@ fn languages_of(models: &[SpeechModel], unchecked: bool) -> Result<Vec<Language>
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 struct PartFiles {
     id: String,
+    #[serde(default)]
+    live_only: bool,
     live: Option<String>,
     original: Option<String>,
     readable: Option<String>,
@@ -287,17 +290,25 @@ fn set_speakers(manifest: &mut Value, rows: &[Value]) {
     }
 }
 
-/// Changes only the table of numbered voices, and nothing when it is already `rows`.
-fn put_speakers(folder: &Path, rows: Option<&[Value]>) -> io::Result<()> {
-    let Some(rows) = rows else { return Ok(()) };
+fn put_metadata(folder: &Path, part: &PartFiles) -> io::Result<()> {
     let mut manifest = read_manifest(folder)?;
-    match generated(&manifest) {
-        Some(saved) if saved == rows => return Ok(()),
-        Some(_) => {}
-        None if rows.is_empty() => return Ok(()),
-        None => return Err(store_io::invalid("The speaker table is not Sidenote's")),
+    let mut changed = false;
+    if let Some(rows) = part.speakers.as_deref() {
+        match generated(&manifest) {
+            Some(saved) if saved == rows => {}
+            Some(_) => {
+                set_speakers(&mut manifest, rows);
+                changed = true;
+            }
+            None if rows.is_empty() => {}
+            None => return Err(store_io::invalid("The speaker table is not Sidenote's")),
+        }
     }
-    set_speakers(&mut manifest, rows);
+    if (manifest[LIVE_ONLY] == true) != part.live_only {
+        manifest[LIVE_ONLY] = part.live_only.into();
+    } else if !changed {
+        return Ok(());
+    }
     let mut bytes = serde_json::to_vec_pretty(&manifest)?;
     bytes.push(b'\n');
     before_write()?;
@@ -431,6 +442,7 @@ impl<'a> Target<'a> {
             .map(|id| {
                 let folder = self.recordings.join(id);
                 let (routed, waiting) = meeting_router::jobs::reading(self.state, id)?;
+                let manifest = read_manifest(&folder)?;
                 Ok(PartFiles {
                     id: id.clone(),
                     live: read_text(&folder.join(LIVE))?,
@@ -439,7 +451,8 @@ impl<'a> Target<'a> {
                     routed,
                     source: read_text(&notes::source::path(self.state, id))?,
                     waiting,
-                    speakers: generated(&read_manifest(&folder)?),
+                    speakers: generated(&manifest),
+                    live_only: manifest[LIVE_ONLY] == true,
                 })
             })
             .collect::<io::Result<_>>()?;
@@ -478,7 +491,7 @@ impl<'a> Target<'a> {
             put_text(&folder.join(LIVE), part.live.as_deref())?;
             put_text(&folder.join(ORIGINAL), part.original.as_deref())?;
             put_text(&folder.join(READABLE), part.readable.as_deref())?;
-            put_speakers(&folder, part.speakers.as_deref())?;
+            put_metadata(&folder, part)?;
             put_text(
                 &notes::source::path(self.state, &part.id),
                 part.source.as_deref(),
@@ -836,30 +849,48 @@ fn run_in(
     Ok(complete)
 }
 
+fn local_parts(id: &str) -> Vec<String> {
+    meeting_parts::read(&super::state_dir(), id)
+        .ok()
+        .flatten()
+        .map_or_else(
+            || vec![id.to_owned()],
+            |session| match session.ended_in_hex() {
+                true => Vec::new(),
+                false => session.parts.into_iter().map(|part| part.id).collect(),
+            },
+        )
+}
+
+pub fn live_only_audio(id: &str) -> Option<bool> {
+    let recordings = super::meetings_dir();
+    local_parts(id)
+        .into_iter()
+        .filter_map(|part| {
+            let folder = recordings.join(part);
+            (read_manifest(&folder).ok()?[LIVE_ONLY] == true).then(|| track_exists(&folder))
+        })
+        .reduce(|a, b| a && b)
+}
+
+fn track_exists(folder: &Path) -> bool {
+    ["microphone.wav", "system.wav"]
+        .iter()
+        .any(|track| std::fs::metadata(folder.join(track)).is_ok_and(|file| file.len() > 0))
+}
+
 /// Whether [`run`] can read the meeting: it ended here, and this device still has a recording of
 /// every part. A few metadata reads.
 pub fn has_audio(meeting: &Meeting) -> bool {
     if meeting.device.is_some() {
         return false;
     }
-    let parts = meeting_parts::read(&super::state_dir(), &meeting.id)
-        .ok()
-        .flatten()
-        .map_or_else(
-            || vec![meeting.id.clone()],
-            |session| match session.ended_in_hex() {
-                true => Vec::new(),
-                false => session.parts.into_iter().map(|part| part.id).collect(),
-            },
-        );
+    let parts = local_parts(&meeting.id);
     let recordings = super::meetings_dir();
     !parts.is_empty()
-        && parts.iter().all(|part| {
-            ["microphone.wav", "system.wav"].iter().any(|track| {
-                std::fs::metadata(recordings.join(part).join(track))
-                    .is_ok_and(|file| file.len() > 0)
-            })
-        })
+        && parts
+            .iter()
+            .all(|part| track_exists(&recordings.join(part)))
 }
 
 /// Whether a swap stopped halfway. The meeting's notes and names wait until it is settled.
