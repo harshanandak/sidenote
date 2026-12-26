@@ -480,7 +480,7 @@ fn card(
     s: &State,
     k: &Kit,
     t: &TaskItem,
-    drag: Option<f32>,
+    drag: Option<[f32; 4]>,
     p: Palette,
     layer: &mut Vec<El>,
 ) -> El {
@@ -512,10 +512,10 @@ fn card(
     };
     // The grip is the one place a drag starts, so a click on the card stays a click. Drag is
     // for the wide board only; the Move button and the keys work everywhere.
-    let grip = drag.map(|width| {
+    let grip = drag.map(|widths| {
         let (id, from) = (id.clone(), BoardColumn::of(t));
         let over = move |d: &rune::Drag| {
-            core::drop_column(from, COLUMN_PAD + CARD_PAD + d.start_x, d.dx, width, GAP)
+            drop_target(widths, from, COLUMN_PAD + CARD_PAD + d.start_x + d.dx)
         };
         col()
             .key(format!("tgrip-{id}-{index}"))
@@ -755,19 +755,48 @@ fn card(
     shell
 }
 
+fn column_widths(available: f32, empty: [bool; 4]) -> [f32; 4] {
+    let compact = 168.0;
+    let count = empty.iter().filter(|&&v| v).count() as f32;
+    let space = available.max(CONTENT_MIN) - 3.0 * GAP;
+    if count == 4.0 {
+        return [space / 4.0; 4];
+    }
+    let filled = (space - count * compact) / (4.0 - count);
+    empty.map(|blank| if blank { compact } else { filled })
+}
+
+fn drop_target(widths: [f32; 4], from: BoardColumn, offset: f32) -> BoardColumn {
+    let mut x = offset + widths[..from.index()].iter().map(|w| w + GAP).sum::<f32>();
+    for c in BoardColumn::ALL {
+        x -= widths[c.index()] + GAP;
+        if x < 0.0 {
+            return c;
+        }
+    }
+    BoardColumn::Done
+}
+
 fn empty_column(drag: bool, p: Palette) -> El {
-    let hint = if drag {
-        "Drag a card here, or use Move on a card."
-    } else {
-        "Use Move on a card to bring it here."
-    };
-    col()
+    let target = col()
         .w_full()
         .px(10.0)
         .py(14.0)
         .radius(crate::ui::kit::tokens::corner(10.0))
-        .border(1.0, p.line)
-        .child(empty_state("Nothing here", hint, None, p).pt(0.0))
+        .border(1.0, p.line);
+    if drag {
+        target.child(roles::SMALL.wrap("Drop a card here", p.soft))
+    } else {
+        target.child(
+            empty_state(
+                "Nothing here",
+                "Use Move on a card to bring it here.",
+                None,
+                p,
+            )
+            .pt(0.0),
+        )
+    }
 }
 
 /// The cards of one column, a page at a time.
@@ -776,7 +805,7 @@ fn column_cards(
     k: &Kit,
     view: &BoardView,
     c: BoardColumn,
-    drag: Option<f32>,
+    drag: Option<[f32; 4]>,
     p: Palette,
     layer: &mut Vec<El>,
 ) -> El {
@@ -863,7 +892,7 @@ pub fn board(
         return None;
     }
     if let Some(wide_width) = wide_width {
-        let width = ((wide_width - 3.0 * GAP) / 4.0).max(COLUMN_MIN);
+        let widths = column_widths(wide_width, view.columns.each_ref().map(Vec::is_empty));
         let mut out = row()
             .key("tasks-board")
             .gap(GAP)
@@ -877,7 +906,7 @@ pub fn board(
                     .key(format!("tasks-board-column-{}", c.index()))
                     .role("group")
                     .label(c.label())
-                    .w(width)
+                    .w(widths[c.index()])
                     .gap(8.0)
                     .padding(COLUMN_PAD)
                     .radius(crate::ui::kit::tokens::corner(12.0))
@@ -895,7 +924,7 @@ pub fn board(
                         },
                     )
                     .child(heading(&view, c, s, p))
-                    .child(column_cards(s, k, &view, c, Some(width), p, layer)),
+                    .child(column_cards(s, k, &view, c, Some(widths), p, layer)),
             );
         }
         return Some(out);
@@ -1222,6 +1251,21 @@ pub fn filter_controls(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_columns_receive_drops_from_either_side() {
+        let widths = column_widths(1000.0, [false, true, true, false]);
+        assert!(widths[0] > widths[1]);
+        assert_eq!(widths.iter().sum::<f32>() + 3.0 * GAP, 1000.0);
+        assert_eq!(
+            drop_target(widths, BoardColumn::Todo, widths[0] + GAP + 1.0),
+            BoardColumn::Waiting
+        );
+        assert_eq!(
+            drop_target(widths, BoardColumn::Done, -GAP - 1.0),
+            BoardColumn::Review
+        );
+    }
 
     #[test]
     fn empty_board_column_draws_the_placeholder_outline() {

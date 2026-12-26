@@ -6224,7 +6224,7 @@ mod tests {
     }
 
     #[test]
-    fn tasks_board_shows_shared_empty_column_copy_in_both_layouts() {
+    fn tasks_board_shows_compact_drop_targets_and_narrow_move_help() {
         let mut rt = tasks_page();
         rt.update(|s, _| {
             seed_manual_tasks(&mut s.tasks, &[("open", false)]);
@@ -6232,17 +6232,38 @@ mod tests {
             s.tasks.board_tab = core::BoardColumn::Waiting;
         });
         for (width, hint) in [
-            (1320.0, "Drag a card here, or use Move on a card."),
+            (1320.0, "Drop a card here"),
             (360.0, "Use Move on a card to bring it here."),
         ] {
             rt.set_viewport((width, 900.0), 1.0);
             rt.settle_all();
             rt.frame(0.0);
             let elements = rt.elements();
-            for copy in ["Nothing here", hint] {
+            if width == 1320.0 {
                 assert!(
-                    elements.iter().any(|el| el.text.as_deref() == Some(copy)),
-                    "{copy} missing at {width}px",
+                    task_element(&rt, "tasks-board-column-1").rect[2]
+                        < task_element(&rt, "tasks-board-column-0").rect[2]
+                );
+                assert_eq!(
+                    task_element(&rt, "tasks-board-heading-1").label.as_deref(),
+                    Some("Waiting on, 0 tasks")
+                );
+                assert!(
+                    !elements
+                        .iter()
+                        .any(|el| el.text.as_deref() == Some("Nothing here"))
+                );
+            } else {
+                assert!(
+                    elements
+                        .iter()
+                        .any(|el| el.text.as_deref() == Some("Nothing here"))
+                );
+            }
+            {
+                assert!(
+                    elements.iter().any(|el| el.text.as_deref() == Some(hint)),
+                    "{hint} missing at {width}px",
                 );
             }
         }
