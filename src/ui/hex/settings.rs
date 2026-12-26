@@ -396,7 +396,7 @@ fn remember_tab(s: &mut State, page: Page, tab: usize) {
     s.hex.shell.last_tabs.insert(page.name().into(), tab);
     if rune::tooling::headless_run().is_none() {
         let mut prefs = UiPrefs::load(&s.store.root);
-        prefs.settings_tabs = s.hex.shell.last_tabs.clone();
+        prefs.settings_tabs.insert(page.name().into(), tab);
         let _ = prefs.save(&s.store.root);
     }
 }
@@ -1770,6 +1770,9 @@ pub fn nav_open(s: &State) -> bool {
 pub fn toggle_nav(s: &mut State) {
     if s.app_w.get() >= DRAWER_AT {
         s.hex.shell.nav_hidden = !s.hex.shell.nav_hidden;
+        if rune::tooling::headless_run().is_none() {
+            let _ = UiPrefs::save_settings_nav_hidden(&s.store.root, s.hex.shell.nav_hidden);
+        }
     } else if drawer_open(s) {
         close_drawer(s);
     } else {
@@ -4708,6 +4711,10 @@ pub(in crate::ui) mod tests {
         let long_kids = direct_children(long);
         assert!(long_kids.len() >= 2);
         let long_label = long_kids[1];
+        assert_eq!(
+            long_label.text_style.as_ref().expect("settings label").size,
+            12.5
+        );
         assert_eq!(long_label.rect[0] - long.rect[0], 36.0);
         assert!(long_label.rect[3] <= roles::NAV.lh + 0.5);
         assert!(
@@ -5740,6 +5747,18 @@ pub(in crate::ui) mod tests {
         state.hex_open = true;
         state.hex.section = Section::Identity;
         state
+    }
+
+    #[test]
+    fn settings_nav_collapse_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        for hidden in [true, false] {
+            let mut state = appearance_state(dir.path());
+            state.app_w.set(DRAWER_AT);
+            assert_eq!(state.hex.shell.nav_hidden, !hidden);
+            toggle_nav(&mut state);
+            assert_eq!(appearance_state(dir.path()).hex.shell.nav_hidden, hidden);
+        }
     }
 
     fn appearance_runtime(root: &std::path::Path, size: (f32, f32)) -> rune::Runtime<State> {

@@ -88,7 +88,8 @@ Options:
 
 Prints compact single-line JSON:
 
-- Success: `{"ok":true,"steps":15,"elapsed_s":63.0,"checks":{"log_scan":"stdout_stderr_and_sidenote_log","audio_capture":false},"coverage":{},"gallery":{"png_count":0,"coverage_counts":{"desktop":{},"headless":{},"fixture":{}}},"failed":null}` (exit `0`; counts and step totals vary by mode).
+- Success: `{"ok":true,"summary":"passed","steps":15,"elapsed_s":63.0,"checks":{"log_scan":"stdout_stderr_and_sidenote_log","audio_capture":false},"coverage":{},"gallery":{"png_count":0,"coverage_counts":{"desktop":{},"headless":{},"fixture":{}}},"failed":null}` (exit `0`; counts and step totals vary by mode).
+- On Windows, full mode cannot run `15_serve_loopback` (the HTTP endpoint is Linux-only) or `16_desktop_live` (X11 tools). They are listed in `unavailable`, and `summary` reads `passed, 2 unavailable on Windows: ...`. Linux must run both.
 - Failure: `{"ok":false,"step":"...","reason":"...","elapsed_s":...,"checks":{"log_scan":"stdout_stderr_and_sidenote_log","audio_capture":false},"artifacts":{"screenshot":"...","tree":"...","log":"...","app_log":"...","diagnostics":"..."}}` (exit `1`, or `124` on timeout). In full mode, independently captured capability failures instead appear under `coverage.failures` after all later steps have had a chance to run; artifacts for those attempts use `*_FAILED` names and are excluded from coverage counts.
 
 ## Coverage
