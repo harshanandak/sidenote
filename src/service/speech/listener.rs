@@ -69,7 +69,10 @@ async fn authorize(
         return reject(StatusCode::PAYLOAD_TOO_LARGE);
     }
     let (parts, body) = request.into_parts();
-    let result = handle_body(body, |bytes| next.run(Request::from_parts(parts, Body::from(bytes)))).await;
+    let result = handle_body(body, |bytes| {
+        next.run(Request::from_parts(parts, Body::from(bytes)))
+    })
+    .await;
     if access::check(&root, &grant).is_err() {
         return reject(StatusCode::UNAUTHORIZED);
     }
@@ -93,11 +96,16 @@ async fn handle_body<T, F: Future<Output = T>>(
             return Err(StatusCode::GATEWAY_TIMEOUT);
         }
         let next = std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx));
-        let Some(frame) = timeout_at(limit, next).await.map_err(|_| StatusCode::GATEWAY_TIMEOUT)? else {
+        let Some(frame) = timeout_at(limit, next)
+            .await
+            .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+        else {
             break;
         };
         let frame = frame.map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
-        if let Ok(data) = frame.into_data() && !data.is_empty() {
+        if let Ok(data) = frame.into_data()
+            && !data.is_empty()
+        {
             if data.len() > BODY_LIMIT - bytes.len() {
                 return Err(StatusCode::PAYLOAD_TOO_LARGE);
             }
@@ -105,7 +113,9 @@ async fn handle_body<T, F: Future<Output = T>>(
             idle = Instant::now() + stall;
         }
     }
-    timeout(Duration::from_secs(5), process(bytes)).await.map_err(|_| StatusCode::GATEWAY_TIMEOUT)
+    timeout(Duration::from_secs(5), process(bytes))
+        .await
+        .map_err(|_| StatusCode::GATEWAY_TIMEOUT)
 }
 
 fn argument(name: &str) -> io::Result<Option<OsString>> {
@@ -385,3 +395,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod upload_tests;
