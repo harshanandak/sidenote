@@ -574,7 +574,18 @@ impl State {
         self.close_finder();
         match target {
             Target::Company(id) => self.open_company(id),
-            Target::Meeting(id) | Target::Notes(id) => self.select(&id, tx),
+            Target::Meeting(id) => self.select(&id, tx),
+            Target::Notes(id) => {
+                self.select(&id, tx);
+                if self
+                    .current()
+                    .is_some_and(|m| m.id == id && !m.notes.is_empty())
+                {
+                    self.set_meeting_tab(super::meeting::Tab::Notes);
+                    self.pending_scroll = None;
+                    tx.scroll_to_y("meeting-scroll", 0.0);
+                }
+            }
             Target::Task(id, stable) => self.diary_task(&id, &stable, 0),
             Target::Transcript(id, line, _) => {
                 self.select(&id, tx);
@@ -1512,6 +1523,120 @@ mod tests {
                 ["contoso"]
             );
         });
+    }
+
+    fn open_search_result(
+        width: f32,
+        tabs: bool,
+        from_transcript: bool,
+        empty: bool,
+        target: Target,
+    ) {
+        use crate::ui::meeting::{self, Tab};
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.meeting_ui.tabs = tabs;
+        state.app_w.set(width);
+        let mut m = super::super::perf_meeting(
+            "northwind".into(),
+            "Northwind".into(),
+            chrono::Local::now(),
+            Default::default(),
+        );
+        m.notes = "Northwind planning".into();
+        m.transcript_raw = "[00:00:02.000] Them (English): Planning".into();
+        m.lines = core::parse_transcript(&m.transcript_raw).into();
+        m.rebuild_search();
+        state.meetings = vec![m];
+        let mut rt = rune::Runtime::with_text(
+            state,
+            |s: &State, _| {
+                let p = crate::ui::theme::palette(true);
+                meeting::pane(
+                    s,
+                    &crate::ui::theme::kit(&p),
+                    p,
+                    s.app_w.get() < 600.0,
+                    &mut Vec::new(),
+                )
+            },
+            (width, 844.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(
+                crate::ui::theme::fonts(),
+                (crate::ui::theme::SANS, "Inter Variable"),
+            ),
+        );
+        let notes = matches!(target, Target::Notes(_)) && !empty;
+        let expected = if notes { Tab::Notes } else { Tab::Summary };
+        rt.update(|s, tx| {
+            if from_transcript {
+                s.select("northwind", tx);
+                s.finish_meeting_switch();
+                s.set_meeting_tab(Tab::Transcript);
+                assert_eq!(s.meeting_tab, Tab::Transcript);
+            }
+            s.open_finder();
+            s.finder_query.text = "Northwind".into();
+            s.finder_changed();
+            s.wait_for_finder();
+            let row = s
+                .finder
+                .as_ref()
+                .unwrap()
+                .entries
+                .iter()
+                .position(|e| e.target == target)
+                .unwrap();
+            for _ in 0..row {
+                assert!(key(s, &Key::Down.into(), tx));
+            }
+            if empty {
+                s.meetings[0].notes.clear();
+            }
+            assert!(key(s, &Key::Enter.into(), tx));
+            assert_eq!(s.selected.as_deref(), Some("northwind"));
+            assert_eq!(s.meeting_tab, expected);
+            s.finish_meeting_switch();
+            assert_eq!(s.meeting_tab, expected);
+        });
+        rt.frame(0.0);
+        assert_eq!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("sec-your-notes")),
+            notes
+        );
+    }
+
+    #[test]
+    fn notes_result_survives_switch_in_both_layouts_and_narrow_windows() {
+        for width in [390.0, 1280.0] {
+            for tabs in [false, true] {
+                open_search_result(width, tabs, false, false, Target::Notes("northwind".into()));
+            }
+        }
+    }
+
+    #[test]
+    fn notes_result_leaves_the_open_transcript() {
+        open_search_result(390.0, false, true, false, Target::Notes("northwind".into()));
+    }
+
+    #[test]
+    fn emptied_notes_result_opens_the_meeting() {
+        open_search_result(390.0, false, false, true, Target::Notes("northwind".into()));
+    }
+
+    #[test]
+    fn meeting_result_still_opens_summary() {
+        open_search_result(
+            390.0,
+            false,
+            false,
+            false,
+            Target::Meeting("northwind".into()),
+        );
     }
 
     #[test]

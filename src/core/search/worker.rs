@@ -35,6 +35,23 @@ struct Request {
     text: String,
     tasks: Arc<Vec<TaskItem>>,
 }
+#[cfg(test)]
+pub(super) fn finder_query(index: Arc<SearchIndex>, text: String) -> impl Fn() -> Delivery {
+    let request = Request {
+        token: Token {
+            consumer: Consumer::Finder,
+            sequence: 1,
+            version: index.version(),
+            visibility: 0,
+        },
+        due: Instant::now(),
+        index,
+        text,
+        tasks: Default::default(),
+    };
+    move || request.hits()
+}
+
 impl Request {
     fn hits(&self) -> Delivery {
         let mut query = self.index.query(&self.text);
