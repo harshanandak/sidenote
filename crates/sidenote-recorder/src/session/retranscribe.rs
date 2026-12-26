@@ -93,6 +93,9 @@ impl SavedTrack {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(failed(error.to_string())),
         };
+        if file.metadata().is_ok_and(|meta| meta.len() < 44) {
+            return Ok(None);
+        }
         let reader = hound::WavReader::new(io::BufReader::new(file))
             .map_err(|error| failed(error.to_string()))?;
         let spec = reader.spec();
@@ -159,17 +162,39 @@ impl SavedTrack {
 /// empty directory the pass may write to and the caller removes. `progress`
 /// gets the milliseconds of audio taken up so far and in all. Blocks until
 /// the pass ends; setting `cancel` ends it after the chunk being read, or at once when
-/// the transcriber watches the same flag.
+/// the transcriber watches the same flag. Tracks that recovery found damaged
+/// are skipped with a warning.
 pub fn retranscribe(
+    folder: &Path,
+    scratch: &Path,
+    hint: LanguageHint,
+    make_transcriber: TranscriberFactory,
+    cancel: &Arc<AtomicBool>,
+    progress: impl FnMut(u64, u64),
+) -> Result<Retranscribed, RetranscribeError> {
+    selected(
+        folder,
+        scratch,
+        hint,
+        make_transcriber,
+        cancel,
+        progress,
+        &recovery::damaged_tracks(folder),
+    )
+}
+
+pub(super) fn selected(
     folder: &Path,
     scratch: &Path,
     hint: LanguageHint,
     mut make_transcriber: TranscriberFactory,
     cancel: &Arc<AtomicBool>,
     mut progress: impl FnMut(u64, u64),
+    damaged: &[String],
 ) -> Result<Retranscribed, RetranscribeError> {
     let mut tracks = Vec::new();
-    for track in TRACKS {
+    let usable = |name: &str| !damaged.iter().any(|bad| bad == name);
+    for track in TRACKS.into_iter().filter(|(_, name)| usable(name)) {
         tracks.extend(SavedTrack::open(folder, track, cancel)?);
     }
     let total_ms: u64 = tracks.iter().map(|track| track.total_ms).sum();
@@ -260,9 +285,15 @@ pub fn retranscribe(
     }
     progress(total_ms, total_ms);
     let (entries, echo_suppressed_utterances) = final_entries(outcome.entries, &envelope);
+    let mut warnings = outcome.warnings;
+    warnings.extend(
+        damaged
+            .iter()
+            .map(|file| format!("Skipped damaged track {file}.")),
+    );
     Ok(Retranscribed {
         entries,
-        warnings: outcome.warnings,
+        warnings,
         echo_suppressed_utterances,
     })
 }

@@ -1086,3 +1086,137 @@ fn noop_sync_writes_zero_wal_bytes_and_covering_indexes_avoid_temp_sort() {
         .collect::<Vec<_>>();
     assert_eq!(selected, ["m1", "m2"]);
 }
+
+#[test]
+fn only_the_state_root_log_is_ignored() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let roots = catalog::Roots {
+        state: dir.path().join("state"),
+        meetings: dir.path().join("meetings"),
+        peers: dir.path().join("peers"),
+        generation: None,
+    };
+    for d in [&roots.state, &roots.meetings, &roots.peers] {
+        std::fs::create_dir(d).unwrap();
+    }
+    let nested = roots.state.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    let stamp = || roots.stamp_with_offset("UTC").unwrap();
+    let before = stamp();
+    let log = roots.state.join("sidenote.log");
+    std::fs::write(&log, "one").unwrap();
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&log)
+        .unwrap()
+        .write_all(b"two")
+        .unwrap();
+    assert_eq!(before, stamp());
+    for path in [
+        roots.state.join("settings.json"),
+        nested.join("sidenote.log"),
+        roots.meetings.join("sidenote.log"),
+        roots.peers.join("sidenote.log"),
+        roots.state.join("sidenote.log.1"),
+    ] {
+        std::fs::write(&path, "a").unwrap();
+        let before = stamp();
+        std::fs::write(path, "longer").unwrap();
+        assert_ne!(before, stamp());
+    }
+}
+
+#[test]
+fn search_matches_across_whitespace_runs_without_crossing_fields() {
+    for sep in ["\n", "\r\n", "  ", "\t"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = KnowledgeIndex::path_in(dir.path());
+        let mut index = open_at(&path);
+        let original = format!("Pack{sep}the{sep}red{sep}box{sep}today");
+        let short_pair = format!("a{sep}b");
+        let greek = format!("\u{39f}\u{394}{sep}\u{39f}\u{3a3}");
+        let corpus = vec![
+            source(
+                Kind::Meeting,
+                "phrase",
+                "local",
+                0,
+                &[("title", "Northwind"), ("notes", &original)],
+            ),
+            source(
+                Kind::Meeting,
+                "pair",
+                "local",
+                1,
+                &[("title", "Contoso"), ("notes", &short_pair)],
+            ),
+            source(
+                Kind::Meeting,
+                "split",
+                "local",
+                2,
+                &[("title", "Pack the red"), ("notes", "box today")],
+            ),
+            source(
+                Kind::Meeting,
+                "greek",
+                "local",
+                3,
+                &[("title", "Harbor"), ("notes", &greek)],
+            ),
+        ];
+        sync(&mut index, &corpus);
+
+        for query in [
+            "the red box",
+            "  the   red\tbox  ",
+            "the\nred\r\nbox",
+            "re",
+            "  re\t",
+            "ox",
+        ] {
+            let hits = index.search(query, &[Kind::Meeting]).unwrap();
+            let ids: Vec<_> = hits.iter().map(|h| h.row.key.as_str()).collect();
+            let expected: Vec<_> = corpus
+                .iter()
+                .filter(|s| {
+                    s.fields
+                        .iter()
+                        .any(|(_, b)| !crate::core::search::match_ranges(b, query).is_empty())
+                })
+                .map(|s| s.key.as_str())
+                .collect();
+            assert_eq!(ids, expected, "sep={sep:?} query={query:?}");
+            let phrase_hit = hits
+                .iter()
+                .find(|h| h.row.key == "phrase")
+                .expect("phrase hit");
+            assert_eq!(phrase_hit.field, "notes");
+            assert_eq!(phrase_hit.body, original);
+            let snippet = crate::core::search::make_snippet(&phrase_hit.body, query);
+            assert_eq!(snippet.text, original);
+            assert!(!snippet.matches.is_empty());
+        }
+
+        assert_eq!(keys(&index, "a b"), ["pair"], "sep={sep:?}");
+        assert_eq!(keys(&index, "a\nb"), ["pair"], "sep={sep:?}");
+        assert!(keys(&index, "ab").is_empty(), "sep={sep:?}");
+        assert_eq!(keys(&index, "red box"), ["phrase"], "sep={sep:?}");
+        assert!(keys(&index, "db").is_empty(), "sep={sep:?}");
+        assert_eq!(keys(&index, "\u{3bf}\u{3c2}"), ["greek"], "sep={sep:?}");
+        assert_eq!(
+            keys(&index, "\u{3bf}\u{3b4} \u{3bf}\u{3c2}"),
+            ["greek"],
+            "sep={sep:?}"
+        );
+
+        index
+            .conn
+            .pragma_update(None, "user_version", SCHEMA_VERSION - 1)
+            .unwrap();
+        drop(index);
+        let rebuilt = open_at(&path);
+        assert!(rebuilt.rebuilt, "older schema version must rebuild");
+    }
+}

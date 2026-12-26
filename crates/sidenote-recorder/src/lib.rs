@@ -44,6 +44,7 @@ pub mod speaker_client;
 pub mod tags;
 pub mod track;
 pub mod transcriber;
+pub mod vocabulary;
 pub mod warning;
 pub mod watcher;
 

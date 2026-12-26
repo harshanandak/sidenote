@@ -180,7 +180,6 @@ fn logo_pause_and_resume(saved: bool) {
         });
         meetings_pointer(&mut rt);
         tap(&mut rt, &format!("meeting-{first_id}"));
-        tap(&mut rt, "notes-inspector-open");
         assert_eq!(rt.state.selected.as_deref(), Some(first_id.as_str()));
     }
     assert_eq!(rt.state.on_live(), !saved);

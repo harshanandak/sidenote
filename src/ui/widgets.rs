@@ -3,13 +3,11 @@ mod page;
 mod pane;
 pub(super) mod state;
 pub(super) use page::{
-    home_page_shell, home_screen_header, page_shell, reading_screen_header,
-    reading_screen_header_gutter, screen_header, screen_header_gutter, shell_is_wide,
+    home_page_shell, home_page_shell_with_outset, home_screen_header, page_shell,
+    reading_screen_header, reading_screen_header_gutter, screen_header, screen_header_gutter,
     wide_page_shell, wide_page_shell_with_outset,
 };
-pub(super) use pane::{
-    ASK_HEIGHT, ORDINARY_ASK_WIDTH, PANE_WIDTH, pane_edge, pane_layout, pane_open,
-};
+pub(super) use pane::{ASK_HEIGHT, ORDINARY_ASK_WIDTH, pane_edge, pane_layout, pane_open};
 #[cfg(test)]
 pub use pane::{PaneLayout, PaneRect};
 
@@ -56,7 +54,10 @@ pub fn chip(s: impl Into<String>, p: Palette) -> El {
 }
 
 pub fn pressable(e: El) -> El {
-    e.role("button").focusable(true).cursor(Cursor::Pointer)
+    e.role("button")
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
 }
 
 pub(super) fn plain_enter(
@@ -160,6 +161,50 @@ pub fn menu_separator(p: Palette) -> El {
     super::kit::menu::menu_separator(p)
 }
 
+pub(super) fn scope_list_row(
+    name: String,
+    kind: &str,
+    date: Option<&str>,
+    icon: &'static Icon,
+    selected: bool,
+    ink: Color,
+    p: Palette,
+) -> El {
+    use super::kit::tokens::{Radius, Space};
+    let role = if selected {
+        roles::COMPACT_SECTION
+    } else {
+        roles::COMPACT_SECTION.regular()
+    };
+    let title = role.choice_name(&name, ink);
+    let content = if let Some(date) = date {
+        col()
+            .gap(Space::X1)
+            .child(title)
+            .child(roles::META.line(format!("{kind} · {date}"), p.faint))
+    } else {
+        title
+    };
+    pressable(
+        row()
+            .w_full()
+            .h(Space::X32)
+            .items_center()
+            .px(Space::X10)
+            .gap(Space::X10)
+            .child(icons::draw(icon, icons::ROW, p.soft).a11y_hidden())
+            .child(content.grow(1.0).shrink().min_w(Space::X0).a11y_hidden())
+            .children(
+                (date.is_none() && !kind.is_empty())
+                    .then(|| roles::META.line(kind, p.faint).a11y_hidden()),
+            ),
+    )
+    .role("option")
+    .checked(selected)
+    .radius(Radius::ROW)
+    .hover(p.chip)
+}
+
 pub fn menu_row(
     name: impl Into<String>,
     p: Palette,
@@ -187,7 +232,7 @@ pub trait ButtonDisabled {
 impl ButtonDisabled for El {
     fn button_disabled(self, disabled: bool) -> Self {
         if disabled {
-            self.disabled(true).dim(0.5).inert()
+            super::kit::button::disabled_look(self)
         } else {
             self
         }
@@ -203,7 +248,6 @@ pub fn link(s: impl Into<String>, p: Palette) -> El {
             .radius(crate::ui::kit::tokens::corner(5.0)),
     )
     .hover(p.chip)
-    .press_on_return()
 }
 
 /// Drill-down navigation has one parent and one current item.
@@ -636,6 +680,34 @@ pub fn notice_bar(note: &str, p: Palette) -> El {
     )
 }
 
+/// The key of the strips above a page and the gap below them, for pages that measure the room left.
+pub const PAGE_NOTICES: &str = "page-notices";
+
+/// The strips above a page, in order, with one gap below the last. Nothing without a strip.
+/// The gap has no fill, so it shows the page behind it.
+pub fn page_notices(strips: impl IntoIterator<Item = El>) -> Option<El> {
+    let mut strips = strips.into_iter().peekable();
+    strips.peek().is_some().then(|| {
+        col()
+            .key(PAGE_NOTICES)
+            .w_full()
+            .pb(super::kit::tokens::Space::X12)
+            .children(strips)
+    })
+}
+
+/// The rect of the page's dismissible strip.
+#[cfg(test)]
+pub(in crate::ui) fn notice_bounds<S: 'static>(rt: &rune::Runtime<S>) -> [f32; 4] {
+    let elements = rt.elements();
+    let dismiss = elements
+        .iter()
+        .find(|el| !el.exiting && el.key.as_deref() == Some("notice-dismiss"))
+        .expect("a dismissible strip");
+    let (strip, _) = dismiss.path.rsplit_once('/').unwrap();
+    elements.iter().find(|el| el.path == strip).unwrap().rect
+}
+
 /// A small rounded label on a tint: a status, a kind of change.
 pub fn badge(s: impl Into<String>, ink: Color, bg: Option<Color>) -> El {
     let s: String = s.into();
@@ -672,6 +744,30 @@ pub fn split_geometry(s: &State, panel_open: bool) -> (f32, f32, bool) {
 
 /// The panel's top strip: a caption, the way back on a narrow window, and the close button.
 pub fn panel_top(title: &str, back: &str, overlay: bool, close: fn(&mut State), p: Palette) -> El {
+    panel_top_with(title, back, overlay, close, |control| control, p)
+}
+
+/// `panel_top` for a panel opened beside Ask: its mouse presses leave the caret in the question box.
+pub(super) fn panel_top_beside_ask(
+    s: &State,
+    title: &str,
+    back: &str,
+    overlay: bool,
+    close: fn(&mut State),
+    p: Palette,
+) -> El {
+    let keep = |control| super::ask::keep_caret(s, control);
+    panel_top_with(title, back, overlay, close, keep, p)
+}
+
+fn panel_top_with(
+    title: &str,
+    back: &str,
+    overlay: bool,
+    close: fn(&mut State),
+    control: impl Fn(El) -> El,
+    p: Palette,
+) -> El {
     let shut = icon_button(
         &super::icons::X,
         "Close the panel (Escape)",
@@ -681,12 +777,12 @@ pub fn panel_top(title: &str, back: &str, overlay: bool, close: fn(&mut State), 
     )
     .on_press(move |s: &mut State, tx: &mut rune::Tx| {
         close(s);
-        tx.blur();
+        super::ask::blur_other(tx);
     });
     let top = row().w_full().h(48.0).pr(12.0).gap(8.0).items_center();
     let top = if overlay {
         top.pl(12.0)
-            .child(
+            .child(control(
                 pressable(
                     roles::CONTROL
                         .medium()
@@ -700,15 +796,15 @@ pub fn panel_top(title: &str, back: &str, overlay: bool, close: fn(&mut State), 
                 .hover(p.chip)
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     close(s);
-                    tx.blur();
+                    super::ask::blur_other(tx);
                 }),
-            )
+            ))
             .child(el().grow(1.0))
     } else {
         top.pl(24.0)
             .child(roles::META.line(title, p.faint).grow(1.0))
     };
-    top.child(shut)
+    top.child(control(shut))
 }
 
 /// A panel's frame: top strip, scrolling body, hairline, footer.
@@ -726,12 +822,21 @@ pub fn panel_frame(key: &str, top: El, viewport: El, foot: El, p: Palette) -> El
 }
 
 /// The list and panel side by side, or the panel alone when it covers the list.
-pub fn list_and_panel(list: El, panel: Option<El>, panel_w: f32, overlay: bool, p: Palette) -> El {
+pub fn list_and_panel(
+    list: El,
+    panel: Option<El>,
+    panel_w: f32,
+    overlay: bool,
+    column: &str,
+    p: Palette,
+) -> El {
     let body = row().w_full().grow(1.0).min_h(0.0).min_w(0.0);
     match panel {
         None => body.child(list),
         Some(panel) if overlay => body.child(panel.grow(1.0)),
-        Some(panel) => body.child(list).child(pane_edge(panel, p).w(panel_w)),
+        Some(panel) => body
+            .child(list)
+            .child(pane_edge(panel, p, column).w(panel_w)),
     }
 }
 
@@ -866,6 +971,58 @@ mod tests {
     }
 
     #[test]
+    fn page_strips_share_one_gap_and_no_strip_leaves_the_page_in_place() {
+        use super::{PAGE_NOTICES, notice_bar, notice_bounds, page_notices, status_notice};
+        use crate::ui::{icons, theme};
+        use rune::{Color, Cx, El, Env, Runtime, col, el};
+        fn view(count: &usize, _: &mut Cx<usize>) -> El {
+            let p = theme::palette(false);
+            let strips = [
+                notice_bar("The example was not saved.", p),
+                status_notice("The example is out of date.", &icons::FLAG, p).key("status"),
+            ];
+            col()
+                .w_full()
+                .h_full()
+                .fill(p.bg)
+                .children(page_notices(strips.into_iter().take(*count)))
+                .child(el().key("page").w_full().grow(1.0))
+        }
+        let rect = |rt: &Runtime<usize>, key: &str| rt.presented(key).expect(key).0;
+        let near = |a: f32, b: f32| (a - b).abs() < 0.1;
+
+        let settle = |rt: &mut Runtime<usize>| {
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+
+        let mut rt = Runtime::new(0, view, (480.0, 400.0), Env::default());
+        settle(&mut rt);
+        assert!(rt.find(PAGE_NOTICES).is_none());
+        assert_eq!(rect(&rt, "page")[1], 0.0);
+
+        rt.update(|count, _| *count = 1);
+        settle(&mut rt);
+        let [_, y, _, h] = notice_bounds(&rt);
+        assert_eq!(y, 0.0);
+        assert!(near(rect(&rt, "page")[1] - (y + h), 12.0));
+        let elements = rt.elements();
+        let strips = elements
+            .iter()
+            .find(|el| el.key.as_deref() == Some(PAGE_NOTICES))
+            .unwrap();
+        assert_eq!(strips.fill, Color::TRANSPARENT);
+
+        rt.update(|count, _| *count = 2);
+        settle(&mut rt);
+        let [_, y, _, h] = notice_bounds(&rt);
+        let [_, second, _, second_h] = rect(&rt, "status");
+        assert!(near(second, y + h));
+        assert!(near(rect(&rt, "page")[1] - (second + second_h), 12.0));
+    }
+
+    #[test]
     fn disabled_buttons_reject_pointer_and_keyboard_even_with_a_handler() {
         use super::{ButtonDisabled, ButtonRole, button};
         use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime};
@@ -920,6 +1077,58 @@ mod tests {
         runtime.pointer_up(x, y);
         runtime.frame(1.0 / 60.0);
         assert_eq!(runtime.state.count, 1);
+    }
+
+    #[test]
+    fn enter_and_space_each_press_a_focused_button_once() {
+        use super::{group_button, notice_action, pressable};
+        use crate::ui::{
+            kit::nav_item::{NavItemState, nav_item},
+            theme,
+        };
+        use rune::{Cx, El, Env, Key, Runtime, col, text};
+        #[derive(Default)]
+        struct Presses {
+            count: usize,
+            window_enter: usize,
+        }
+        fn view(_: &Presses, _: &mut Cx<Presses>) -> El {
+            let p = theme::palette(false);
+            let press = |s: &mut Presses| s.count += 1;
+            let nav = nav_item("Northwind", None, None, NavItemState::Rest, false, p);
+            col()
+                .child(pressable(text("Open")).key("row").on_press(press))
+                .child(
+                    pressable(text("Done"))
+                        .key("tick")
+                        .role("checkbox")
+                        .on_press(press),
+                )
+                .child(nav.key("nav").on_press(press))
+                .child(notice_action("Retry", p).key("notice").on_press(press))
+                .child(group_button("group", "Group".into(), false, p).on_press(press))
+        }
+        for key in ["row", "tick", "nav", "notice", "group"] {
+            let mut rt = Runtime::new(Presses::default(), view, (400.0, 400.0), Env::default());
+            rt.on_key = Some(|s, event, _| {
+                let enter = event.key == Key::Enter;
+                s.window_enter += usize::from(enter);
+                enter
+            });
+            rt.frame(0.0);
+            rt.update(|_, tx| tx.focus(key, true));
+            rt.frame(0.0);
+            rt.repeat_key(Key::Enter.into());
+            rt.frame(0.0);
+            assert_eq!(rt.state.count, 0, "{key} pressed on key repeat");
+            rt.key(Key::Enter.into());
+            rt.frame(0.0);
+            assert_eq!(rt.state.count, 1, "{key} on Enter");
+            rt.key(Key::Text(" ".into()).into());
+            rt.frame(0.0);
+            assert_eq!(rt.state.count, 2, "{key} on Space");
+            assert_eq!(rt.state.window_enter, 0, "{key} let Enter reach the window");
+        }
     }
 
     #[test]

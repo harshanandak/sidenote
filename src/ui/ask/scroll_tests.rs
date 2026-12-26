@@ -1,5 +1,5 @@
 use super::{
-    State, dock_scroll_key,
+    State,
     dock_tests::{element, focus_question, home, settle},
 };
 use crate::ui::{kit::tokens::set_shape_prefs, theme};
@@ -43,17 +43,12 @@ fn check_scroll(rt: &mut Runtime<State>, viewport: &'static str) {
     let [x, y, w, h] = element(rt, viewport).rect;
     let (x, y) = (x + w / 2.0, y + h / 2.0);
     let deltas = [-24.0, -2.0, 2.0, 16.0, 1.0, 7.0, -200.0];
-    let scrolled = [false, true, true, true, false, false, true];
-    let key = Some(dock_scroll_key(&rt.state, viewport));
-    for (dy, scrolled) in deltas.into_iter().zip(scrolled) {
+    for dy in deltas {
         rt.wheel(x, y, dy);
         settle(rt);
-        assert_eq!(
-            (rt.state.ask_scroll.shown == key, bounds(rt)),
-            (scrolled, rest),
-            "{viewport}: scroll {dy}"
-        );
+        assert_eq!(bounds(rt), rest, "{viewport}: scroll {dy}");
     }
+    assert!(rt.scroll_offset_f64(viewport).unwrap().1 > 24.0);
     let [_, top, _, height] = element(rt, "ask-overlay").rect;
     let [_, pill_top, _, pill_height] = element(rt, "ask-pill").rect;
     assert_eq!(top + height - pill_top - pill_height, 14.0);
@@ -117,6 +112,32 @@ fn message_radii(rt: &Runtime<State>) -> Vec<f32> {
         })
         .map(|e| e.radius)
         .collect()
+}
+
+#[test]
+fn ask_options_leave_room_for_both_lines_above_the_pill() {
+    use crate::ui::{kit::tokens::Space, roles};
+
+    for size in [(1280.0, 900.0), (360.0, 800.0), (360.0, 640.0)] {
+        let mut rt = home(size);
+        rt.update(|s, _| s.ask_settings.scope_open = true);
+        settle(&mut rt);
+        let menu = element(&rt, "ask-options-menu").rect;
+        assert!(menu[1] >= 0.0 && menu[1] + menu[3] <= element(&rt, "ask-pill").rect[1]);
+        let rows = [
+            "ask-options-model",
+            "ask-options-mode",
+            "ask-options-prompts",
+            "ask-options-history",
+        ]
+        .map(|key| element(&rt, key).rect);
+        let content = roles::NAV.lh + Space::X1 + roles::META.lh;
+        assert!(rows[0][3] >= content + 2.0 * Space::X5);
+        for pair in rows.windows(2) {
+            assert_eq!(pair[0][3], pair[1][3]);
+            assert!(pair[0][1] + pair[0][3] <= pair[1][1]);
+        }
+    }
 }
 
 #[test]

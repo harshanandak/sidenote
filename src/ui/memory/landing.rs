@@ -1,5 +1,6 @@
 //! Memory search, filters, and the actions that accompany the list.
 use super::*;
+use crate::ui::kit::line_input::LineInput;
 use crate::ui::kit::tokens::{Elevation, Radius, Size, Space, corner};
 use crate::ui::widgets::ButtonDisabled;
 use crate::ui::{cards, icons};
@@ -28,7 +29,7 @@ pub(super) fn count(s: &State, p: Palette, counts: &layout::FilterCounts) -> El 
     } else {
         parts.join(" \u{b7} ")
     };
-    roles::SMALL.line(text, p.soft).key("memory-count")
+    roles::SMALL.wrap(text, p.soft).key("memory-count")
 }
 
 pub(super) fn search(s: &State, k: &Kit, p: Palette) -> El {
@@ -38,7 +39,7 @@ pub(super) fn search(s: &State, k: &Kit, p: Palette) -> El {
         .leading_icon(&icons::SEARCH)
         .leading_icon_size(icons::INLINE)
         .placeholder("Search memory")
-        .on_edit(|s: &mut State| &mut s.memory.search)
+        .on_line_edit(|s: &mut State| &mut s.memory.search)
         .on_change(|s: &mut State, _| s.clear_diary_claim_scope())
         .on_key(search_key)
         .on_submit(|s: &mut State, _| {
@@ -65,19 +66,9 @@ pub(super) fn search(s: &State, k: &Kit, p: Palette) -> El {
     field
 }
 
-pub(super) fn filter_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
+pub(super) fn filter_menu(s: &State, k: &Kit, trigger: El, layer: &mut Vec<El>) -> El {
     let m = &s.memory;
     let open = m.filter_menu;
-    let trigger = crate::ui::widgets::button(
-        "Filter \u{25be}",
-        "memory-filter",
-        crate::ui::widgets::ButtonRole::Secondary,
-        p,
-    )
-    .expanded(open)
-    .on_press(move |s: &mut State| {
-        s.memory.filter_menu = !s.memory.filter_menu;
-    });
     let mut menu = Menu::new("memory-filter-menu")
         .trigger(trigger)
         .open(open)
@@ -118,10 +109,7 @@ pub(super) fn filter_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -
                 MenuItem::new(name)
                     .checked(m.tab == Tab::All && m.scope == scope)
                     .on_select(move |s: &mut State| {
-                        s.apply_memory_filter(|m| {
-                            m.tab = Tab::All;
-                            m.scope = scope;
-                        });
+                        s.set_memory_scope(scope);
                     }),
             );
         }
@@ -130,7 +118,7 @@ pub(super) fn filter_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -
             MenuItem::new("All projects")
                 .checked(m.project.is_none())
                 .on_select(|s: &mut State| {
-                    s.apply_memory_filter(|m| m.project = None);
+                    s.set_memory_project(None);
                 }),
         );
         for project in m.projects() {
@@ -145,7 +133,7 @@ pub(super) fn filter_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -
                 MenuItem::new(format!("{project} ({count})"))
                     .checked(m.project.as_ref() == Some(&project))
                     .on_select(move |s: &mut State| {
-                        s.apply_memory_filter(|m| m.project = Some(project.clone()));
+                        s.set_memory_project(Some(project.clone()));
                     }),
             );
         }
@@ -153,13 +141,12 @@ pub(super) fn filter_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -
     menu.build(k, layer)
 }
 
-pub(super) fn chips(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
+pub(super) fn chips(s: &State, p: Palette) -> El {
     let m = &s.memory;
     let mut active = row()
         .flex_wrap()
         .gap(crate::ui::kit::tokens::Space::X6)
-        .items_center()
-        .child(filter_menu(s, k, p, layer));
+        .items_center();
     let mut any = false;
     if let Some(kind) = m.kind {
         any = true;
@@ -193,7 +180,7 @@ pub(super) fn chips(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             .h(28.0)
             .label("Remove state filter")
             .on_press(|s: &mut State| {
-                s.apply_memory_filter(|m| m.scope = Scope::Active);
+                s.set_memory_scope(Scope::Active);
             }),
         );
     }
@@ -209,12 +196,22 @@ pub(super) fn chips(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             .h(28.0)
             .label(format!("Remove project filter: {project}"))
             .on_press(|s: &mut State| {
-                s.apply_memory_filter(|m| m.project = None);
+                s.set_memory_project(None);
             }),
         );
     }
-    if m.person.is_some() {
+    if let Some(person) = &m.person {
         any = true;
+        active = active.child(
+            button(
+                format!("Person: {} ×", m.owner_name(person)),
+                "memory-clear-person",
+                true,
+                p,
+            )
+            .label(format!("Remove person filter: {person}"))
+            .on_press(|s: &mut State| ledger::choose_person(s, None)),
+        );
     }
     if m.meeting.is_some() {
         any = true;
@@ -228,7 +225,7 @@ pub(super) fn chips(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             .h(28.0)
             .label("Remove meeting filter")
             .on_press(|s: &mut State| {
-                s.apply_memory_filter(|m| m.meeting = None);
+                s.clear_memory_meeting();
             }),
         );
     }
@@ -247,7 +244,15 @@ pub(super) fn chips(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                         m.person_menu = false;
                         m.person_query = TextEdit::default();
                     }) {
-                        s.write_memory_filters(clear_kind);
+                        s.save_memory_choice(|prefs| {
+                            prefs.memory_pending = false;
+                            if clear_kind {
+                                prefs.memory_kind = None;
+                            }
+                            prefs.memory_scope = Scope::Active.saved_name().into();
+                            prefs.memory_project = None;
+                            prefs.memory_meeting = None;
+                        });
                     }
                 },
             ),
@@ -388,7 +393,8 @@ pub(super) fn comment_editor(
                     } else {
                         "Add a note to this decision"
                     })
-                    .on_edit(|s: &mut State| &mut s.memory.comment)
+                    .on_line_edit(|s: &mut State| &mut s.memory.comment)
+                    .read_only(s.updates.applying)
                     .on_change(|_: &mut State, tx| {
                         tx.focus_when_shown("memory-comment-input", tx.focus_visible())
                     })
@@ -504,6 +510,7 @@ fn recent(s: &State, p: Palette) -> El {
         if i > 0 {
             card = card.child(hairline(p));
         }
+        let event_key = format!("{}-{}", e.record_id, e.at);
         let title = e.decision.as_ref().and_then(|d| d.text.as_deref());
         let operation = event_name(&e.operation);
         let time = DateTime::parse_from_rfc3339(&e.at)
@@ -525,12 +532,18 @@ fn recent(s: &State, p: Palette) -> El {
             if let Some(comment) = &decision.comment {
                 copy = copy.child(roles::SMALL.wrap(comment, p.soft));
             }
-            copy = copy.child(sources(s, &decision.sources, &format!("recent-{i}"), p));
+            copy = copy.child(sources(
+                s,
+                &decision.sources,
+                &format!("recent-{event_key}"),
+                p,
+            ));
         }
         if let Some(error) = s.memory.errors.get(&e.record_id) {
             copy = copy.child(roles::SMALL.wrap(error, p.warn).role("alert"));
         }
         let mut line = cards::row_shell()
+            .key(format!("memory-recent-{event_key}"))
             .flex_wrap()
             .child(cards::icon_tile(&icons::FLAG, p))
             .child(copy);
@@ -538,7 +551,7 @@ fn recent(s: &State, p: Palette) -> El {
             let record = e.record_id.clone();
             let at = e.at.clone();
             line = line.child(
-                button("Undo", format!("memory-undo-{i}"), false, p).on_press(
+                button("Undo", format!("memory-undo-{event_key}"), false, p).on_press(
                     move |s: &mut State, tx: &mut rune::Tx| s.memory_undo(&record, &at, tx),
                 ),
             );
@@ -594,14 +607,13 @@ fn legacy_comments(s: &State, p: Palette) -> Option<El> {
 
 pub(super) fn migration_proposals(s: &State, k: &Kit, p: Palette) -> El {
     let m = &s.memory;
-    let query = m.search.text.trim().to_lowercase();
+    let query = m.search_query();
     let pending: Vec<_> = m
         .proposals
         .iter()
         .filter(|pp| {
             query.is_empty()
-                || format!("{} {}", pp.proposal.text, pp.proposal.rationale)
-                    .to_lowercase()
+                || normalize_search_text(&format!("{} {}", pp.proposal.text, pp.proposal.rationale))
                     .contains(&query)
         })
         .collect();

@@ -4,6 +4,7 @@ use super::{
     hex::settings,
     widgets::{ButtonRole, row_action},
 };
+use crate::ui::kit::line_input::LineInput;
 use rune::{El, TextEdit, col, row};
 use rune_kit::{Kit, Switch, TextInput};
 use sidenote::core::{
@@ -147,6 +148,9 @@ impl Editor {
         self.text.text != self.saved
     }
 }
+/// The key of the agent choices on Settings > Models and agents.
+pub(super) const AGENT_LIST: &str = "agent-list";
+
 pub struct AiNotes {
     pub settings: Option<NotesSettings>,
     pub found: Vec<(Helper, bool)>,
@@ -255,6 +259,7 @@ pub enum Completion {
     Conflict(usize, Option<instructions::Entry>, Retry),
     Tested(usize, Result<std::time::Duration, String>),
     Requested(String, notes::Submission),
+    MissingTranscript(String, &'static str),
 }
 enum Work {
     Load,
@@ -325,7 +330,15 @@ fn run(root: &Path, work: Work) -> Result<Completion, String> {
             notes::test_helper(HELPERS[index], &model),
         )),
         Work::Request(id, mode) => {
-            let submission = notes::submit(&id, mode).map_err(|_| "Could not queue a meeting summary. Choose an installed agent in Meeting summary settings, then try again.".to_string())?;
+            let submission = match notes::submit(&id, mode) {
+                Ok(submission) => submission,
+                Err(error) => {
+                    if let Some(message) = notes::queue::interruption_error(&error) {
+                        return Ok(Completion::MissingTranscript(id, message));
+                    }
+                    return Err("Could not queue a meeting summary. Choose an installed agent in Meeting summary settings, then try again.".into());
+                }
+            };
             Ok(Completion::Requested(id, submission))
         }
     }
@@ -456,10 +469,14 @@ impl State {
         self.hex.section = super::hex::Section::Connect;
         self.hex.filter = TextEdit::default();
         self.nav_done();
-        super::scene_scroll(self, "ai-notes-settings");
+        super::scene_scroll(self, AGENT_LIST);
         if self.ai_notes.settings.is_none() {
             self.refresh_ai_notes();
         }
+    }
+    /// [`Self::open_ai_notes`] from a page that Back should return to where it was scrolled.
+    pub(in crate::ui) fn open_ai_notes_from_page(&mut self, tx: &mut rune::Tx) {
+        super::hex::settings::open_from_page(self, tx, Self::open_ai_notes);
     }
     pub fn notes_finished(&mut self, generation: u64, result: Result<Completion, String>) {
         if generation != self.ai_notes.generation {
@@ -477,6 +494,7 @@ impl State {
             Ok(Completion::Loaded(snapshot)) => {
                 let s = &mut self.ai_notes;
                 s.error = instructions_warning(&snapshot.store);
+                let degraded = s.error.is_some();
                 s.fallback = snapshot
                     .settings
                     .helper
@@ -503,6 +521,7 @@ impl State {
                         false,
                     );
                 }
+                self.meeting_ui.instructions_pending = degraded;
             }
             Ok(Completion::Settings(config)) => {
                 let keep_draft = self.ai_notes.helper_save
@@ -549,6 +568,9 @@ impl State {
                 };
                 self.ai_notes.test_results.insert(index, text);
             }
+            Ok(Completion::MissingTranscript(id, message)) => {
+                self.hex.notes_error.insert(id, message);
+            }
             Ok(Completion::Requested(id, submission)) => {
                 self.apply_notes_admission(&id, submission);
             }
@@ -562,19 +584,26 @@ impl State {
                 if self.selected.is_none() {
                     self.notice = Some(SUMMARY_NOT_QUEUED.into());
                 }
-                self.hex.notes_error = Some((id.into(), SUMMARY_NOT_QUEUED));
+                self.hex.notes_error.insert(id.into(), SUMMARY_NOT_QUEUED);
                 return;
             }
         };
         if let Some(job) = notes::status_record(&self.store.root, id)
             && job.generation.as_ref() == expected
         {
-            self.hex.notes_error.take_if(|(meeting, message)| {
-                meeting.as_str() == id
-                    && matches!(*message, SUMMARY_NOT_QUEUED | SUMMARY_WAKE_FAILED)
-            });
+            if self.hex.notes_error.get(id).is_some_and(|message| {
+                matches!(
+                    *message,
+                    SUMMARY_NOT_QUEUED
+                        | SUMMARY_WAKE_FAILED
+                        | notes::queue::MISSING_AUDIO
+                        | notes::queue::MISSING_TEXT
+                )
+            }) {
+                self.hex.notes_error.remove(id);
+            }
             if submission.wake.is_err() && job.state == notes::JobState::Queued {
-                self.hex.notes_error = Some((id.into(), SUMMARY_WAKE_FAILED));
+                self.hex.notes_error.insert(id.into(), SUMMARY_WAKE_FAILED);
             }
             self.ai_notes.jobs.insert(id.into(), job);
             self.ai_notes.dismissed.remove(id);
@@ -592,6 +621,7 @@ impl State {
         own: bool,
     ) {
         if index == 0 {
+            self.meeting_ui.instructions_pending = false;
             self.meeting_ui.custom = entry.is_some();
         }
         let editor = &mut self.ai_notes.editors[index];
@@ -913,15 +943,11 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
     let a = &s.ai_notes;
     let mut c = col()
         .key("ai-notes-settings")
-        .fill(super::hex::settings::group_highlight(
-            s,
-            "ai-notes-settings",
-            p,
-        ))
+        .fill(super::hex::settings::highlight(s, "ai-notes-settings", p))
         .w_full()
         .gap(16.0)
         .mt(12.0)
-        .child(roles::GROUP.wrap(
+        .child(super::hex::settings::group_title(
             match part {
                 Part::Privacy => "Sidenote · Summary requests",
                 Part::Identity => "You",
@@ -929,7 +955,7 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
                 Part::Summaries => "Meeting summary",
                 Part::Scripts => "Summary engine",
             },
-            p.soft,
+            p,
         ))
         .child(summary_banners(s, p));
     if part == Part::Advanced || a.settings.is_none() {
@@ -1011,7 +1037,11 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
                 "Edit the instructions used to write meeting summaries.",
                 row_action("Edit", "summary-template-edit", p)
                     .label("Edit Meeting summary instructions")
-                    .on_press(|s: &mut State| super::prompt_library::show(s, "meeting-summary")),
+                    .on_press(|_: &mut State, tx: &mut rune::Tx| {
+                        super::hex::settings::follow_link_to(tx, |s| {
+                            super::prompt_library::show(s, "meeting-summary");
+                        });
+                    }),
                 false,
                 p,
             ));
@@ -1027,9 +1057,11 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
                     ButtonRole::Secondary,
                     p,
                 )
-                .on_press(|s: &mut State| {
-                    s.hex.section = super::hex::Section::Privacy;
-                    super::scene_scroll(s, "notes-privacy");
+                .on_press(|_: &mut State, tx: &mut rune::Tx| {
+                    super::hex::settings::follow_link_to(tx, |s| {
+                        s.hex.section = super::hex::Section::Privacy;
+                        super::scene_scroll(s, "notes-privacy");
+                    });
                 }),
             )
             .children(summaries_on.then(|| {
@@ -1256,7 +1288,7 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
             .items_center()
             .child(
                 field(&a.name, "Your name")
-                    .on_edit(|s: &mut State| &mut s.ai_notes.name)
+                    .on_line_edit(|s: &mut State| &mut s.ai_notes.name)
                     .build(k)
                     .key("notes-name")
                     .grow(1.0)
@@ -1281,8 +1313,11 @@ pub fn setup_visible(s: &State) -> bool {
         && !s.on_memory()
         && !s.on_check()
         && !s.on_live()
-        && (s.on_hex() || s.filter == super::nav::Filter::All)
-        && (s.on_hex() || s.search.text.trim().is_empty())
+        && (s.on_hex()
+            || !matches!(
+                s.filter,
+                super::nav::Filter::Area(_) | super::nav::Filter::Areas
+            ))
         && s.ai_notes.settings.as_ref().is_some_and(|settings| {
             summary_agent(settings).is_none() && !uses_summary_script(settings)
         })
@@ -1320,16 +1355,25 @@ pub fn setup_card(s: &State, p: Palette) -> Option<El> {
                 "today-notes-setup",
                 p,
             )
-            .on_press(|s: &mut State| s.open_ai_notes()),
+            .on_press(State::open_ai_notes_from_page),
         )
-        .child(
-            button("What is sent", "today-notes-privacy", p).on_press(|s: &mut State| {
-                s.open_hex();
-                s.hex.section = super::hex::Section::Privacy;
-                s.ai_notes.privacy_open = true;
-                super::scene_scroll(s, "notes-privacy");
-            }),
-        );
+        .child(button("What is sent", "today-notes-privacy", p).on_press(
+            |s: &mut State, tx: &mut rune::Tx| {
+                let open = |s: &mut State| {
+                    s.hex.section = super::hex::Section::Privacy;
+                    s.ai_notes.privacy_open = true;
+                    super::scene_scroll(s, "notes-privacy");
+                };
+                if s.on_hex() {
+                    super::hex::settings::follow_link_to(tx, open);
+                } else {
+                    super::hex::settings::open_from_page(s, tx, |s| {
+                        s.open_hex();
+                        open(s);
+                    });
+                }
+            },
+        ));
     let consent = "After you turn on Meeting summary, meeting text is sent through your selected agent account.";
     let setup = if installed {
         empty_state(
@@ -1355,6 +1399,53 @@ pub fn setup_card(s: &State, p: Palette) -> Option<El> {
 mod tests {
     use super::*;
     use crate::ui::isolated_process;
+
+    #[test]
+    fn preview_draws_before_saved_instructions_arrive() {
+        let _paths = crate::test_paths::scoped();
+        let root = sidenote::core::state_dir();
+        instructions::save(&root, Agent::Notes, "List next steps.").unwrap();
+        let mut state = State::new_in_preview(
+            None,
+            true,
+            Some(sidenote::core::launch_snapshot::Snapshot::empty()),
+        );
+        state.ai_notes.pending = Some("Loading Meeting summary...");
+        let mut rt = rune::Runtime::new(
+            state,
+            crate::ui::view,
+            crate::ui::DEFAULT_SIZE,
+            rune::Env::default(),
+        );
+        rt.frame(0.0);
+        assert!(!rt.state.meeting_ui.custom);
+        assert!(rt.state.meeting_ui.instructions_pending);
+        let snapshot = Snapshot {
+            settings: NotesSettings::default(),
+            found: Vec::new(),
+            store: instructions::load(&root).unwrap(),
+        };
+        rt.state
+            .notes_finished(0, Ok(Completion::Loaded(Box::new(snapshot))));
+        assert!(rt.state.meeting_ui.custom);
+        assert!(!rt.state.meeting_ui.instructions_pending);
+    }
+
+    #[test]
+    fn failed_preview_instructions_remain_unavailable_with_an_error() {
+        let _paths = crate::test_paths::scoped();
+        let mut state = State::new_in_preview(
+            None,
+            true,
+            Some(sidenote::core::launch_snapshot::Snapshot::empty()),
+        );
+        state.notes_finished(0, Err(INSTRUCTIONS_LOAD_ERROR.into()));
+        assert_eq!(
+            state.ai_notes.error.as_deref(),
+            Some(INSTRUCTIONS_LOAD_ERROR)
+        );
+        assert!(state.meeting_ui.instructions_pending);
+    }
 
     #[test]
     fn summary_switch_and_privacy_report_the_same_saved_setting() {

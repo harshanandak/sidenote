@@ -81,8 +81,7 @@ pub(super) fn note_title_in(meetings: &[sidenote::core::Meeting], id: &str) -> S
         meetings
             .iter()
             .find(|meeting| meeting.id == id)
-            .map_or(id, |meeting| meeting.title.as_str())
-            .into()
+            .map_or_else(|| id.into(), |meeting| flat(&meeting.title))
     }
 }
 
@@ -96,7 +95,7 @@ pub(super) fn note_date(meetings: &[sidenote::core::Meeting], id: &str) -> Strin
 }
 
 fn conflicts_count(m: &MemState) -> usize {
-    let query = m.search.text.trim().to_lowercase();
+    let query = m.search_query();
     m.shown_proposals(m.kind)
         .filter(|pp| {
             let pr = &pp.proposal;
@@ -105,8 +104,8 @@ fn conflicts_count(m: &MemState) -> usize {
                     .as_ref()
                     .is_none_or(|p| pr.project.as_ref() == Some(p))
                 && (query.is_empty()
-                    || pr.text.to_lowercase().contains(&query)
-                    || pr.rationale.to_lowercase().contains(&query))
+                    || normalize_search_text(&pr.text).contains(&query)
+                    || normalize_search_text(&pr.rationale).contains(&query))
         })
         .count()
 }
@@ -581,7 +580,12 @@ fn card(s: &State, pp: &PendingProposal, next: &str, p: Palette) -> El {
                 .map(|error| roles::SMALL.wrap(error, p.warn).role("alert")),
         )
         .child(hairline(p));
-    let actions = row().w_full().flex_wrap().gap(Space::X8).items_center();
+    let actions = row()
+        .key(format!("memory-deck-actions-{}", pr.id))
+        .w_full()
+        .flex_wrap()
+        .gap(Space::X8)
+        .items_center();
     let mut actions = actions;
     for (name, action) in ACTIONS {
         let visible = match (review, name) {
@@ -636,15 +640,32 @@ fn act(s: &mut State, pp: &PendingProposal, next: &str, action: &str, tx: &mut T
     if s.block_comment_change(None) {
         return;
     }
+    let Some(current) = s
+        .memory
+        .proposals
+        .iter()
+        .find(|item| item.proposal.id == *id)
+        .cloned()
+    else {
+        if action == "s" {
+            s.memory.cancel_comment();
+            s.close_record();
+            s.memory.cursor = Some(next.to_owned());
+            tx.focus_when_shown("memory-deck-card", tx.focus_visible());
+            return;
+        }
+        s.memory.notice = Some("That proposal is no longer waiting for review.".into());
+        return;
+    };
     match action {
         "e" => {
             s.open_record(id);
             s.memory.comment_for = Some(id.clone());
-            s.memory.comment = TextEdit::new(pp.comment.as_deref().unwrap_or_default());
+            s.memory.comment = TextEdit::new(current.comment.as_deref().unwrap_or_default());
             tx.focus_when_shown("memory-comment-input", true);
             return;
         }
-        "a" if !unapplied_comment(pp) => s.proposal_accept(pp, AcceptChoice::Shown),
+        "a" if !unapplied_comment(&current) => s.proposal_accept(pp, AcceptChoice::Shown),
         "d" => s.proposal_reject(id),
         "s" => {}
         _ => return,

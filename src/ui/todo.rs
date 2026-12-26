@@ -1,6 +1,8 @@
 //! The To do section of the reading column. Ticks write the same file the Tasks view reads.
 use super::{
-    State, roles,
+    State,
+    list::flat,
+    roles,
     theme::Palette,
     widgets::{label, pressable, stamp},
 };
@@ -24,7 +26,7 @@ fn checkbox(task: &str, on: bool, index: usize, p: Palette) -> El {
     )
     .role("checkbox")
     .checked(on)
-    .label(task)
+    .label(flat(task))
     .key(format!("tick-{index}"))
     .mt(4.0)
     .on_press(move |s: &mut State| s.toggle_task(&task_owned))
@@ -67,12 +69,12 @@ fn item(s: &State, id: &str, index: usize, t: &Todo, p: Palette) -> El {
         item.meeting_id == s.selected.as_deref().unwrap_or_default() && item.index == index
     });
     let shown = item
-        .map(|item| super::tasks::shown_title(s, item))
-        .unwrap_or_else(|| t.title());
+        .map(|item| super::tasks::flat_title(s, item))
+        .unwrap_or_else(|| flat(t.title()));
     let description = item
         .map(|item| item.description.as_str())
         .unwrap_or_else(|| t.description());
-    let task_text = text(shown.to_string())
+    let task_text = text(shown.clone())
         .font(if on { roles::READ } else { roles::READ.bold() }.style())
         .color(if on { p.faint } else { p.ink })
         .wrap()

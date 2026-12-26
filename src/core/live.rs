@@ -59,6 +59,8 @@ pub const ROLLING_MAX_BYTES: u64 = 24 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveLine {
     pub seconds: u64,
+    /// Milliseconds within the second when the source provides them; `None` for whole-second sources.
+    pub subsec_ms: Option<u16>,
     pub you: bool,
     pub speaker: Option<String>,
     pub text: String,
@@ -79,6 +81,7 @@ fn parse_raw_line(line: &str) -> Option<LiveLine> {
     let you = raw.source.as_deref() == Some("microphone");
     (!text.is_empty()).then_some(LiveLine {
         seconds: raw.start_ms.unwrap_or(0) / 1000,
+        subsec_ms: raw.start_ms.map(|ms| (ms % 1000) as u16),
         you,
         speaker: match raw.speaker {
             serde_json::Value::String(id) if !you => Some(id),
@@ -147,7 +150,14 @@ fn manifest_file_stamp(folder: &Path) -> Option<FileStamp> {
 #[cfg(any(test, all(windows, feature = "desktop")))]
 pub fn read_rolling_text(folder: &Path) -> io::Result<Vec<LiveLine>> {
     let raw = super::file_reads::read_live(&folder.join(ROLLING_FILE), ROLLING_MAX_BYTES)?;
-    Ok(parse_rolling(&String::from_utf8_lossy(&raw)))
+    let (rows, _) = tail::parse_cached(folder, &raw);
+    Ok(rows
+        .into_iter()
+        .map(|mut line| {
+            line.speaker = None;
+            line
+        })
+        .collect())
 }
 
 pub fn read_rolling(folder: &Path, last: Option<Stamp>) -> io::Result<Read> {
@@ -181,8 +191,9 @@ pub fn read_rolling(folder: &Path, last: Option<Stamp>) -> io::Result<Read> {
     let raw = super::file_reads::read_live(&path, ROLLING_MAX_BYTES)?;
     let names =
         SpeakerNames::from_manifest(manifest.as_ref().unwrap_or(&serde_json::Value::Null), true);
+    let (rows, _) = tail::parse_cached(folder, &raw);
     Ok(Read::Lines(
-        parse_named_rolling(&String::from_utf8_lossy(&raw), &names),
+        rows.into_iter().map(|line| line.label(&names)).collect(),
         stamp,
     ))
 }
@@ -866,10 +877,19 @@ mod tests {
         );
         let lines = parse_rolling(raw);
         assert_eq!(lines.len(), 2);
-        assert_eq!((lines[0].seconds, lines[0].you), (1, true));
+        assert_eq!(
+            (lines[0].seconds, lines[0].subsec_ms, lines[0].you),
+            (1, Some(0), true)
+        );
         assert_eq!(lines[0].text, "First line");
-        assert_eq!((lines[1].seconds, lines[1].you), (5, false));
+        assert_eq!(
+            (lines[1].seconds, lines[1].subsec_ms, lines[1].you),
+            (5, Some(200), false)
+        );
         assert_eq!(lines[1].text, "Second line");
+        let untimed = parse_rolling("{\"source\":\"system\",\"text\":\"Untimed\"}\n");
+        assert_eq!(untimed.len(), 1);
+        assert_eq!((untimed[0].seconds, untimed[0].subsec_ms), (0, None));
     }
 
     const NAMED_ROLLING: &str = r#"{"source":"system","speaker":"s2","text":"Synthetic words"}

@@ -282,3 +282,103 @@ fn shortcut_stop_reports_the_late_refusal_with_the_pill_off() {
     assert_eq!(face(&s, false).unwrap().warning.as_deref(), s.hex.error);
     assert!(s.native_recording_active());
 }
+
+#[test]
+fn nub_stop_bypasses_a_blocked_note_writer() {
+    let _scoped = crate::test_paths::scoped();
+    let mut s = recording(false);
+    let _held_queue = s.capture_live_work();
+    assert_eq!(Act::Stop.perform(&mut s, "nub-meeting"), Some(Ok(())));
+    assert!(s.hex_stop_pending());
+    settle_stop(&mut s);
+    assert!(!s.native_recording_active());
+}
+
+#[test]
+fn ended_capture_with_saved_progress_submits_one_stop() {
+    let _scoped = crate::test_paths::scoped();
+    let mut s = recording(false);
+    let (release, held) = std::sync::mpsc::channel();
+    let recorder = Arc::new(Recorder {
+        ended: true,
+        saving: Some((60000, true)),
+        held_stop: Some(held.into()),
+        ..Default::default()
+    });
+    s.hex.native_recorder = Some(recorder.clone());
+    for _ in 0..2 {
+        let snapshot = s.native_live_snapshot().unwrap();
+        s.apply_native_live(snapshot);
+        assert!(s.hex_stop_pending());
+        assert_eq!(
+            s.notice.as_deref(),
+            Some("Recording stopped unexpectedly. Check the saved audio.")
+        );
+    }
+    release.send(()).unwrap();
+    settle_stop(&mut s);
+    assert_eq!(recorder.stops.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn finishing_retains_saved_minute_on_all_clocks() {
+    let _scoped = crate::test_paths::scoped();
+    let mut s = recording(false);
+    let (release, held) = std::sync::mpsc::channel();
+    let recorder = Arc::new(Recorder {
+        saving: Some((60000, true)),
+        held_stop: Some(held.into()),
+        ..Default::default()
+    });
+    s.hex.native_recorder = Some(recorder.clone());
+    let clocks = |s: &State| {
+        assert_eq!(face(s, false).unwrap().time, "01:00");
+        assert_eq!(crate::ui::nav::recording_clock(s).as_deref(), Some("1:00"));
+        let view = crate::ui::live::derive(s, Some("nub-meeting"));
+        assert_eq!(view.elapsed.unwrap().as_secs(), 60);
+    };
+    clocks(&s);
+    assert_eq!(Act::Stop.perform(&mut s, "nub-meeting"), Some(Ok(())));
+    recorder.finishing.store(true, Ordering::SeqCst);
+    clocks(&s);
+    release.send(()).unwrap();
+    settle_stop(&mut s);
+}
+
+#[test]
+fn cpu_paints_every_row_of_the_resting_pill_and_open_bar() {
+    use rune::render::cpu_boot::{Scene, Target, paint};
+
+    for scale in [1.0, 1.25, 1.5] {
+        for open in [false, true] {
+            let (mut nub, _dir) = nub(RecordingStatus::Paused);
+            nub.inside = open;
+            let mut rt = Runtime::new(nub, view, (320.0, BAR), Env::new(true, scale));
+            rt.set_renderer_kind(rune::RendererKind::Cpu);
+            rt.frame(0.0);
+            let [x, y, w, h] = element(&rt, KEY).rect;
+            assert_eq!(h, if open { BAR } else { HEIGHT });
+            let width = (320.0 * scale) as u32;
+            let height = (BAR * scale).round() as u32;
+            let scene = Scene::new(
+                &rt.instances,
+                &rt.text.atlas,
+                &rt.images,
+                (width, height),
+                [0.0; 4],
+            );
+            let mut pixels = vec![0; (width * height * 4) as usize];
+            paint(&scene, &mut Target::new(&mut pixels, width, height), 1).unwrap();
+            let left = (x * scale).round() as usize;
+            let right = ((x + w) * scale).round() as usize;
+            for row in (y * scale).round() as usize..((y + h) * scale).round() as usize {
+                let start = row * width as usize;
+                let strip = &pixels[(start + left) * 4..(start + right) * 4];
+                assert!(
+                    strip.iter().skip(3).step_by(4).any(|alpha| *alpha != 0),
+                    "empty row {row} at scale {scale}, open={open}"
+                );
+            }
+        }
+    }
+}

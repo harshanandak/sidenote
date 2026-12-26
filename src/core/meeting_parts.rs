@@ -70,7 +70,10 @@ fn path(root: &Path, id: &str) -> io::Result<PathBuf> {
 }
 pub fn read(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
     let path = path(root, id)?;
-    read_record(id, file_reads::read(&path, file_reads::SUMMARY_MAX))
+    read_record(
+        id,
+        file_reads::read_published(&path, file_reads::SUMMARY_MAX),
+    )
 }
 fn read_locked(record: &Path, id: &str) -> io::Result<Option<Meeting>> {
     use super::meeting_router::inputs::Snapshot;
@@ -188,6 +191,31 @@ pub fn pause_failed_submission(
 }
 
 pub fn list(root: &Path) -> io::Result<Vec<Meeting>> {
+    list_with(root, Err)
+}
+
+/// [`list`] without the records whose own content is damaged, and whether there were any.
+/// A folder or file that cannot be read now is still an error, so callers can try again.
+/// Never use it to decide that a recording is unowned or safe to delete.
+pub fn list_undamaged(root: &Path) -> io::Result<(Vec<Meeting>, bool)> {
+    let mut damaged = false;
+    let meetings = list_with(root, |error| {
+        if !matches!(
+            error.kind(),
+            io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+        ) {
+            return Err(error);
+        }
+        damaged = true;
+        Ok(())
+    })?;
+    Ok((meetings, damaged))
+}
+
+fn list_with(
+    root: &Path,
+    mut unreadable: impl FnMut(io::Error) -> io::Result<()>,
+) -> io::Result<Vec<Meeting>> {
     let directory = root.join("local/meeting-parts");
     let entries = match file_reads::dir_iter(&directory) {
         Ok(entries) => entries,
@@ -199,8 +227,10 @@ pub fn list(root: &Path) -> io::Result<Vec<Meeting>> {
         let p = entry?.path();
         if p.extension().is_some_and(|e| e == "json") {
             let id = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            if let Some(m) = read(root, id)? {
-                result.push(m);
+            match read(root, id) {
+                Ok(Some(m)) => result.push(m),
+                Ok(None) => {}
+                Err(error) => unreadable(error)?,
             }
         }
     }
@@ -578,7 +608,7 @@ pub fn source(root: &Path, hex: &Path, id: &str) -> PathBuf {
     }
 }
 impl Meeting {
-    pub(crate) fn ended_in_hex(&self) -> bool {
+    pub fn ended_in_hex(&self) -> bool {
         self.phase == Phase::Ended
             && self.terminal_reason == Some(TerminalReason::EndedInHex)
             && self.pending_start_ms.is_none()
@@ -1030,6 +1060,26 @@ impl Meeting {
         }
         super::notes::queue::input_finished(root, &folder, &self.id)
     }
+    /// Whether a saved summary or job already covers every part, not only those before a resume.
+    pub fn notes_settled(&self, root: &Path, hex: &Path) -> io::Result<bool> {
+        let folder = inputs(root);
+        if self.requested_parts == 0 && self.parts.len() == 1 {
+            return Ok(
+                super::meeting_job::preserve_summary(&folder.join(&self.id), false)
+                    || super::meeting_job::preserve_summary(&hex.join(&self.id), false)
+                    || super::notes::queue::has_job(root, &self.id)?,
+            );
+        }
+        if self.requested_parts != self.parts.len() {
+            return Ok(false);
+        }
+        match super::notes::queue::accepted(root, &folder, &self.id) {
+            Ok(true) => Ok(true),
+            Ok(false) => self.notes_ready(root),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
     pub fn stale(&self) -> bool {
         self.notes_parts > 0 && self.parts.len() > self.notes_parts
     }
@@ -1048,7 +1098,9 @@ impl Meeting {
     ) -> impl Iterator<Item = io::Result<serde_json::Value>> + 'a {
         self.parts.iter_mut().map(move |part| {
             let m = super::speakers::manifest(&hex.join(&part.id))?;
-            if let Some(duration) = m["duration_ms"]
+            if let Some(duration) = super::meetings::interrupted_audio_ms(&m) {
+                part.duration_ms = duration;
+            } else if let Some(duration) = m["duration_ms"]
                 .as_f64()
                 .filter(|d| d.is_finite() && *d >= 0.0)
             {

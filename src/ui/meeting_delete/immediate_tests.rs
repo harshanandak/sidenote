@@ -105,7 +105,6 @@ fn paused_or_resumable_meeting_opened_from_notes_requires_confirmation() {
         session.save(&root).unwrap();
         let mut rt = runtime(State::new());
         tap(&mut rt, &format!("meeting-{id}"));
-        tap(&mut rt, "notes-inspector-open");
         assert_eq!(rt.state.current().unwrap().folder, folder);
         assert!(!rt.state.on_live());
         open_more(&mut rt, &id);
@@ -163,6 +162,33 @@ fn saved_page_delete_moves_without_a_confirm_and_offers_eight_second_undo() {
     let restored = Meeting::load(&member).unwrap();
     assert_eq!(restored.summary_raw, summary.to_string());
     assert_eq!(hex_hash(&id), hash);
+}
+
+#[test]
+fn deleting_open_meeting_drops_its_ask_draft_and_restores_shared_draft() {
+    if in_parent("deleting_open_meeting_drops_its_ask_draft_and_restores_shared_draft") {
+        return;
+    }
+    let (id, mut rt) = fixture();
+    let shared = "Shared Ask draft";
+    rt.update(|s, _| s.question = rune::TextEdit::new(shared));
+    saved_page(&mut rt, &id);
+    assert!(rt.state.question.text.is_empty());
+    rt.update(|s, _| s.question = rune::TextEdit::new("Open meeting draft"));
+    let hex = hex_status("idle", &id);
+    delete(&mut rt, &id);
+    wait_recycle(&mut rt);
+    hex.join().unwrap();
+    assert!(rt.state.selected.is_none());
+    assert_eq!(rt.state.question.text, shared);
+    assert!(rt.state.question.anchor <= shared.len());
+    assert!(rt.state.question.focus <= shared.len());
+    assert!(
+        !rt.state
+            .ask_settings
+            .question_drafts
+            .contains_key(&crate::ui::ask_settings::QuestionOwner::Meeting(id))
+    );
 }
 
 #[test]

@@ -10,7 +10,10 @@ use std::{
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::Command,
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 use velopack::{
@@ -686,8 +689,15 @@ pub fn init_activity() {
     }
 }
 
+fn update_in_progress() -> io::Error {
+    io::Error::new(io::ErrorKind::WouldBlock, "An update is being installed")
+}
+
 /// Shared readers represent work. Apply needs an exclusive writer of the same file.
 pub fn activity(kind: ActivityKind) -> io::Result<Option<ActivityGuard>> {
+    if matches!(kind, ActivityKind::ListenerPipeline) && RESTART_REPAIR.load(Ordering::Acquire) {
+        return Err(update_in_progress());
+    }
     #[cfg(test)]
     if let Some(rooted) = activity::stage_tests::acquire(kind) {
         return rooted.map(Some);
@@ -696,10 +706,7 @@ pub fn activity(kind: ActivityKind) -> io::Result<Option<ActivityGuard>> {
         return Ok(None);
     }
     if listener_stopping() {
-        return Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "An update is being installed",
-        ));
+        return Err(update_in_progress());
     }
     activity_at(
         &directory(),
@@ -715,10 +722,7 @@ fn activity_at(
     writer: Option<&activity::Writer>,
 ) -> io::Result<ActivityGuard> {
     if activity_draining(root) {
-        return Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "An update is being installed",
-        ));
+        return Err(update_in_progress());
     }
     fs::create_dir_all(root)?;
     let path = root.join("update-activity.lock");
@@ -1437,12 +1441,25 @@ fn prepare_listener() -> Result<(), String> {
     Ok(())
 }
 /// Runs on the window's worker, including recovery after a failed asynchronous apply.
+/// `admit` runs just before the handoff; a refusal leaves the update for the next start.
 pub fn window_start(
     publish: impl Fn(Phase),
     publish_listener: impl Fn(ListenerStatus),
+    admit: impl FnOnce() -> bool,
 ) -> Result<(), String> {
+    let resume_apply = with_restart_repair(|| prepare_window(publish_listener))?;
+    apply_at_startup(
+        resume_apply,
+        publish,
+        |intent, from_window, args, publish| {
+            apply_with_intent(intent, from_window, args, publish, admit)
+        },
+    )
+}
+
+fn prepare_window(publish_listener: impl Fn(ListenerStatus)) -> Result<bool, String> {
     if !installed() {
-        return Ok(());
+        return Ok(false);
     }
     let prepared = |result| {
         publish_listener(listener_status());
@@ -1450,7 +1467,7 @@ pub fn window_start(
     };
     let directory = directory();
     let started = Instant::now();
-    let resume_apply = start_installed(
+    start_installed(
         &directory,
         started,
         |guard, started| prepared(reconcile_startup(guard, started)),
@@ -1471,9 +1488,7 @@ pub fn window_start(
                     .is_some()
         },
         report,
-    )?;
-    // Apply acquires the check lock first, so startup must release its guard.
-    apply_at_startup(resume_apply, publish, apply_with_intent)
+    )
 }
 
 /// Startup always applies as the window, automatically and with no extra restart arguments.
@@ -2126,8 +2141,53 @@ fn after_update_status(status: Status, directory: &Path) -> Status {
     };
     pipeline_status(status, directory)
 }
+static RESTART_REPAIR: AtomicBool = AtomicBool::new(false);
+
+struct RestartRepair;
+
+impl Drop for RestartRepair {
+    fn drop(&mut self) {
+        RESTART_REPAIR.store(false, Ordering::Release);
+    }
+}
+
+fn with_restart_repair(run: impl FnOnce() -> Result<bool, String>) -> Result<bool, String> {
+    let _repair = RestartRepair;
+    run()
+}
+
+fn defer_restart(directory: &Path, args: &[std::ffi::OsString]) -> bool {
+    cfg!(feature = "desktop")
+        && args.chunks(2).all(|pair| {
+            matches!(pair, [flag, path]
+                if matches!(flag.to_str(), Some("--data-dir" | "--meetings-dir" | "--peers-dir"))
+                    && !path.is_empty() && !path.to_string_lossy().starts_with("--"))
+        })
+        && install_state::listener_pending(directory)
+        && install_state::pipeline_deferred(directory)
+}
+
 pub fn restarted() {
-    let _ = after_update();
+    if !installed() {
+        return;
+    }
+    restart_with(
+        &directory(),
+        &std::env::args_os().skip(1).collect::<Vec<_>>(),
+        after_update,
+    );
+}
+
+fn restart_with(
+    directory: &Path,
+    args: &[std::ffi::OsString],
+    repair: impl FnOnce() -> Result<(), String>,
+) {
+    if defer_restart(directory, args) {
+        RESTART_REPAIR.store(true, Ordering::Release);
+    } else {
+        let _ = repair();
+    }
 }
 fn restart_listener(guard: &InstallGuard<'_>, recover: impl FnOnce() -> Result<(), String>) {
     if guard.listener_pending() {
@@ -2148,7 +2208,13 @@ pub fn apply(
     restart_args: Vec<String>,
     publish: impl FnMut(Phase),
 ) -> Result<(), String> {
-    apply_with_intent(ApplyIntent::Manual, from_window, restart_args, publish)
+    apply_with_intent(
+        ApplyIntent::Manual,
+        from_window,
+        restart_args,
+        publish,
+        || true,
+    )
 }
 
 fn apply_with_intent(
@@ -2156,6 +2222,7 @@ fn apply_with_intent(
     from_window: bool,
     mut restart_args: Vec<String>,
     mut publish: impl FnMut(Phase),
+    admit: impl FnOnce() -> bool,
 ) -> Result<(), String> {
     if !installed() {
         return Ok(());
@@ -2169,7 +2236,7 @@ fn apply_with_intent(
     }) {
         restart_args.extend(pair.iter().cloned());
     }
-    let result = apply_install_attempt(intent, from_window, restart_args, &mut publish);
+    let result = apply_install_attempt(intent, from_window, restart_args, &mut publish, admit);
     deferred_when_busy(intent, result)
 }
 
@@ -2178,6 +2245,7 @@ fn apply_install_attempt(
     from_window: bool,
     restart_args: Vec<String>,
     publish: &mut dyn FnMut(Phase),
+    admit: impl FnOnce() -> bool,
 ) -> Result<(), String> {
     // A recording refuses at once; the drain wait is only for routine work.
     recording_idle()?;
@@ -2187,6 +2255,9 @@ fn apply_install_attempt(
         listener_stopping,
         report,
         move |guard| {
+            if !admit() {
+                return Ok(());
+            }
             let outcome = apply_ready(
                 from_window,
                 publish,
@@ -2219,6 +2290,8 @@ fn deferred_when_busy(intent: ApplyIntent, result: Result<(), String>) -> Result
 
 fn exit_after_handoff(outcome: ApplyOutcome, exit: impl FnOnce()) {
     if outcome == ApplyOutcome::HandedOff {
+        #[cfg(feature = "desktop")]
+        crate::desktop::startup::flush();
         exit();
     }
 }
@@ -2502,7 +2575,7 @@ fn finish_cli(status: &Status, make_report: impl FnOnce(&Status) -> serde_json::
 
 pub fn cli(args: &[std::ffi::OsString]) -> i32 {
     let result = if args.iter().any(|a| a == "--update-window-start") {
-        window_start(|_| {}, |_| {}).map(|_| load())
+        window_start(|_| {}, |_| {}, || true).map(|_| load())
     } else if args.iter().any(|a| a == "--update-probe") {
         recording_idle().map(|_| load())
     } else if args.iter().any(|a| a == "--update-apply") {
@@ -2561,6 +2634,34 @@ mod window_lock_tests {
             .open(path)
             .map(Some)
     }
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn listener_completion_logs_the_ready_stage() {
+        const CHILD: &str = "SIDENOTE_LISTENER_STAGE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    std::thread::current().name().unwrap(),
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("listener stage recorded"));
+            return;
+        }
+        let state = crate::test_home().join("state");
+        assert_eq!(crate::core::log_path(), state.join("sidenote.log"));
+        assert!(crate::desktop::start_interactive(Instant::now(), false));
+        assert!(finish_listener(&Ok(())).ready);
+        crate::desktop::startup::flush();
+        let log = std::fs::read_to_string(state.join("sidenote.log")).unwrap();
+        assert!(log.contains("startup stage=listener_ready "), "{log}");
+        println!("listener stage recorded");
+    }
+
     #[test]
     fn window_probe_releases_its_handle_before_waiting() {
         let root = tempfile::tempdir().unwrap();
@@ -2737,11 +2838,8 @@ mod tests {
         let latest = "0.1.1-dev.10.main.7";
         let root = tempfile::tempdir().unwrap();
         let path = root.path();
-        for (name, versions) in [
-            ("stable", [stable, "0.0.1-dev.47"]),
-            ("dev", ["0.1.1-dev.9", dev]),
-            ("latest", ["0.1.1-dev.10.main.6", latest]),
-        ] {
+        let newer_dev = "0.1.1-dev.11";
+        let write_feed = |name: &str, versions: [&str; 2]| {
             let assets = versions.map(|version| VelopackAsset {
                 PackageId: "sidenote".into(),
                 FileName: format!("sidenote-{version}-full.nupkg"),
@@ -2755,7 +2853,10 @@ mod tests {
                 serde_json::to_vec(&serde_json::json!({"Assets": assets})).unwrap(),
             )
             .unwrap();
-        }
+        };
+        write_feed("stable", [stable, "0.0.1-dev.47"]);
+        write_feed("dev", ["0.1.1-dev.9", dev]);
+        write_feed("latest", ["0.1.1-dev.10.main.6", latest]);
         let locator = VelopackLocatorConfig {
             ManifestPath: path.join("app.nuspec"),
             UpdateExePath: path.join("Update.exe"),
@@ -2773,7 +2874,11 @@ mod tests {
             ("0.0.1-dev.47", Dev, Some(Stable), Some(stable)),
             (dev, Dev, Some(Latest), Some(latest)),
             (latest, Latest, Some(Dev), None),
+            (latest, Latest, Some(Dev), Some(newer_dev)),
         ] {
+            if expected == Some(newer_dev) {
+                write_feed("dev", [dev, newer_dev]);
+            }
             fs::write(
                 &locator.ManifestPath,
                 format!("<package><metadata><id>sidenote</id><version>{installed}</version><mainExe>sidenote.exe</mainExe><channel>{}</channel></metadata></package>", channel_name(default)),

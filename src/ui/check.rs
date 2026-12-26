@@ -8,14 +8,14 @@ use super::{
     State,
     ask::{cite_time, link_citations},
     diary,
-    list::text_title,
+    list::{flat, text_title},
     meeting::PAGE_COLUMN,
     roles,
     tasks::{button, cap, chevron, pill, prop_row, value_button},
     theme::Palette,
     widgets::{
-        badge, dot, hairline, heading, label, link, notice_bar, pane_edge, pane_open, panel_frame,
-        panel_top, pressable, quiet_button, spaced_caps, split_geometry,
+        badge, dot, hairline, heading, label, link, notice_bar, page_notices, pane_edge, pane_open,
+        panel_frame, panel_top_beside_ask, pressable, quiet_button, spaced_caps, split_geometry,
     },
 };
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate};
@@ -142,6 +142,17 @@ pub struct CheckState {
     pub diary_read_error: bool,
     /// The Diary sections the owner opened, by `diary::part_key`. All start folded.
     pub open_parts: BTreeSet<String>,
+}
+
+pub(super) struct CitationView {
+    pub shown: usize,
+    pub open_parts: BTreeSet<String>,
+    pub review_open: bool,
+    pub week_open: bool,
+    pub report_open: bool,
+    pub date: Option<NaiveDate>,
+    pub panel: bool,
+    pub filter: Filter,
 }
 
 pub(super) struct Refresh {
@@ -486,15 +497,37 @@ impl State {
         self.check_open && !self.memory_open && self.view.is_base() && self.selected.is_none()
     }
 
+    pub(super) fn check_citation_view(&self) -> CitationView {
+        CitationView {
+            shown: self.check.shown,
+            open_parts: self.check.open_parts.clone(),
+            review_open: self.check.diary_review_open,
+            week_open: self.check.diary_week_open,
+            report_open: self.check.report_open,
+            date: self.check.date,
+            panel: self.check.panel,
+            filter: self.check.filter,
+        }
+    }
+
     pub fn open_check(&mut self) {
+        self.open_check_with(None);
+    }
+
+    pub(super) fn open_check_with(&mut self, restore: Option<CitationView>) {
         if !self.config.features.daily_check || !self.config.features.memory {
             return;
         }
         self.go_home();
         self.check_open = true;
         self.check.picker_open = false;
-        self.check.date = None;
-        self.check.panel = false;
+        self.check.date = restore
+            .as_ref()
+            .filter(|view| view.report_open)
+            .and_then(|view| view.date);
+        self.check.panel = restore
+            .as_ref()
+            .is_some_and(|view| view.report_open && view.panel && self.check.cursor.is_some());
         self.check.report_open = false;
         self.check.open_parts.clear();
         self.check.diary_return = None;
@@ -517,6 +550,22 @@ impl State {
             self.check
                 .open_parts
                 .insert(diary::part_key(date, diary::Part::Attention));
+        }
+        if let Some(view) = restore {
+            self.check.shown = view.shown;
+            self.check.open_parts = view.open_parts;
+            self.check.diary_review_open = view.review_open;
+            self.check.diary_week_open = view.week_open;
+            if view.report_open
+                && view
+                    .date
+                    .is_some_and(|date| self.check.dates.contains(&date))
+            {
+                self.check.report_open = true;
+                self.check.filter = view.filter;
+            } else {
+                self.check.panel = false;
+            }
         }
         self.refresh_diary();
         if self.config.features.memory {
@@ -566,13 +615,18 @@ impl State {
             return;
         }
         let from_memory = self.memory_open;
+        let diary = self.check_open;
         self.select(id, tx);
         if let Some(stamp) = stamp {
             self.jump(stamp, origin.clone(), tx);
         }
-        self.back = Some(origin);
-        self.check_back = !from_memory;
-        self.memory_back = from_memory;
+        if from_memory {
+            self.back = Some(origin);
+            self.memory_back = true;
+        } else {
+            self.back = None;
+            self.remember_meeting_origin(super::MeetingOrigin::Day { diary, key: origin }, tx);
+        }
     }
 
     fn finding_by_key(&self, key: &str) -> Option<(usize, &Finding)> {
@@ -774,16 +828,16 @@ fn tone(sev: &Severity, p: Palette) -> rune::Color {
     }
 }
 
-fn meeting_title<'a>(meetings: &'a [core::Meeting], id: &str) -> &'a str {
+fn meeting_title(meetings: &[core::Meeting], id: &str) -> String {
     meetings
         .iter()
         .find(|m| m.id == id)
-        .map_or("an unknown meeting", |m| m.title.as_str())
+        .map_or_else(|| "an unknown meeting".into(), |m| flat(&m.title))
 }
 
 /// What Apply will change, in plain words.
 fn describe(a: &CheckAction) -> String {
-    let task = &a.expected_task;
+    let task = flat(&a.expected_task);
     let value = a.value.as_str().unwrap_or_default();
     match a.kind {
         ActionKind::SetProject => format!("Move task '{task}' to project {value}"),
@@ -1283,7 +1337,8 @@ fn brief(s: &State, k: &Kit, r: &DailyCheck, p: Palette) -> El {
         );
         if let Some(Some(key)) = targets.get(n) {
             let key = key.clone();
-            line_row = line_row.child(
+            line_row = line_row.child(super::ask::keep_caret(
+                s,
                 pressable(roles::CONTROL.icon_label("Open \u{203a}", p.ink))
                     .key(format!("brief-open-{n}"))
                     .label(format!("Open the finding for line {}", n + 1))
@@ -1293,7 +1348,7 @@ fn brief(s: &State, k: &Kit, r: &DailyCheck, p: Palette) -> El {
                     .radius(crate::ui::kit::tokens::corner(6.0))
                     .hover(p.chip)
                     .on_press(move |s: &mut State| s.open_finding(&key)),
-            );
+            ));
         }
         c = c.child(line_row);
     }
@@ -1458,7 +1513,7 @@ fn finding_row(s: &State, r: &DailyCheck, i: usize, lay: Lay, p: Palette) -> El 
     } else if at_cursor {
         line = line.fill(p.chip).outline(1.0, 0.0, p.line);
     }
-    line
+    super::ask::keep_caret(s, line)
 }
 
 fn group_head(name: &str, n: usize, ink: rune::Color, p: Palette) -> El {
@@ -2146,7 +2201,7 @@ pub fn source_rows<'a>(
                                 quiet_button(cite_time(stamp), &time_key, p)
                                     .label(format!(
                                         "Open {} at {}",
-                                        meeting.title,
+                                        flat(&meeting.title),
                                         cite_time(stamp)
                                     ))
                                     .on_press(move |s: &mut State, tx: &mut rune::Tx| {
@@ -2170,8 +2225,8 @@ pub fn source_row(s: &State, e: &str, key: String, p: Palette) -> El {
             .split_once('@')
             .map_or((cite, None), |(i, t)| (i, Some(t)));
         let (title, at) = match (s.meetings.iter().find(|m| m.id == id), stamp) {
-            (Some(m), Some(t)) => (m.title.clone(), Some(cite_time(t))),
-            (Some(m), None) => (m.title.clone(), None),
+            (Some(m), Some(t)) => (flat(&m.title), Some(cite_time(t))),
+            (Some(m), None) => (flat(&m.title), None),
             (None, _) => (format!("Meeting {id} is not in the list"), None),
         };
         let shown = match &at {
@@ -2597,7 +2652,7 @@ fn finding_panel(
     } else {
         "Diary"
     };
-    let top = panel_top("Finding", back, overlay, |s| s.close_finding(), p);
+    let top = panel_top_beside_ask(s, "Finding", back, overlay, |s| s.close_finding(), p);
     let hint = if overlay {
         el()
     } else {
@@ -2611,7 +2666,7 @@ fn finding_panel(
             .child(hint_keys(&["J", "K"], "next", p))
             .child(hint_keys(&["Esc"], "close", p))
     };
-    let viewport = super::ask::detail_scroll(s, body, "check-panel-scroll", overlay);
+    let viewport = super::widgets::scroll(body, "check-panel-scroll");
     panel_frame("check-panel", top, viewport, foot.child(hint), p)
 }
 
@@ -2664,8 +2719,7 @@ fn list_column(
             .child(story_section(s, k, r, slim, p))
             .child(history_section(s, narrow, p));
     }
-    let viewport =
-        super::ask::page_scroll(s, col().w_full().items_center().child(doc), "check-scroll");
+    let viewport = super::widgets::scroll(col().w_full().items_center().child(doc), "check-scroll");
     col().grow(1.0).min_w(0.0).min_h(0.0).child(viewport)
 }
 
@@ -2683,24 +2737,33 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     if s.check.report_open {
         pane = pane.child(diary::return_link(s, p));
     }
-    if let Some(note) = c.notice.as_ref().or(s.notice.as_ref()) {
-        pane = pane.child(notice_bar(note, p));
-    }
+    let note = c.notice.as_ref().or(s.notice.as_ref());
+    pane = pane.children(page_notices(note.map(|note| notice_bar(note, p))));
     let panel = open_row.map(|(r, i)| finding_panel(s, k, r, i, overlay, p, layer));
-    let ask_scroll = if overlay && panel.is_some() {
-        "check-panel-scroll"
-    } else {
-        "check-scroll"
-    };
-    let body = row().w_full().grow(1.0).min_h(0.0).min_w(0.0);
+    let body = row()
+        .key("check-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .min_w(0.0);
     let body = match panel {
         Some(panel) if overlay => body.child(panel.grow(1.0)),
         panel => body
             .child(list_column(s, k, p, narrow, list_w, layer))
-            .children(panel.map(|panel| pane_edge(panel, p).w(panel_w))),
+            .children(panel.map(|panel| {
+                pane_edge(
+                    panel,
+                    p,
+                    if c.report_open {
+                        "check-summary"
+                    } else {
+                        "diary-timeline"
+                    },
+                )
+                .w(panel_w)
+            })),
     };
-    pane.child(body)
-        .child(super::ask::overlay(s, k, p, ask_scroll, layer))
+    pane.child(body).child(super::ask::overlay(s, k, p, layer))
 }
 
 // ---- the keyboard ----------------------------------------------------------------------------
@@ -2737,6 +2800,7 @@ fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
         None => 0,
     };
     s.check.keyboard = true;
+    tx.blur();
     let key = keys[next].clone();
     tx.scroll_into_view(format!("frow-{}", shown[next]));
     if s.check.panel {
@@ -2803,4 +2867,82 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         _ => return false,
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn describe_flattens_line_breaks_in_task_names_without_changing_action() {
+        for raw in ["Send\nNorthwind\ncontract", "Send\r\nNorthwind\r\ncontract"] {
+            let base = |kind: ActionKind, value: serde_json::Value| CheckAction {
+                kind,
+                meeting_id: "20261110-0900".into(),
+                todo_index: 0,
+                expected_task: raw.into(),
+                value,
+            };
+            let set_project = base(ActionKind::SetProject, serde_json::json!("Northwind"));
+            assert_eq!(
+                describe(&set_project),
+                "Move task 'Send Northwind contract' to project Northwind"
+            );
+            assert_eq!(set_project.expected_task, raw);
+
+            let set_owner = base(ActionKind::SetOwner, serde_json::json!("Alex Contoso"));
+            assert_eq!(
+                describe(&set_owner),
+                "Set the owner of task 'Send Northwind contract' to Alex Contoso"
+            );
+
+            let clear_due = base(ActionKind::SetDue, serde_json::json!(""));
+            assert_eq!(
+                describe(&clear_due),
+                "Clear the due date of task 'Send Northwind contract'"
+            );
+
+            let set_due = base(ActionKind::SetDue, serde_json::json!("2026-11-12"));
+            assert_eq!(
+                describe(&set_due),
+                "Set the due date of task 'Send Northwind contract' to 12 Nov 2026"
+            );
+
+            let mark_done = base(ActionKind::MarkDone, serde_json::json!(true));
+            assert_eq!(
+                describe(&mark_done),
+                "Mark task 'Send Northwind contract' as done"
+            );
+
+            let mark_open = base(ActionKind::MarkDone, serde_json::json!(false));
+            assert_eq!(
+                describe(&mark_open),
+                "Mark task 'Send Northwind contract' as not done"
+            );
+        }
+    }
+
+    #[test]
+    fn meeting_citations_put_the_title_on_one_line() {
+        use crate::ui::list::{TITLED_MEETING, assert_titles_on_one_line};
+        assert_titles_on_one_line(
+            &[
+                "Supplier catch up",
+                "Open the meeting: Supplier catch up",
+                "Open the meeting: Supplier catch up \u{b7} 00:05",
+                "Open Supplier catch up at 00:15",
+            ],
+            |_| {},
+            |s, _| {
+                let p = crate::ui::theme::palette(true);
+                let whole = format!("[[{TITLED_MEETING}]]");
+                let early = format!("[[{TITLED_MEETING}@00:05]]");
+                let late = format!("[[{TITLED_MEETING}@00:15]]");
+                col()
+                    .children(source_rows(s, [early.as_str()], "one", p))
+                    .children(source_rows(s, [whole.as_str(), late.as_str()], "many", p))
+                    .child(roles::META.wrap(meeting_title(&s.meetings, TITLED_MEETING), p.soft))
+            },
+        );
+    }
 }

@@ -60,7 +60,7 @@ const SILENT_DB: f32 = -60.0;
 /// Whether every 20 ms frame of `samples` is below [`SILENT_DB`]: the one rule
 /// the silence gate and the raise share, so a chunk the gate will skip is
 /// never raised into audio.
-pub(crate) fn silent(samples: &[f32]) -> bool {
+pub fn silent(samples: &[f32]) -> bool {
     let threshold = 10_f32.powf(SILENT_DB / 10.0);
     samples.chunks(FRAME).all(|frame| {
         frame.iter().map(|sample| sample * sample).sum::<f32>() / (frame.len() as f32) < threshold

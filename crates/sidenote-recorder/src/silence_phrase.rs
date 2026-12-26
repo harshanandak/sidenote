@@ -13,7 +13,7 @@
 //! loses it.
 //!
 //! A breath or room noise left after the last word decodes as "Thank
-//! you." or "Okay." Real speech says these too, so they are only dropped
+//! you." or "Okay." Real speech says these too, so a lone phrase is only dropped
 //! as the whole text of a piece the speech detector heard nothing in.
 
 /// Credits seen appended to transcripts, matched case-insensitively on their
@@ -189,18 +189,45 @@ const SILENCE_PHRASES: &[&str] = &[
     "Bye",
     "Bye bye",
     "You",
+    "Gracias",
+    "Спасибо",
 ];
 
-/// Whether `text` is nothing but one of the silence phrases, matched on
+/// A detector can mistake room noise for speech. People do say "Okay. Thank
+/// you. Bye.", so a part it heard speech in is only dropped when it says
+/// thanks in all three languages, which is how invented text looks (#1867).
+pub fn discard_decoded_part(unheard: bool, text: &str) -> bool {
+    if !is_silence_phrase(text) {
+        return false;
+    }
+    let tokens = tokens_of(text);
+    let says = |word: &str| tokens.iter().any(|token| *token == fold(word));
+    unheard || (says("Gracias") && says("Спасибо") && (says("Thank") || says("Thanks")))
+}
+
+/// Whether `text` is entirely made of silence phrases, matched on
 /// its letters and digits alone, case-insensitively.
 pub fn is_silence_phrase(text: &str) -> bool {
     let tokens = tokens_of(text);
     if tokens.is_empty() {
         return false;
     }
-    SILENCE_PHRASES
+    let phrases: Vec<_> = SILENCE_PHRASES
         .iter()
-        .any(|phrase| tokens_of(phrase) == tokens)
+        .map(|phrase| tokens_of(phrase))
+        .collect();
+    let mut remaining = tokens.as_slice();
+    while !remaining.is_empty() {
+        let Some(phrase) = phrases
+            .iter()
+            .filter(|phrase| remaining.starts_with(phrase))
+            .max_by_key(|phrase| phrase.len())
+        else {
+            return false;
+        };
+        remaining = &remaining[phrase.len()..];
+    }
+    true
 }
 
 /// Drops the decode of a piece the detector heard nothing in when it is
@@ -218,6 +245,14 @@ pub fn drop_silence_phrase(unheard: bool, text: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_repeats_require_both_no_speech_and_a_complete_match() {
+        let repeats = "Thank you! Gracias, СПАСИБО. Gracias! Thank you very much.";
+        assert_eq!(drop_silence_phrase(true, repeats.into()), "");
+        assert_eq!(drop_silence_phrase(false, repeats.into()), repeats);
+        assert!(!is_silence_phrase("Gracias, Ana. Спасибо!"));
+    }
 
     #[test]
     fn silence_phrases_match_only_as_the_whole_text() {

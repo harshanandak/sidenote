@@ -80,6 +80,7 @@ fn nub_share_row_copies_only_the_instruction_and_takes_no_focus() {
     let live = s.live.as_ref().unwrap();
     live.feed.lock().unwrap().lines.push(LiveLine {
         seconds: 1,
+        subsec_ms: None,
         you: true,
         speaker: None,
         text: "CANARY words".into(),
