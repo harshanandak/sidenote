@@ -1605,7 +1605,7 @@ impl State {
             if !self.live_close() {
                 return;
             }
-            if let Ok(fresh) = sidenote::core::Meeting::load(&folder)
+            if let Ok(fresh) = sidenote::core::Meeting::load_generated(&folder)
                 && let Some(meeting) = self.meetings.iter_mut().find(|m| m.id == id)
             {
                 *meeting = fresh;
