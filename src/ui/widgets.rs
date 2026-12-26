@@ -161,6 +161,37 @@ pub fn menu_separator(p: Palette) -> El {
     super::kit::menu::menu_separator(p)
 }
 
+pub(super) fn scope_list_row(
+    name: String,
+    kind: &str,
+    icon: &'static Icon,
+    selected: bool,
+    ink: Color,
+    p: Palette,
+) -> El {
+    use super::kit::tokens::{Radius, Space};
+    let role = if selected {
+        roles::COMPACT_SECTION
+    } else {
+        roles::COMPACT_SECTION.regular()
+    };
+    pressable(
+        row()
+            .w_full()
+            .h(Space::X32)
+            .items_center()
+            .px(Space::X10)
+            .gap(Space::X10)
+            .child(icons::draw(icon, icons::ROW, p.soft).a11y_hidden())
+            .child(role.line(name, ink).grow(1.0).shrink().a11y_hidden())
+            .children((!kind.is_empty()).then(|| roles::META.line(kind, p.faint).a11y_hidden())),
+    )
+    .role("option")
+    .checked(selected)
+    .radius(Radius::ROW)
+    .hover(p.chip)
+}
+
 pub fn menu_row(
     name: impl Into<String>,
     p: Palette,

@@ -1623,35 +1623,16 @@ impl ScopeItem {
             .active
             .as_ref()
             .is_some_and(|t| t.meta.scope == scope);
-        let role = if selected {
-            roles::COMPACT_SECTION
-        } else {
-            roles::COMPACT_SECTION.regular()
-        };
-        pressable(
-            row()
-                .w_full()
-                .h(SCOPE_HEIGHT)
-                .items_center()
-                .px(Space::X10)
-                .gap(Space::X10)
-                .child(icons::draw(icon, icons::ROW, p.soft).a11y_hidden())
-                .child(role.line(name, p.ink).grow(1.0).shrink())
-                .children((!kind.is_empty()).then(|| roles::META.line(kind, p.faint))),
-        )
-        .key(self.key(s))
-        .role("option")
-        .checked(selected)
-        .label(label)
-        .radius(Radius::ROW)
-        .fill(if index == s.chats.scope_cursor {
-            p.sel
-        } else {
-            p.card
-        })
-        .hover(p.chip)
-        .on_key(scope_key)
-        .on_press(move |s: &mut State, tx: &mut Tx| choose_scope(s, tx, scope.clone()))
+        super::widgets::scope_list_row(name, kind, icon, selected, p.ink, p)
+            .key(self.key(s))
+            .label(label)
+            .fill(if index == s.chats.scope_cursor {
+                p.sel
+            } else {
+                p.card
+            })
+            .on_key(scope_key)
+            .on_press(move |s: &mut State, tx: &mut Tx| choose_scope(s, tx, scope.clone()))
     }
 }
 

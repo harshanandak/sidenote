@@ -2227,3 +2227,50 @@ fn something_else_search_preserves_draft_and_focus() {
         assert_eq!(rt.state.question.text, "Keep this draft");
     }
 }
+
+#[test]
+fn ask_popovers_keep_the_dock_and_highlight_the_current_choice() {
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        let mut rt = home((1280.0, 900.0));
+        rt.update(|s, _| s.theme_mode = mode);
+        settle(&mut rt);
+        let p = theme::palette(mode.is_dark(rt.env().system_dark));
+        let dock = element(&rt, "ask-pill").rect;
+        assert_eq!(element(&rt, "ask-options-provider").rect[2], 16.0);
+        click(&mut rt, "ask-options");
+        assert_eq!(element(&rt, "ask-options").fill, p.sel);
+        assert_eq!(element(&rt, "ask-pill").rect, dock);
+        press(&mut rt, Key::Escape);
+        focus_question(&mut rt);
+        press(&mut rt, Key::Text("/".into()));
+        for (index, (name, icon)) in [
+            ("Follow-up email", &super::icons::ANNOTATIONS),
+            ("My tasks", &super::icons::LIST_TODO),
+            ("What did we decide?", &super::icons::MESSAGE_SQUARE),
+            ("Prep my next meeting", &super::icons::CALENDAR_CHECK),
+            ("Prompt library", &super::icons::PROMPTS),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let key = if index == 4 {
+                "ask-slash-library".to_owned()
+            } else {
+                format!("ask-slash-{index}")
+            };
+            let item = element(&rt, &key);
+            assert_eq!(item.label.as_deref(), Some(name));
+            assert_eq!(item.rect[3], 32.0);
+            assert_eq!(super::slash_icon(name).name, icon.name);
+        }
+        assert!(rt.find("ask-slash-4").is_none());
+        assert_eq!(element(&rt, "ask-slash-0").fill, p.sel);
+        assert_eq!(element(&rt, "ask-pill").rect, dock);
+        press(&mut rt, Key::Escape);
+        press(&mut rt, Key::Backspace);
+        press(&mut rt, Key::Text("@".into()));
+        assert_eq!(element(&rt, "ask-at-0").fill, p.sel);
+        assert_eq!(element(&rt, "ask-at-0").rect[3], 32.0);
+        assert_eq!(element(&rt, "ask-pill").rect, dock);
+    }
+}
