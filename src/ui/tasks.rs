@@ -9312,15 +9312,13 @@ mod tests {
 
     const NOTES_DRAFT: &str = "Ask Northwind about the pallets";
 
-    fn ready_with_personal_notes(root: &Path) -> (rune::Runtime<State>, Instant) {
-        let (mut rt, hang_guard) = ready_to_install(root, |_| {});
+    fn type_personal_notes(rt: &mut rune::Runtime<State>, root: &Path) {
         let folder = root.join(MEETING);
         rt.update(|s, _| {
             s.personal =
                 crate::ui::meeting::personal::Editor::unsaved_for_test(folder, NOTES_DRAFT);
         });
         rt.frame(0.2);
-        (rt, hang_guard)
     }
 
     /// Asks for an install. The receiver gets a message once the stand-in installer runs and
@@ -9356,7 +9354,8 @@ mod tests {
     fn installing_asks_about_personal_notes_and_discard_goes_on_to_install() {
         let _scoped = crate::test_paths::scoped();
         let root = tempfile::tempdir().unwrap();
-        let (mut rt, hang_guard) = ready_with_personal_notes(root.path());
+        let (mut rt, hang_guard) = ready_to_install(root.path(), |_| {});
+        type_personal_notes(&mut rt, root.path());
 
         let installer = start_install(&mut rt);
         assert!(rt.state.personal.asking_to_quit());
@@ -9378,7 +9377,8 @@ mod tests {
     fn keep_editing_cancels_the_install_and_a_later_close_only_closes() {
         let _scoped = crate::test_paths::scoped();
         let root = tempfile::tempdir().unwrap();
-        let (mut rt, hang_guard) = ready_with_personal_notes(root.path());
+        let (mut rt, hang_guard) = ready_to_install(root.path(), |_| {});
+        type_personal_notes(&mut rt, root.path());
 
         let installer = start_install(&mut rt);
         answer_prompt(&mut rt, "personal-keep");
@@ -9398,7 +9398,8 @@ mod tests {
     fn installing_does_not_start_while_personal_notes_are_saving() {
         let _scoped = crate::test_paths::scoped();
         let root = tempfile::tempdir().unwrap();
-        let (mut rt, hang_guard) = ready_with_personal_notes(root.path());
+        let (mut rt, hang_guard) = ready_to_install(root.path(), |_| {});
+        type_personal_notes(&mut rt, root.path());
         rt.update(|s, _| s.personal.busy = true);
 
         let installer = start_install(&mut rt);
@@ -9412,7 +9413,8 @@ mod tests {
     fn an_automatic_install_waits_for_unsaved_personal_notes() {
         let _scoped = crate::test_paths::scoped();
         let root = tempfile::tempdir().unwrap();
-        let (mut rt, _) = ready_with_personal_notes(root.path());
+        let (mut rt, _) = ready_to_install(root.path(), |_| {});
+        type_personal_notes(&mut rt, root.path());
         rt.update(|s, _| s.go_home());
 
         for saving in [false, true] {
