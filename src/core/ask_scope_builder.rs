@@ -227,13 +227,16 @@ fn build_blocks<'a>(
             .filter(|t| t.meeting_id == m.id)
             .collect();
         let proj = ask_all::project_of(&m.id, &items, pipeline, projects);
-        let summary = json!({
+        let mut summary = json!({
             "context": m.summary.context,
             "decisions": m.points().filter(|p| p.kind == "decided").map(ask_all::point).collect::<Vec<_>>(),
             "topics": m.summary.topics.iter().map(|t| json!({"title": t.title, "points": t.points.iter().map(ask_all::point).collect::<Vec<_>>()})).collect::<Vec<_>>(),
             "todo": items.iter().map(|t| ask_all::todo(t, proj.as_deref())).collect::<Vec<_>>(),
             "to_settle": m.summary.to_settle.iter().map(|q| q.waits_on.as_ref().map_or_else(|| json!({"question": q.question}), |w| json!({"question": q.question, "waits_on": w}))).collect::<Vec<_>>(),
         });
+        if m.summary.edited_raw.is_some() && !m.summary.verify.is_empty() {
+            summary["verify"] = json!(m.summary.verify);
+        }
         let path = format!("authorized-meetings/{}/english-transcript.md", m.id);
         let mut block = format!(
             "=== Meeting {} ===\nTitle: {}\nTranscript file (read only): {path}\n",
@@ -251,11 +254,13 @@ fn build_blocks<'a>(
         if let Some(p) = &proj {
             block.push_str(&format!("Project: {p}\n"));
         }
+        block.push_str(m.summary_prompt_label());
+        block.push_str(m.freshness_prompt_label());
         block.push_str(&format!("Summary (JSON): {summary}\n"));
-        let n = block.chars().count() + 1;
-        if size + n > cap {
+        let remaining = cap.saturating_sub(ask_all::HEADER_RESERVE + size);
+        let Some(n) = ask_all::fit_block(&mut block, m, remaining) else {
             break;
-        }
+        };
         size += n;
         blocks.push(block);
         included.push(m);
@@ -297,8 +302,9 @@ fn context_rev(workspace_id: &str, scope_hash: &str, text: &str, meetings: &[&Me
     feed(text.as_bytes());
     for m in meetings {
         feed(m.id.as_bytes());
-        feed(m.summary_raw.as_bytes());
+        feed(m.selected_summary_raw().as_bytes());
         feed(m.transcript_raw.as_bytes());
+        feed(m.notes.as_bytes());
     }
     h.finalize().to_hex().to_string()
 }
