@@ -1350,8 +1350,11 @@ fn scan_catalog_with(
     let own_source = own_source_device(state);
     let (mut meetings, mut errors) =
         scan_sources_filtered(state, local, peers, &suppressed, skipped.as_deref_mut());
-    match super::meeting_parts::list(state) {
-        Ok(parts) => {
+    match super::meeting_parts::list_undamaged(state) {
+        Ok((parts, damaged)) => {
+            if damaged {
+                errors.push("Could not read meeting parts".into());
+            }
             meetings.retain(|m| {
                 m.device.is_some() || !parts.iter().any(|s| s.parts.iter().any(|p| p.id == m.id))
             });

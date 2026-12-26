@@ -1759,3 +1759,76 @@ restart_test!(
         );
     }
 );
+
+fn damaged_record() -> std::path::PathBuf {
+    let record = core::state_dir().join("local/meeting-parts/200000-2.json");
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(&record, "{").unwrap();
+    record
+}
+
+restart_test!(
+    a_damaged_meeting_does_not_stop_another_summary_after_restart,
+    {
+        use sidenote::core::meeting_completion::{self, NotesIntent, Stop};
+
+        let (_api, mut state) = restart_fixture();
+        let root = core::state_dir();
+        write_app_notes_config(&root);
+        manifest(ACTIVE, START, "transcribing");
+        parts::Meeting::begin(&root, ACTIVE, START).unwrap();
+        let stop = Stop {
+            aggregate_id: ACTIVE.into(),
+            part_id: ACTIVE.into(),
+            generation: 1,
+        };
+        meeting_completion::record_stop(&root, stop, NotesIntent::Generate, START + 30_000)
+            .unwrap()
+            .unwrap();
+        let damaged = damaged_record();
+
+        state.live_sync();
+
+        assert!(state.hex_has_finishing(ACTIVE));
+        assert!(!state.hex.stops_restore_failed);
+        assert_eq!(fs::read(&damaged).unwrap(), b"{");
+    }
+);
+
+restart_test!(
+    a_damaged_meeting_does_not_stop_another_from_being_restored,
+    {
+        let (_api, mut state) = restart_fixture();
+        let paused = paused_meeting(ACTIVE, START);
+        let damaged = damaged_record();
+
+        state.parts_sync();
+
+        let live = state
+            .live
+            .as_ref()
+            .expect("the readable meeting is restored");
+        assert_eq!(live.session.as_ref().unwrap().id, paused.id);
+        assert!(state.hex.parts_restore_checked);
+        assert_eq!(state.hex.error, Some("Could not read meeting parts."));
+        assert_eq!(fs::read(&damaged).unwrap(), b"{");
+    }
+);
+
+restart_test!(
+    a_damaged_meeting_does_not_stop_another_from_being_repaired,
+    {
+        let _scoped = crate::test_paths::scoped();
+        let (_api, mut state) = restart_fixture();
+        let folder = killed_part();
+        let damaged = damaged_record();
+
+        crate::ui::recording_end::close_lost_parts(&mut state);
+
+        assert!(!state.hex.repair_deferred);
+        let raw = fs::read(folder.join("manifest.json")).unwrap();
+        let repaired: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(repaired["status"], "complete");
+        assert_eq!(fs::read(&damaged).unwrap(), b"{");
+    }
+);

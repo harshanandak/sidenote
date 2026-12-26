@@ -3419,3 +3419,59 @@ fn a_start_never_borrows_the_process_of_another_start() {
     part(&hex, &own, 1_000, "complete");
     assert!(meeting.adopt_part(state, &hex, Some(&own), false).unwrap());
 }
+
+#[test]
+fn only_the_undamaged_list_skips_a_damaged_record() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    Meeting::begin(root, "100-1", 100).unwrap();
+    assert!(!list_undamaged(root).unwrap().1);
+    let record = path(root, "200-2").unwrap();
+    for content in [
+        "",
+        "{",
+        "[]",
+        r#"{"id":"300-3","parts":[],"phase":"Paused"}"#,
+    ] {
+        fs::write(&record, content).unwrap();
+        assert!(list(root).is_err(), "{content}");
+        let (meetings, damaged) = list_undamaged(root).unwrap();
+        assert!(damaged, "{content}");
+        assert_eq!(meetings.len(), 1);
+        assert_eq!(meetings[0].id, "100-1");
+        assert_eq!(fs::read_to_string(&record).unwrap(), content);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_record_another_program_holds_open_is_not_skipped() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    Meeting::begin(root, "100-1", 100).unwrap();
+    let _held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(path(root, "100-1").unwrap())
+        .unwrap();
+    assert!(list_undamaged(root).is_err());
+}
+
+#[test]
+fn a_damaged_record_leaves_other_joined_meetings_in_the_catalog() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let hex = root.join("hex");
+    let id = guard2_recording(root, &hex).id;
+    named_part(&hex, "100-1", "Alice", 20_400);
+    named_part(&hex, "200-2", "Bob", 0);
+    let mut ended = end_in_hex(root, &id, "200-2").unwrap().unwrap();
+    ended.prepare_notes(root, &hex).unwrap();
+    fs::write(path(root, "300-3").unwrap(), "{").unwrap();
+
+    let (meetings, errors) = crate::core::scan_catalog(root, &hex, &root.join("peers"));
+    let ids: Vec<_> = meetings.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, [id.as_str()]);
+    assert_eq!(errors, ["Could not read meeting parts"]);
+}
