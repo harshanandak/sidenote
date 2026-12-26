@@ -2089,11 +2089,9 @@ mod tests {
             "{texts:?}"
         );
         assert!(rt.find("regenerate-confirm").is_some());
-        let (x, y) = rt.find("regenerate-keep").unwrap();
-        rt.pointer_move(x, y);
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
+        rt.click("regenerate-keep");
         rt.settle_all();
+        rt.frame(0.0);
         assert!(rt.state.ai_notes.regenerate_confirm.is_none());
         assert!(rt.state.ai_notes.pending.is_none());
         assert!(rt.find("regenerate-dialog").is_none());
