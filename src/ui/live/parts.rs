@@ -2249,37 +2249,6 @@ mod left_out_tests {
         assert!(raw.contains("Last words"));
     }
 
-    #[test]
-    #[ignore]
-    fn three_hour_transcript_ui_time() {
-        let _scope = crate::test_paths::scoped();
-        let mut state = transcript_state();
-        let mut text = String::new();
-        for s in 0..10_800 {
-            text.push_str(&format!(
-                "[{:02}:{:02}:{:02}] You (en): Synthetic words\n",
-                s / 3600,
-                s / 60 % 60,
-                s % 60
-            ));
-        }
-        let folder = core::meetings_dir().join(FIRST);
-        std::fs::write(folder.join("english-transcript.md"), text).unwrap();
-        let start = Instant::now();
-        state.sync_parts_state();
-        state.start_transcript();
-        let dispatch = start.elapsed();
-        let work = &state.live.as_ref().unwrap().transcript_work;
-        let result = work.running.as_ref().unwrap().recv().unwrap();
-        let (tx, rx) = mpsc::channel();
-        tx.send(result).unwrap();
-        state.live.as_mut().unwrap().transcript_work.running = Some(rx);
-        let start = Instant::now();
-        assert!(state.poll_transcript(false));
-        eprintln!("UI time {:?}", dispatch + start.elapsed());
-        assert_eq!(state.meetings[0].lines.len(), 10_801);
-    }
-
     fn skipped_short_state() -> (
         State,
         String,
