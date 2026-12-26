@@ -75,8 +75,7 @@ pub(super) async fn authorize(
             .extensions()
             .get::<axum::extract::MatchedPath>()
             .is_some_and(|path| path.as_str() == super::routes::PIECE_PATH);
-    if upload && let Some(connection) = request.extensions().get::<super::events::Connection>()
-    {
+    if upload && let Some(connection) = request.extensions().get::<super::events::Connection>() {
         connection.upload(BODY_TIMEOUT + PROCESS_TIMEOUT);
     }
     let (parts, body) = request.into_parts();
