@@ -297,7 +297,7 @@ fn ask_settings_keep_the_meeting_and_shared_questions_apart() {
     state.open_connection_settings();
     assert!(state.on_hex());
     assert_eq!(state.question.text, "Shared question");
-    back(&mut state);
+    back(&mut state, &mut rune::Tx::default());
     assert_eq!(state.selected.as_deref(), Some("synthetic"));
     assert_eq!(state.question.text, "Meeting question");
     state.go_home();

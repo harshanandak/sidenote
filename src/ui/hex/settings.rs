@@ -84,7 +84,10 @@ struct ReturnTo {
     live: bool,
     meeting_tab: crate::ui::meeting::Tab,
     meeting_return: Option<crate::ui::MeetingReturn>,
+    scroll: Option<(OriginScroll, [f32; 2])>,
 }
+/// The scroll area Settings was opened from, and the tab it showed for a meeting.
+type OriginScroll = (&'static str, Option<crate::ui::meeting::Tab>);
 struct LinkedFrom {
     page: Page,
     tab: usize,
@@ -102,7 +105,32 @@ pub(super) fn remember_back(s: &mut State) {
         live: s.live_open,
         meeting_tab: s.meeting_tab,
         meeting_return: s.meeting_return.take(),
+        scroll: None,
     });
+}
+
+fn origin_scroll(s: &State) -> Option<OriginScroll> {
+    if s.page() != nav::Page::Meetings || s.on_live() {
+        return None;
+    }
+    if s.selected.is_none() {
+        return Some(("list-scroll", None));
+    }
+    let tab = crate::ui::meeting::main_tab(s, s.current()?);
+    Some(("meeting-scroll", Some(tab)))
+}
+
+/// Opens Settings with `open`, so Back returns to where the Notes list or meeting was scrolled.
+pub(in crate::ui) fn open_from_page(s: &mut State, tx: &mut Tx, open: impl FnOnce(&mut State)) {
+    let origin = origin_scroll(s);
+    open(s);
+    if let Some(origin) = origin {
+        tx.read_scroll_offset(origin.0, move |s: &mut State, pos, _| {
+            if let Some(back) = &mut s.hex.shell.back {
+                back.scroll = pos.map(|pos| (origin, pos.offset));
+            }
+        });
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -371,7 +399,7 @@ fn remember_tab(s: &mut State, page: Page, tab: usize) {
     }
 }
 
-fn back(s: &mut State) {
+fn back(s: &mut State, tx: &mut Tx) {
     let mut links = std::mem::take(&mut s.hex.shell.linked_from);
     if let Some(from) = links.pop() {
         navigate(s, from.page, from.tab);
@@ -420,6 +448,12 @@ fn back(s: &mut State) {
             }
         }
         s.refresh_list();
+        if let Some((origin, [x, y])) = dest.scroll
+            && origin_scroll(s) == Some(origin)
+        {
+            s.pending_scroll = None;
+            tx.scroll_to_instant(origin.0, x, y);
+        }
     }
 }
 
@@ -4051,7 +4085,7 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             s.hex.filter = TextEdit::default();
             tx.blur();
         } else {
-            back(s);
+            back(s, tx);
             tx.blur();
         }
         return true;

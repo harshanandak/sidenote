@@ -474,6 +474,10 @@ impl State {
             self.refresh_ai_notes();
         }
     }
+    /// [`Self::open_ai_notes`] from a page that Back should return to where it was scrolled.
+    pub(in crate::ui) fn open_ai_notes_from_page(&mut self, tx: &mut rune::Tx) {
+        super::hex::settings::open_from_page(self, tx, Self::open_ai_notes);
+    }
     pub fn notes_finished(&mut self, generation: u64, result: Result<Completion, String>) {
         if generation != self.ai_notes.generation {
             return;
@@ -1347,7 +1351,7 @@ pub fn setup_card(s: &State, p: Palette) -> Option<El> {
                 "today-notes-setup",
                 p,
             )
-            .on_press(|s: &mut State| s.open_ai_notes()),
+            .on_press(State::open_ai_notes_from_page),
         )
         .child(button("What is sent", "today-notes-privacy", p).on_press(
             |s: &mut State, tx: &mut rune::Tx| {
@@ -1359,8 +1363,10 @@ pub fn setup_card(s: &State, p: Palette) -> Option<El> {
                 if s.on_hex() {
                     super::hex::settings::follow_link_to(tx, open);
                 } else {
-                    s.open_hex();
-                    open(s);
+                    super::hex::settings::open_from_page(s, tx, |s| {
+                        s.open_hex();
+                        open(s);
+                    });
                 }
             },
         ));
