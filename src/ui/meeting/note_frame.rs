@@ -4,7 +4,8 @@ use crate::ui::{
     kit::tokens::{Size, Space},
     theme::{PAGE_TITLE, display},
     widgets::{
-        reading_screen_header, reading_screen_header_gutter, screen_header, screen_header_gutter,
+        reading_screen_header, reading_screen_header_gutter, screen_header_gutter,
+        screen_header_row,
     },
 };
 use rune::{El, col, row, text};
@@ -98,7 +99,7 @@ impl NoteFrame<'_> {
             (false, Some(overhang)) => {
                 screen_header_gutter(title, facts, vec![controls], overhang, p)
             }
-            (false, None) => screen_header(title, facts, vec![controls], p),
+            (false, None) => screen_header_row(title, facts, vec![controls], p),
         };
         let outer_extra = self
             .back_overhang

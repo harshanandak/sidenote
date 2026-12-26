@@ -19,7 +19,7 @@ use super::{
     roles,
     tasks::View as TasksView,
     theme::{self, Palette},
-    widgets::{ORDINARY_ASK_WIDTH, dot, pressable, screen_header, wide_page_shell},
+    widgets::{ORDINARY_ASK_WIDTH, dot, pressable, screen_header_row, wide_page_shell},
 };
 use rune::{El, TextEdit, Tx, col, row, text};
 use sidenote::core::{self, Meeting, TaskItem, ask_scope::AskScope};
@@ -1258,7 +1258,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         .gap(Space::X14)
         .pb((super::ask::FADE_CLEAR - band_height).max(0.0))
         .child(breadcrumb)
-        .child(screen_header(title_row, None, actions, p))
+        .child(screen_header_row(title_row, None, actions, p))
         .child(tabs)
         .child(tab_body);
 

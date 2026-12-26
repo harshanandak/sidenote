@@ -547,7 +547,7 @@
 
   "src/platform/user_runner.rs": "4b8c58b928f7731f10f4540f22f8356ccf3b220703978276b6bb5a9bc1b850b4",
 
-  "src/platform/windows.rs": "63b16d280bb459fa5fddf3b9414ced3005cda4dbeebf3842d1b03aa9a6da479f",
+  "src/platform/windows.rs": "3f885b89f3cb2589849d8bea39a4d10bfd9aad94ef3b1e9a53b055406b325243",
 
   "src/platform/windows/job_process.rs": "ebd7b1e2b7c307999510b4f31bb07a57c42ca6c9992b3d976e94af079148f249",
 

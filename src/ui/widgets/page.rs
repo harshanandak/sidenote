@@ -107,7 +107,17 @@ pub(in crate::ui) fn screen_header(
     actions: Vec<El>,
     p: Palette,
 ) -> El {
-    header(title, meta, actions, [4.0, 8.0, 14.0], 0.0, p)
+    header(title, meta, actions, [4.0, 8.0, 14.0], 0.0, true, p)
+}
+
+/// [`screen_header`] for a non-text container title such as a row, skipping text `.wrap()`.
+pub(in crate::ui) fn screen_header_row(
+    title: El,
+    meta: Option<El>,
+    actions: Vec<El>,
+    p: Palette,
+) -> El {
+    header(title, meta, actions, [4.0, 8.0, 14.0], 0.0, false, p)
 }
 
 /// [`screen_header`] whose box also owns a leading gutter of `gutter` points.
@@ -118,7 +128,7 @@ pub(in crate::ui) fn screen_header_gutter(
     gutter: f32,
     p: Palette,
 ) -> El {
-    header(title, meta, actions, [4.0, 8.0, 14.0], gutter, p)
+    header(title, meta, actions, [4.0, 8.0, 14.0], gutter, false, p)
 }
 
 pub(in crate::ui) fn reading_screen_header(
@@ -127,7 +137,7 @@ pub(in crate::ui) fn reading_screen_header(
     actions: Vec<El>,
     p: Palette,
 ) -> El {
-    header(title, meta, actions, [4.0, 14.0, 16.0], 0.0, p)
+    header(title, meta, actions, [4.0, 14.0, 16.0], 0.0, false, p)
 }
 
 /// [`reading_screen_header`] whose box also owns a leading gutter of `gutter` points.
@@ -138,11 +148,19 @@ pub(in crate::ui) fn reading_screen_header_gutter(
     gutter: f32,
     p: Palette,
 ) -> El {
-    header(title, meta, actions, [4.0, 14.0, 16.0], gutter, p)
+    header(title, meta, actions, [4.0, 14.0, 16.0], gutter, false, p)
 }
 
 pub(in crate::ui) fn home_screen_header(title: El, meta: El, p: Palette) -> El {
-    header(title, Some(meta), Vec::new(), [4.0, 8.0, 28.0], 0.0, p)
+    header(
+        title,
+        Some(meta),
+        Vec::new(),
+        [4.0, 8.0, 28.0],
+        0.0,
+        true,
+        p,
+    )
 }
 
 fn header(
@@ -151,9 +169,13 @@ fn header(
     actions: Vec<El>,
     [meta_gap, action_gap, body_gap]: [f32; 3],
     leading: f32,
+    wrap_title: bool,
     p: Palette,
 ) -> El {
-    let title = title.font(display(PAGE_TITLE).lh(32.0)).color(p.ink).wrap();
+    let mut title = title.font(display(PAGE_TITLE).lh(32.0)).color(p.ink);
+    if wrap_title {
+        title = title.wrap();
+    }
     let mut stack = col().key("screen-header").pb(body_gap);
     stack = if leading > 0.0 {
         stack.ml(-leading).pl(leading)
@@ -296,5 +318,31 @@ mod tests {
             assert!(rt.find("meta").is_none());
             assert_eq!(rect(&rt, "first-action")[1] - (title[1] + title[3]), 8.0);
         }
+    }
+
+    #[test]
+    fn screen_header_wraps_long_text_titles() {
+        let view = |_: &(), _: &mut rune::Cx<()>| {
+            screen_header(
+                text("A long sample page title that wraps onto a second line").key("title"),
+                None,
+                Vec::new(),
+                theme::palette(false),
+            )
+        };
+        let mut rt = Runtime::with_text(
+            (),
+            view,
+            (200.0, 200.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.frame(0.0);
+        let title = rt.presented("title").unwrap().0;
+        assert!(
+            title[3] > 32.0,
+            "expected wrapped title height > 32, got {}",
+            title[3]
+        );
     }
 }
