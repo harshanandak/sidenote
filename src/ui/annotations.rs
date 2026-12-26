@@ -471,6 +471,7 @@ pub enum Msg {
         can_record: bool,
     },
     Images {
+        selection: Arc<()>,
         folder: PathBuf,
         images: Vec<Result<Image, String>>,
         fingerprint: Option<String>,
@@ -1352,6 +1353,7 @@ impl State {
             let fingerprint = fingerprint
                 .filter(|f| media::source_fingerprint(&capture).ok().as_ref() == Some(f));
             let _ = sender.send(Event::Annotations(Msg::Images {
+                selection: selection.clone(),
                 folder: capture.folder.clone(),
                 images,
                 fingerprint,
@@ -1440,10 +1442,13 @@ impl State {
                 self.sync_meeting_step_selection();
             }
             Msg::Images {
+                selection,
                 folder,
                 images,
                 fingerprint,
-            } if self.annotations.selected.as_ref() == Some(&folder) => {
+            } if self.annotations.selected.as_ref() == Some(&folder)
+                && Arc::ptr_eq(&selection, &self.annotations.selection) =>
+            {
                 self.annotations.images = images;
                 self.annotations.source_fingerprint = fingerprint;
                 if self.annotations.notebooks.pending.is_some()
@@ -3879,6 +3884,26 @@ mod tests {
     }
 
     #[test]
+    fn missing_approved_frame_finishes_loading_without_losing_note_text() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = step_action_state(root.path(), false);
+        let (_, mut inputs, _) = annotations::notebook::synthetic(root.path(), 1).unwrap();
+        let mut input = inputs.pop().unwrap();
+        input.approved.folder = root.path().join("unavailable");
+        s.annotations.approved = Some(input.approved);
+        s.annotations.note = Some(input.note.clone());
+        let reads = file_reads::Scope::begin();
+        s.load_annotation_note_images();
+        assert!(s.annotations.pictures.note.is_some());
+        let reply = picture_reply(&s);
+        s.apply_annotations(reply);
+        assert_eq!(reads.stats().reads, 0);
+        assert!(s.annotations.pictures.note.is_none());
+        assert!(s.annotations.note_images.is_empty());
+        assert_eq!(s.annotations.note, Some(input.note));
+    }
+
+    #[test]
     fn notebook_images_validate_off_thread_and_report_changed_files() {
         let root = tempfile::tempdir().unwrap();
         let mut s = step_action_state(root.path(), false);
@@ -4239,6 +4264,7 @@ mod tests {
     fn deliver_images(s: &mut State) {
         let capture = s.annotations.captures[0].clone();
         s.apply_annotations(Msg::Images {
+            selection: s.annotations.selection.clone(),
             folder: capture.folder.clone(),
             images: images(&capture, Arc::new(|| {}), true),
             fingerprint: None,
@@ -4728,6 +4754,7 @@ mod tests {
                 mark_number: 0,
             });
             s.apply_annotations(Msg::Images {
+                selection: s.annotations.selection.clone(),
                 folder: chosen.folder.clone(),
                 images: images(&chosen, Arc::new(|| {}), true),
                 fingerprint: None,

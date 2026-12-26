@@ -905,12 +905,7 @@ fn note_page(s: &State, book: &Notebook, width: f32, p: Palette, mut page: El) -
         return page.child(roles::SMALL.wrap("Loading approved frames...", p.soft));
     };
     if let Err(e) = validation {
-        return page.child(error_state(
-            "This notebook note needs review",
-            &e.to_string(),
-            None,
-            p,
-        ));
+        return page.child(error_state("This notebook note needs review", e, None, p));
     }
     let reading = notebook::reading_value(doc);
     if !s.annotations.notebooks.editing.is_empty() {
