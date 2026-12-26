@@ -7678,6 +7678,7 @@ fn assert_destination(rt: &Runtime<State>, destination: &str) {
 fn navigation_snapshot(s: &State) -> Event {
     let options = s.refresh_options();
     Event::Refreshed(refresh::Result {
+        transcript: None,
         generation: core::mutation_generation(),
         options,
         data: Some(Box::new(refresh::Data::read(options))),
@@ -8150,6 +8151,7 @@ fn suppression_failure_during_ui_apply_retries_unchanged_catalog() {
     let options = state.refresh_options();
     let snapshot = || {
         Event::Refreshed(refresh::Result {
+            transcript: None,
             generation: core::mutation_generation(),
             options,
             data: Some(Box::new(refresh::Data::read(options))),

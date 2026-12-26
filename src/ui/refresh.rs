@@ -102,6 +102,7 @@ fn unused_search_candidates_do_not_drop_on_the_caller() {
         {
             let data = if stale {
                 *handle.slot.lock().unwrap() = Some(Result {
+                    transcript: None,
                     generation: u64::MAX,
                     options: Options::default(),
                     data: Some(Box::new(data)),
@@ -208,6 +209,45 @@ const EVERY: Duration = Duration::from_secs(10);
 const MEETINGS_EVERY: Duration = Duration::from_secs(1);
 const RECENT_MEETINGS: usize = 8;
 type Watched = [Option<String>; 2];
+
+pub(super) struct TranscriptRead {
+    meeting: String,
+    part: Option<String>,
+    generation: u64,
+    status: core::retranscribe::TranscriptStatus,
+}
+
+impl TranscriptRead {
+    fn read(
+        [meeting, part]: Watched,
+        generation: u64,
+        read: impl FnOnce(&str) -> core::retranscribe::TranscriptStatus,
+    ) -> Option<Self> {
+        let meeting = meeting?;
+        let status = read(&meeting);
+        Some(Self {
+            meeting,
+            part,
+            generation,
+            status,
+        })
+    }
+
+    pub(super) fn apply(self, state: &mut super::State) {
+        if state
+            .scan_tx
+            .as_ref()
+            .is_some_and(|handle| handle.watched.lock().unwrap().1 == self.generation)
+            && state
+                .current()
+                .is_some_and(|m| m.device.is_none() && m.id == self.meeting)
+            && super::hex::recording_id(state) == self.part
+        {
+            state.transcribe.status = Some((self.meeting, self.status));
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Options {
     pub check_date: Option<chrono::NaiveDate>,
@@ -394,6 +434,7 @@ pub(super) struct Data {
     pub check: Option<check::Refresh>,
 }
 pub(crate) struct Result {
+    pub(super) transcript: Option<TranscriptRead>,
     pub(super) generation: u64,
     pub(super) options: Options,
     pub(super) data: Option<Box<Data>>,
@@ -1006,7 +1047,7 @@ pub(super) struct Handle {
     partial_target: Arc<Mutex<Option<PartialTarget>>>,
     partial_slot: Arc<Mutex<Option<PartialUpdate>>>,
     dirty: Arc<AtomicBool>,
-    watched: Arc<Mutex<Watched>>,
+    watched: Arc<Mutex<(Watched, u64)>>,
     #[cfg(test)]
     company_read_requests: Arc<AtomicU64>,
 }
@@ -1025,9 +1066,11 @@ impl Handle {
     }
 
     pub(super) fn watch(&self, ids: [Option<&str>; 2]) {
-        let mut watched = self.watched.lock().unwrap();
+        let mut guard = self.watched.lock().unwrap();
+        let (watched, generation) = &mut *guard;
         for (current, id) in watched.iter_mut().zip(ids) {
             if current.as_deref() != id {
+                *generation = generation.wrapping_add(1);
                 *current = id.map(str::to_owned);
             }
         }
@@ -1455,6 +1498,26 @@ fn start_worker(
     watcher_source: WatcherSource,
     recover: impl FnOnce() + Send + 'static,
 ) -> Handle {
+    start_worker_with_reader(
+        waker,
+        initial,
+        ready,
+        roots,
+        watcher_source,
+        recover,
+        core::retranscribe::transcript_status,
+    )
+}
+
+fn start_worker_with_reader(
+    waker: Waker,
+    initial: Options,
+    ready: impl Fn() -> bool + Send + 'static,
+    roots: watch::Roots,
+    watcher_source: WatcherSource,
+    recover: impl FnOnce() + Send + 'static,
+    mut read_status: impl FnMut(&str) -> core::retranscribe::TranscriptStatus + Send + 'static,
+) -> Handle {
     let (tx, rx) = mpsc::channel();
     let tx = Arc::new(tx);
     let tx_weak = Arc::downgrade(&tx);
@@ -1490,7 +1553,7 @@ fn start_worker(
     let worker_partial_slot = partial_slot.clone();
     let dirty = Arc::new(AtomicBool::new(true));
     let worker_dirty = dirty.clone();
-    let watched = Arc::new(Mutex::new(Watched::default()));
+    let watched = Arc::new(Mutex::new((Watched::default(), 0_u64)));
     let worker_watched = watched.clone();
     std::thread::spawn(move || {
         let mut roots = roots;
@@ -1669,7 +1732,7 @@ fn start_worker(
             }
             let generation = core::mutation_generation();
             let force = worker_dirty.swap(false, Ordering::AcqRel);
-            let watched = worker_watched.lock().unwrap().clone();
+            let (watched, watch_generation) = worker_watched.lock().unwrap().clone();
             let mut changed = false;
             let mut temporary = false;
             {
@@ -1720,6 +1783,7 @@ fn start_worker(
             let shared = data.as_ref().and_then(|data| data.shared);
             if data.is_some() || requested || background_timer {
                 let result = Result {
+                    transcript: TranscriptRead::read(watched, watch_generation, &mut read_status),
                     generation,
                     options,
                     data,

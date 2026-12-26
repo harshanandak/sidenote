@@ -1729,6 +1729,7 @@ mod tests {
             data.meetings = s.meetings.clone();
             data.profile = None;
             s.apply_event(Event::Refreshed(crate::ui::refresh::Result {
+                transcript: None,
                 generation: crate::ui::mutation_generation(),
                 options,
                 data: Some(Box::new(data)),

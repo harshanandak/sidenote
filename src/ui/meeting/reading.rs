@@ -1853,6 +1853,7 @@ pub fn scene_publication(s: &mut State, home: bool) {
     .unwrap();
     let options = s.refresh_options();
     s.apply_event(crate::ui::Event::Refreshed(crate::ui::refresh::Result {
+        transcript: None,
         generation: core::mutation_generation(),
         options,
         data: Some(Box::new(crate::ui::refresh::Data::read(options))),
@@ -2507,6 +2508,7 @@ mod tests {
             data.notes_jobs
                 .insert(id.into(), serde_json::from_value(warning).unwrap());
             s.apply_event(crate::ui::Event::Refreshed(crate::ui::refresh::Result {
+                transcript: None,
                 generation: core::mutation_generation(),
                 options,
                 data: Some(Box::new(data)),
@@ -2923,6 +2925,7 @@ mod tests {
                 let options = s.refresh_options();
                 let data = Box::new(crate::ui::refresh::Data::read(options));
                 s.apply_event(crate::ui::Event::Refreshed(crate::ui::refresh::Result {
+                    transcript: None,
                     generation: core::mutation_generation(),
                     options,
                     data: Some(data),
@@ -3805,6 +3808,7 @@ mod tests {
             rt.update(|s, _| {
                 let options = s.refresh_options();
                 s.apply_event(crate::ui::Event::Refreshed(crate::ui::refresh::Result {
+                    transcript: None,
                     generation: core::mutation_generation(),
                     options,
                     data: Some(Box::new(crate::ui::refresh::Data::read(options))),
@@ -4755,6 +4759,7 @@ mod tests {
             let options = s.refresh_options();
             let data = refresh::Data::read(options);
             s.apply_event(Event::Refreshed(refresh::Result {
+                transcript: None,
                 generation: core::mutation_generation(),
                 options,
                 data: Some(Box::new(data)),
@@ -5057,6 +5062,7 @@ mod tests {
             let options = s.refresh_options();
             let data = Box::new(crate::ui::refresh::Data::read(options));
             s.apply_event(crate::ui::Event::Refreshed(crate::ui::refresh::Result {
+                transcript: None,
                 generation: core::mutation_generation(),
                 options,
                 data: Some(data),
@@ -6588,6 +6594,7 @@ mod tests {
             let options = s.refresh_options();
             let data = refresh::Data::read(options);
             s.apply_event(Event::Refreshed(refresh::Result {
+                transcript: None,
                 generation: core::mutation_generation(),
                 options,
                 data: Some(Box::new(data)),
