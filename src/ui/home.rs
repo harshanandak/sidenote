@@ -286,19 +286,32 @@ fn next_meeting(
         .child(copy)
 }
 
-fn today_section(meetings: &[Meeting], now: DateTime<Local>, p: Palette) -> Option<El> {
+fn meeting_section(
+    meetings: &[Meeting],
+    now: DateTime<Local>,
+    has_today: bool,
+    p: Palette,
+) -> Option<El> {
+    let today = now.date_naive();
+    let (date, prefix, heading) = if has_today {
+        (today, "home-today", "Today")
+    } else {
+        (today.succ_opt()?, "home-tomorrow", "Tomorrow")
+    };
     let mut entries: Vec<_> = meetings
         .iter()
         .filter_map(|m| m.started.map(|start| (start, m)))
-        .filter(|(start, _)| start.date_naive() == now.date_naive())
+        .filter(|(start, _)| start.date_naive() == date)
         .collect();
     if entries.is_empty() {
         return None;
     }
     entries.sort_by_key(|(start, _)| *start);
-    let next = entries.iter().position(|(start, _)| *start > now);
+    let next = entries
+        .iter()
+        .position(|(start, _)| has_today && *start > now);
     let rows = entries.into_iter().enumerate().map(|(index, (start, m))| {
-        let key = format!("home-today-{}", m.id);
+        let key = format!("{prefix}-{}", m.id);
         let (id, origin) = (m.id.clone(), key.clone());
         let open = move |s: &mut State, tx: &mut rune::Tx| {
             s.open_check_citation(&id, origin.clone(), tx);
@@ -329,7 +342,7 @@ fn today_section(meetings: &[Meeting], now: DateTime<Local>, p: Palette) -> Opti
         .el(p)
         .on_press(open)
     });
-    Some(section("home-today", "Today", None, p).children(rows))
+    Some(section(prefix, heading, None, p).children(rows))
 }
 
 /// Only free-form due text can be arbitrarily wide. Keep its full wording on the button.
@@ -727,7 +740,7 @@ fn active_projects(
     );
     for (e, _, detail) in rows {
         let id = e.id;
-        let dot = project_dot_color(e.color_token.as_deref(), true, p);
+        let dot = project_dot_color(e.color_token.as_deref(), &id, p);
         let row_el = HomeRow {
             key: format!("home-project-{id}"),
             label: None,
@@ -1197,7 +1210,7 @@ fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
                 };
                 let projects = s.config.features.projects && s.areas.has_projects_snapshot();
                 col().child(top).child(overview(
-                    today_section(&s.meetings, now, p),
+                    meeting_section(&s.meetings, now, meetings_today.0 > 0, p),
                     (on || !proposals.is_empty())
                         .then(|| needs_section(&needs, proposals, projects, today, p)),
                     right_sections,
@@ -1479,7 +1492,10 @@ mod tests {
                 let rect = |key| rt.presented(key).unwrap().0;
                 let (title, page) = (rect("people-title"), rect("people-page"));
                 assert!(title[0] >= page[0] && title[0] < page[0] + page[2]);
-                assert!(title[0] + title[2] <= rect("people-teams")[0]);
+                assert!(
+                    title[0] + title[2] <= page[0] + page[2]
+                        && title[1] + title[3] <= rect("people-grouping")[1]
+                );
                 let (x, y) = rt.find("nav-home").unwrap();
                 rt.pointer_move(x, y);
                 rt.pointer_down(x, y);
@@ -2120,6 +2136,106 @@ mod tests {
         rt.update(|s, _| s.config.features.daily_check = false);
         settle(&mut rt);
         assert!(rt.find("diary-timeline").is_none());
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn quiet_home_orders_and_opens_tomorrows_meetings() {
+        if in_parent("quiet_home_orders_and_opens_tomorrows_meetings") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut early = meeting(
+            root.path(),
+            TODAY.succ_opt().unwrap(),
+            r#"{"title":"Planning"}"#,
+        );
+        let mut late = early.clone();
+        late.id = "late".into();
+        late.started = early
+            .started
+            .map(|start| start + chrono::Duration::hours(1));
+        early.title = "Clinic kickoff planning ".repeat(20);
+        early.summary.people = vec!["Priya, Hana".into(); 30];
+        let key = format!("home-tomorrow-{}", early.id);
+        let mut s = State::new();
+        s.meetings = vec![late, early];
+        let mut rt = enter_overview(s);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("Tomorrow"))
+        );
+        assert!(rt.find("home-today").is_none());
+        assert!(rt.find("home-next").is_none());
+        let y = |k: &str| rt.presented(k).unwrap().0[1];
+        assert!(y(&key) < y("home-tomorrow-late"));
+        assert!(y("home-tomorrow-late") < y("home-needs-you"));
+        rt.update(|s, _| {
+            s.sidebar_open.set(false);
+        });
+        for width in [360.0, 1320.0] {
+            rt.set_viewport((width, 900.0), 1.0);
+            settle(&mut rt);
+            let row = rt.presented(&key).unwrap().0;
+            assert_eq!(row[3], 36.0);
+            let elements = rt.elements();
+            let path = &elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
+                .unwrap()
+                .path;
+            let mut count = 0;
+            for e in elements
+                .iter()
+                .filter(|e| !e.exiting && e.path.starts_with(path) && e.text.is_some())
+            {
+                count += 1;
+                assert!(
+                    e.rect[0] >= row[0] - 1.0 && e.rect[0] + e.rect[2] <= row[0] + row[2] + 1.0
+                );
+            }
+            assert_eq!(count, 3);
+        }
+        click(&mut rt, &key);
+        assert_eq!(
+            rt.state.selected.as_deref(),
+            Some(rt.state.meetings[1].id.as_str())
+        );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn home_meeting_section_follows_local_midnight_and_stops_at_tomorrow() {
+        if in_parent("home_meeting_section_follows_local_midnight_and_stops_at_tomorrow") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let tomorrow = TODAY.succ_opt().unwrap();
+        let summary = r#"{"title":"Planning"}"#;
+        let mut s = State::new();
+        s.meetings = vec![meeting(root.path(), tomorrow.succ_opt().unwrap(), summary)];
+        let mut rt = enter_overview(s);
+        assert!(rt.find("home-today").is_none());
+        assert!(rt.find("home-tomorrow").is_none());
+        let mut planning = meeting(root.path(), tomorrow, summary);
+        planning.id = "planning".into();
+        rt.update(|s, _| s.meetings.push(planning));
+        settle(&mut rt);
+        assert!(rt.find("home-tomorrow-planning").is_some());
+        let midnight = tomorrow
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_local_timezone(Local)
+            .unwrap();
+        for hour in [0, 18] {
+            NOW_OVERRIDE.set(Some(midnight + chrono::Duration::hours(hour)));
+            rt.update(|_, _| {});
+            settle(&mut rt);
+            assert!(rt.find("home-today-planning").is_some());
+            assert!(rt.find("home-tomorrow").is_none());
+        }
+        NOW_OVERRIDE.set(None);
         isolated_process::acknowledge_pass();
     }
 

@@ -230,6 +230,7 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
         line(None, "Speaker 1", "Check the labels."),
         line(None, "", "Bring a spare."),
         line(Some(60_000), "Guest", "Wrap up."),
+        line(Some(60_003), "Them", "Done."),
     ];
     assert_eq!(roles::COMPACT_READ.size, 13.0);
     for dark in [false, true] {
@@ -245,7 +246,8 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
         ] {
             assert!(rt.find(key).is_none(), "unexpected {key}");
         }
-        assert!(element(&rt, "transcript-time-toggle").rect[3] <= 28.0);
+        assert!(rt.find("transcript-time-toggle").is_none());
+        assert!(element(&rt, "transcript-counts").rect[3] <= 28.0);
         for key in [
             "transcript-top-rule",
             "transcript-bottom-rule",
@@ -293,7 +295,7 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
         }
         assert_eq!(
             element(&rt, "line-1/transcript-speaker").text_color,
-            Some(p.ink)
+            Some(p.people[5])
         );
         assert_eq!(
             element(&rt, "line-2/transcript-speaker").text_color,
@@ -308,6 +310,9 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
 #[test]
 fn person_keeps_same_colour_across_meetings_with_different_speaking_order() {
     let p = theme::palette(false);
+    assert_ne!(person_color("You", p), person_color("Them", p));
+    assert_eq!(person_color("Me", p), person_color("You", p));
+    assert_eq!(person_color(" them ", p), person_color("Them", p));
     let first = [
         line(Some(10), "Ravi Kumar", "Hello."),
         line(Some(20), "Priya Nair", "Hi."),
@@ -331,7 +336,7 @@ fn person_keeps_same_colour_across_meetings_with_different_speaking_order() {
         fill_a,
         mix_over(p.bg, person_color(&second[1].who, p), AVATAR_TINT)
     );
-    assert_eq!(person_color("You", p), p.ink);
+    assert_eq!(person_color("You", p), p.people[5]);
     let voices: Vec<_> = (1..=p.people.len())
         .map(|n| person_color(&format!("Speaker {n}"), p))
         .collect();
@@ -339,7 +344,7 @@ fn person_keeps_same_colour_across_meetings_with_different_speaking_order() {
     assert_eq!(person_color("speaker_2", p), voices[1]);
     assert_eq!(person_color("Speaker", p), p.soft);
     assert_eq!(person_color("Speaker A", p), p.soft);
-    assert_eq!(person_color("Them", p), p.soft);
+    assert_eq!(person_color("Them", p), p.people[4]);
 }
 
 #[test]
@@ -651,5 +656,74 @@ fn meeting_ask_timestamp_returns_to_the_answer() {
     assert!(rt.state.back.is_none());
     assert_eq!(rt.state.pending_thread.as_ref().unwrap().key, "msg-0");
     assert!(element(&rt, "msg-0").visible[3] > 0.0);
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn transcript_time_menu_requires_times_and_returns_focus() {
+    if isolated() {
+        return;
+    }
+    let trigger = format!("more-meeting-{ID}-button");
+    let item = "transcript-time-toggle";
+    for dark in [false, true] {
+        for width in [360.0, 1320.0] {
+            let size = (width, 820.0);
+            let mut untimed = page(vec![line(None, "Guide", "Ready.")], size, dark);
+            press(&mut untimed, &trigger);
+            assert!(element(&untimed, &format!("more-meeting-{ID}-menu")).visible[3] > 0.0);
+            assert!(untimed.find(item).is_none());
+            for keyboard in [false, true] {
+                let mut rt = page(vec![line(Some(6), "Guide", "Ready.")], size, dark);
+                assert_fully_visible(&element(&rt, "transcript-counts"), "counts");
+                for cancel in [true, false] {
+                    assert!(rt.find("transcript-jump").is_none());
+                    for key in [trigger.as_str(), item] {
+                        assert_fully_visible(&element(&rt, key), key);
+                        if keyboard {
+                            rt.update(|_, tx| tx.focus(key, true));
+                            settle(&mut rt);
+                            assert!(element(&rt, key).focused);
+                            rt.key(Key::Enter.into());
+                            settle(&mut rt);
+                        } else {
+                            press(&mut rt, key);
+                        }
+                    }
+                    let field = element(&rt, "transcript-jump");
+                    assert_fully_visible(&field, "time field");
+                    let editor_focused = |rt: &Runtime<State>| {
+                        let prefix = format!("{}/", element(rt, "transcript-jump").path);
+                        rt.state.transcript_jump.focused
+                            && rt.elements().iter().any(|e| {
+                                !e.exiting
+                                    && e.focused
+                                    && e.path.starts_with(&prefix)
+                                    && e.label.as_deref() == Some("Go to a time")
+                            })
+                    };
+                    assert!(editor_focused(&rt));
+                    if cancel {
+                        rt.key(Key::Escape.into());
+                    } else {
+                        for ch in "0:09".chars() {
+                            rt.key(Key::Text(ch.to_string()).into());
+                        }
+                        rt.key(Key::Enter.into());
+                        settle(&mut rt);
+                        assert_eq!(rt.state.notice.as_deref(), Some(JUMP_NOTICE));
+                        assert!(editor_focused(&rt));
+                        rt.key(Key::Backspace.into());
+                        rt.key(Key::Text("6".into()).into());
+                        rt.key(Key::Enter.into());
+                    }
+                    settle(&mut rt);
+                    assert_eq!(rt.state.highlight, (!cancel).then_some(0));
+                    assert!(rt.find("transcript-jump").is_none());
+                    assert!(element(&rt, &trigger).focused);
+                }
+            }
+        }
+    }
     isolated_process::acknowledge_pass();
 }

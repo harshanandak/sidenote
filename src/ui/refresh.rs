@@ -19,6 +19,86 @@ use std::{
     },
     time::{Duration, Instant, SystemTime},
 };
+#[cfg(test)]
+thread_local! {
+    static RAW_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Scans replace raw text as a unit. A live transcript edit replaces the parsed
+/// lines too, invalidating the stamp. The notes editor invalidates its row on save.
+#[derive(Default)]
+pub(super) struct TextStamps(HashMap<String, TextStamp>);
+
+struct TextStamp {
+    hash: blake3::Hash,
+    lines: std::sync::Weak<[core::Line]>,
+}
+
+impl TextStamps {
+    pub(super) fn invalidate(&mut self, id: &str) {
+        self.0.remove(id);
+    }
+
+    pub(super) fn read(meetings: &[Meeting]) -> Self {
+        Self(
+            meetings
+                .iter()
+                .map(|m| {
+                    let mut hash = blake3::Hasher::new();
+                    for text in [&m.summary_raw, &m.draft_raw, &m.transcript_raw, &m.notes] {
+                        hash.update(&text.len().to_le_bytes());
+                        hash.update(text.as_bytes());
+                    }
+                    (
+                        m.id.clone(),
+                        TextStamp {
+                            hash: hash.finalize(),
+                            lines: Arc::downgrade(&m.lines),
+                        },
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    fn get(&self, m: &Meeting) -> Option<blake3::Hash> {
+        let stamp = self.0.get(&m.id)?;
+        Arc::ptr_eq(&stamp.lines.upgrade()?, &m.lines).then_some(stamp.hash)
+    }
+
+    pub(super) fn same(&self, old: &[Meeting], incoming: &mut Self, new: &[Meeting]) -> bool {
+        let same = old.len() == new.len()
+            && old.iter().zip(new).all(|(x, y)| {
+                x.id == y.id
+                    && x.folder == y.folder
+                    && x.device == y.device
+                    && x.started == y.started
+                    && x.title == y.title
+                    && x.minutes == y.minutes
+                    && x.routed_revision == y.routed_revision
+                    && match (self.get(x), incoming.get(y)) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => {
+                            #[cfg(test)]
+                            RAW_COMPARISONS.with(|count| count.set(count.get() + 1));
+                            x.summary_raw == y.summary_raw
+                                && x.draft_raw == y.draft_raw
+                                && x.transcript_raw == y.transcript_raw
+                                && x.notes == y.notes
+                        }
+                    }
+            });
+        if same {
+            for m in old {
+                if let Some(stamp) = incoming.0.get_mut(&m.id) {
+                    stamp.lines = Arc::downgrade(&m.lines);
+                }
+            }
+        }
+        same
+    }
+}
+
 static FIRST_FRAME: AtomicBool = AtomicBool::new(false);
 /// The first refresh of a launch preview runs while the window is still being created.
 static LAUNCHING: AtomicBool = AtomicBool::new(false);
@@ -102,6 +182,7 @@ fn unused_search_candidates_do_not_drop_on_the_caller() {
         {
             let data = if stale {
                 *handle.slot.lock().unwrap() = Some(Result {
+                    transcript: None,
                     generation: u64::MAX,
                     options: Options::default(),
                     data: Some(Box::new(data)),
@@ -208,6 +289,45 @@ const EVERY: Duration = Duration::from_secs(10);
 const MEETINGS_EVERY: Duration = Duration::from_secs(1);
 const RECENT_MEETINGS: usize = 8;
 type Watched = [Option<String>; 2];
+
+pub(super) struct TranscriptRead {
+    meeting: String,
+    part: Option<String>,
+    generation: u64,
+    status: core::retranscribe::TranscriptStatus,
+}
+
+impl TranscriptRead {
+    fn read(
+        [meeting, part]: Watched,
+        generation: u64,
+        read: impl FnOnce(&str) -> core::retranscribe::TranscriptStatus,
+    ) -> Option<Self> {
+        let meeting = meeting?;
+        let status = read(&meeting);
+        Some(Self {
+            meeting,
+            part,
+            generation,
+            status,
+        })
+    }
+
+    pub(super) fn apply(self, state: &mut super::State) {
+        if state
+            .scan_tx
+            .as_ref()
+            .is_some_and(|handle| handle.watched.lock().unwrap().1 == self.generation)
+            && state
+                .current()
+                .is_some_and(|m| m.device.is_none() && m.id == self.meeting)
+            && super::hex::recording_id(state) == self.part
+        {
+            state.transcribe.status = Some((self.meeting, self.status));
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Options {
     pub check_date: Option<chrono::NaiveDate>,
@@ -373,6 +493,7 @@ impl HubResult {
 
 pub(super) struct Data {
     pub meetings: Vec<Meeting>,
+    pub text_stamps: TextStamps,
     pub note_catalog_read: Option<NoteCatalogRead>,
     // Candidate for these exact rows. The receiver must check the catalog after retention/deletion.
     pub search_index: Option<SearchCandidate>,
@@ -394,6 +515,7 @@ pub(super) struct Data {
     pub check: Option<check::Refresh>,
 }
 pub(crate) struct Result {
+    pub(super) transcript: Option<TranscriptRead>,
     pub(super) generation: u64,
     pub(super) options: Options,
     pub(super) data: Option<Box<Data>>,
@@ -598,12 +720,16 @@ impl Data {
             .chain(orgs.iter().flat_map(|o| o.orgs.keys()))
             .map(|id| core::company_ask_key(id))
             .collect();
-        let saved = meetings
-            .iter()
-            .map(|m| m.id.as_str())
-            .chain(std::iter::once(core::ALL_KEY))
-            .chain(company_threads.iter().map(String::as_str))
-            .filter_map(|id| loaded(saved_store.load(id)).map(|s| (id.to_string(), s)))
+        let saved = saved_store
+            .load_many(
+                meetings
+                    .iter()
+                    .map(|m| m.id.as_str())
+                    .chain(std::iter::once(core::ALL_KEY))
+                    .chain(company_threads.iter().map(String::as_str)),
+            )
+            .into_iter()
+            .filter_map(|(id, result)| loaded(result).map(|s| (id.to_string(), s)))
             .collect();
         let profile = loaded(core::relay_preview::profile(&store.root));
         let projects = loaded(store.load_projects());
@@ -636,6 +762,7 @@ impl Data {
                 &core::meetings_dir(),
                 chrono::Utc::now().timestamp_millis(),
             ),
+            text_stamps: TextStamps::read(&meetings),
             meetings,
             note_catalog_read,
             search_index: None,
@@ -655,15 +782,45 @@ impl Data {
             profile,
             check,
         };
+        let draft_entries =
+            match core::file_reads::entries(&core::state_dir().join("local/draft-summaries")) {
+                Ok(entries) => Some(entries),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+                Err(_) => None,
+            };
         drop(scope);
-        for meeting in &data.meetings {
-            if meeting.has_summary()
-                && meeting
-                    .folder
-                    .parent()
-                    .is_some_and(|p| p == core::meetings_dir())
-            {
-                core::notes::draft::discard_final(&core::state_dir(), &meeting.folder, &meeting.id);
+        if draft_entries
+            .as_ref()
+            .is_none_or(|entries| !entries.is_empty())
+        {
+            for meeting in &data.meetings {
+                if meeting.has_summary()
+                    && meeting
+                        .folder
+                        .parent()
+                        .is_some_and(|p| p == core::meetings_dir())
+                    && draft_entries.as_ref().is_none_or(|entries| {
+                        let expected = format!("{}.json", meeting.id);
+                        entries.iter().any(|e| {
+                            #[cfg(windows)]
+                            {
+                                e.file_name()
+                                    .to_string_lossy()
+                                    .eq_ignore_ascii_case(&expected)
+                            }
+                            #[cfg(not(windows))]
+                            {
+                                e.file_name() == expected.as_str()
+                            }
+                        })
+                    })
+                {
+                    core::notes::draft::discard_final(
+                        &core::state_dir(),
+                        &meeting.folder,
+                        &meeting.id,
+                    );
+                }
             }
         }
         data
@@ -972,7 +1129,7 @@ pub(super) struct Handle {
     partial_target: Arc<Mutex<Option<PartialTarget>>>,
     partial_slot: Arc<Mutex<Option<PartialUpdate>>>,
     dirty: Arc<AtomicBool>,
-    watched: Arc<Mutex<Watched>>,
+    watched: Arc<Mutex<(Watched, u64)>>,
     #[cfg(test)]
     company_read_requests: Arc<AtomicU64>,
 }
@@ -990,10 +1147,18 @@ impl Handle {
         self.partial_slot.lock().unwrap().take()
     }
 
+    /// A new selection can return to the same meeting between two frame polls.
+    pub(super) fn invalidate_transcript(&self) {
+        let mut guard = self.watched.lock().unwrap();
+        guard.1 = guard.1.wrapping_add(1);
+    }
+
     pub(super) fn watch(&self, ids: [Option<&str>; 2]) {
-        let mut watched = self.watched.lock().unwrap();
+        let mut guard = self.watched.lock().unwrap();
+        let (watched, generation) = &mut *guard;
         for (current, id) in watched.iter_mut().zip(ids) {
             if current.as_deref() != id {
+                *generation = generation.wrapping_add(1);
                 *current = id.map(str::to_owned);
             }
         }
@@ -1195,6 +1360,7 @@ fn read_caught_with(read: impl FnOnce() -> Data + std::panic::UnwindSafe) -> (Da
                     short_recordings: None,
                     meetings: vec![],
                     note_catalog_read: None,
+                    text_stamps: Default::default(),
                     search_index: None,
                     notes_jobs: Default::default(),
                     retained: vec![core::meetings_dir(), core::peers_dir()],
@@ -1421,6 +1587,26 @@ fn start_worker(
     watcher_source: WatcherSource,
     recover: impl FnOnce() + Send + 'static,
 ) -> Handle {
+    start_worker_with_reader(
+        waker,
+        initial,
+        ready,
+        roots,
+        watcher_source,
+        recover,
+        core::retranscribe::transcript_status,
+    )
+}
+
+fn start_worker_with_reader(
+    waker: Waker,
+    initial: Options,
+    ready: impl Fn() -> bool + Send + 'static,
+    roots: watch::Roots,
+    watcher_source: WatcherSource,
+    recover: impl FnOnce() + Send + 'static,
+    mut read_status: impl FnMut(&str) -> core::retranscribe::TranscriptStatus + Send + 'static,
+) -> Handle {
     let (tx, rx) = mpsc::channel();
     let tx = Arc::new(tx);
     let tx_weak = Arc::downgrade(&tx);
@@ -1456,7 +1642,7 @@ fn start_worker(
     let worker_partial_slot = partial_slot.clone();
     let dirty = Arc::new(AtomicBool::new(true));
     let worker_dirty = dirty.clone();
-    let watched = Arc::new(Mutex::new(Watched::default()));
+    let watched = Arc::new(Mutex::new((Watched::default(), 0_u64)));
     let worker_watched = watched.clone();
     std::thread::spawn(move || {
         let mut roots = roots;
@@ -1635,28 +1821,31 @@ fn start_worker(
             }
             let generation = core::mutation_generation();
             let force = worker_dirty.swap(false, Ordering::AcqRel);
-            let watched = worker_watched.lock().unwrap().clone();
+            let (watched, watch_generation) = worker_watched.lock().unwrap().clone();
             let mut changed = false;
             let mut temporary = false;
-            if scan_meetings {
-                let meetings = meeting_metadata_in(&roots.state, &roots.meetings, &watched);
-                changed |= previous_meetings.as_ref() != Some(&meetings);
-                temporary |= meetings.temporary;
-                previous_meetings = Some(meetings);
+            {
+                let _meta_scope = core::file_reads::Scope::begin();
+                if scan_meetings {
+                    let meetings = meeting_metadata_in(&roots.state, &roots.meetings, &watched);
+                    changed |= previous_meetings.as_ref() != Some(&meetings);
+                    temporary |= meetings.temporary;
+                    previous_meetings = Some(meetings);
+                }
+                if scan_background {
+                    let background = background_metadata_in(
+                        &roots.state,
+                        &roots.meetings,
+                        &roots.peers,
+                        &roots.captures,
+                    );
+                    changed |= previous_background.as_ref() != Some(&background);
+                    temporary |= background.temporary;
+                    previous_background = Some(background);
+                }
+                #[cfg(test)]
+                worker_metadata_scans.fetch_add(1, Ordering::AcqRel);
             }
-            if scan_background {
-                let background = background_metadata_in(
-                    &roots.state,
-                    &roots.meetings,
-                    &roots.peers,
-                    &roots.captures,
-                );
-                changed |= previous_background.as_ref() != Some(&background);
-                temporary |= background.temporary;
-                previous_background = Some(background);
-            }
-            #[cfg(test)]
-            worker_metadata_scans.fetch_add(1, Ordering::AcqRel);
             let mut scan_failure = None;
             let data = if refresh_needed(force, changed, &retry) {
                 startup::observe(startup::REFRESH_READ_BEGIN, Instant::now());
@@ -1683,6 +1872,7 @@ fn start_worker(
             let shared = data.as_ref().and_then(|data| data.shared);
             if data.is_some() || requested || background_timer {
                 let result = Result {
+                    transcript: TranscriptRead::read(watched, watch_generation, &mut read_status),
                     generation,
                     options,
                     data,
@@ -2154,6 +2344,79 @@ mod worker_tests {
             handle.metadata_scans(),
             before + 1,
             "a filesystem burst was not coalesced into one worker scan"
+        );
+    }
+
+    #[test]
+    fn change_written_without_watcher_after_initial_read_is_detected() {
+        fn write_meeting(meetings_root: &Path, id: &str, title: &str) {
+            let folder = meetings_root.join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                folder.join("manifest.json"),
+                format!(r#"{{"title":"{title}","status":"complete"}}"#),
+            )
+            .unwrap();
+            std::fs::write(
+                folder.join("english-summary.json"),
+                format!(r#"{{"title":"{title}"}}"#),
+            )
+            .unwrap();
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(temp.path());
+        write_meeting(&roots.meetings, "1793955600001-1", "Before launch");
+
+        let injected = Arc::new(AtomicBool::new(false));
+        let injected_waker = injected.clone();
+        let meetings_for_waker = roots.meetings.clone();
+        let scoped_roots = roots.clone();
+        let ready_gate = Arc::new(AtomicBool::new(false));
+        let worker_ready = ready_gate.clone();
+
+        let handle = start_worker(
+            Arc::new(move || {
+                if !injected_waker.swap(true, Ordering::AcqRel) {
+                    write_meeting(&meetings_for_waker, "1793955600002-1", "During gap");
+                }
+            }),
+            options(),
+            move || worker_ready.load(Ordering::Acquire),
+            roots.clone(),
+            WatcherSource::Fail,
+            move || {
+                core::set_test_scoped_paths((
+                    Some(scoped_roots.state.clone()),
+                    Some(scoped_roots.meetings.clone()),
+                    Some(scoped_roots.peers.clone()),
+                ));
+            },
+        );
+        ready_gate.store(true, Ordering::Release);
+        handle.request(options());
+
+        wait_for_completed_scans(&handle, 1, Duration::from_secs(10));
+        assert!(injected.load(Ordering::Acquire));
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut latest_ids = Vec::new();
+        while Instant::now() < deadline {
+            if let Some(result) = handle.take()
+                && let Some(data) = result.data
+            {
+                latest_ids = data.meetings.iter().map(|m| m.id.clone()).collect();
+                latest_ids.sort_unstable();
+                if latest_ids == ["1793955600001-1", "1793955600002-1"] {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            latest_ids,
+            ["1793955600001-1", "1793955600002-1"],
+            "change written without watcher after initial read was missed"
         );
     }
 

@@ -161,6 +161,50 @@ pub fn menu_separator(p: Palette) -> El {
     super::kit::menu::menu_separator(p)
 }
 
+pub(super) fn scope_list_row(
+    name: String,
+    kind: &str,
+    date: Option<&str>,
+    icon: &'static Icon,
+    selected: bool,
+    ink: Color,
+    p: Palette,
+) -> El {
+    use super::kit::tokens::{Radius, Space};
+    let role = if selected {
+        roles::COMPACT_SECTION
+    } else {
+        roles::COMPACT_SECTION.regular()
+    };
+    let title = role.line(&name, ink).help_when_truncated(&name);
+    let content = if let Some(date) = date {
+        col()
+            .gap(Space::X1)
+            .child(title)
+            .child(roles::META.line(format!("{kind} · {date}"), p.faint))
+    } else {
+        title
+    };
+    pressable(
+        row()
+            .w_full()
+            .h(Space::X32)
+            .items_center()
+            .px(Space::X10)
+            .gap(Space::X10)
+            .child(icons::draw(icon, icons::ROW, p.soft).a11y_hidden())
+            .child(content.grow(1.0).shrink().min_w(Space::X0).a11y_hidden())
+            .children(
+                (date.is_none() && !kind.is_empty())
+                    .then(|| roles::META.line(kind, p.faint).a11y_hidden()),
+            ),
+    )
+    .role("option")
+    .checked(selected)
+    .radius(Radius::ROW)
+    .hover(p.chip)
+}
+
 pub fn menu_row(
     name: impl Into<String>,
     p: Palette,

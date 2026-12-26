@@ -380,6 +380,16 @@ const OLIVE_CHARCOAL_SIDE: &str = "#252820";
 const OLIVE_CHARCOAL_LINE: &str = "#3f4337";
 
 fn olive(dark: bool) -> MeaningTokens {
+    let mut tokens = olive_base(dark);
+    if dark {
+        tokens.page.text.primary = hex("#f0f2ea");
+        tokens.page.text.body = hex("#e0e2d6");
+        tokens.page.text.secondary = hex("#b7baab");
+    }
+    tokens
+}
+
+fn olive_base(dark: bool) -> MeaningTokens {
     let pick = |light, night| hex(if dark { night } else { light });
     let base = classic::meaning(dark);
     let accent = pick("#55682a", "#b7ce64");
@@ -564,7 +574,7 @@ struct BenchmarkColors {
 }
 
 fn light_benchmark_theme(c: BenchmarkColors) -> MeaningTokens {
-    let base = olive(false);
+    let base = olive_base(false);
     let accent = hex(c.accent);
     let white = hex("#ffffff");
     let page = SurfaceTokens {
@@ -616,7 +626,7 @@ fn light_benchmark_theme(c: BenchmarkColors) -> MeaningTokens {
 }
 
 fn dark_benchmark_theme(c: BenchmarkColors) -> MeaningTokens {
-    let base = olive(true);
+    let base = olive_base(true);
     let accent = hex(c.accent);
     let ink_on_accent = hex("#14180d");
     let line = hex(c.line);
@@ -1042,6 +1052,21 @@ fn search_readable(rgb: [u8; 3], target: u8, bg: Color, min_ratio: f32) -> Optio
 /// The least contrast a small mark needs against what it sits on.
 const MIN_MARKER_CONTRAST: f32 = 3.0;
 
+pub(super) fn sidebar_marker(ink: Color, selected: bool, p: Palette) -> Color {
+    let rgb = color_to_rgb(ink);
+    let fill = if selected { p.sel } else { p.side };
+    let normal = nearest_readable_rgb(rgb, fill, MIN_MARKER_CONTRAST).map_or(ink, accent_color);
+    if selected || contrast_ratio(normal, p.chip) >= MIN_MARKER_CONTRAST {
+        return normal;
+    }
+    [0, 255]
+        .into_iter()
+        .filter_map(|target| search_readable(rgb, target, p.chip, MIN_MARKER_CONTRAST))
+        .filter(|(_, candidate)| text_contrast_ratio(*candidate, fill) >= MIN_MARKER_CONTRAST)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map_or(normal, |(_, candidate)| accent_color(candidate))
+}
+
 pub fn nearest_readable_rgb(rgb: [u8; 3], bg: Color, min_ratio: f32) -> Option<[u8; 3]> {
     if contrast_ratio(accent_color(rgb), bg) >= min_ratio {
         return Some(rgb);
@@ -1302,7 +1327,8 @@ pub(super) fn preset_palettes(
     dark: bool,
 ) -> PresetPalettes {
     let constructor: PresetConstructor = match preset {
-        ThemePreset::Olive | ThemePreset::Custom => olive,
+        ThemePreset::Olive => olive,
+        ThemePreset::Custom => olive_base,
         ThemePreset::Lime => lime,
         ThemePreset::RoseClay => rose_clay,
     };
@@ -1558,6 +1584,30 @@ pub fn display(size: f32) -> TextStyle {
     TextStyle::new(size, 400.0)
         .family(title_font_family(active_title_font()))
         .lh(line_height)
+}
+
+#[cfg(test)]
+pub(super) fn builtin_palettes() -> impl Iterator<Item = (Palette, Palette)> {
+    let light = [
+        LightTheme::Olive,
+        LightTheme::OliveSoft,
+        LightTheme::Sage,
+        LightTheme::Lime,
+        LightTheme::Rose,
+    ]
+    .map(|t| (false, t, DarkTheme::default()));
+    let dark = [
+        DarkTheme::OliveCharcoal,
+        DarkTheme::OliveLayers,
+        DarkTheme::Charcoal,
+        DarkTheme::Lime,
+        DarkTheme::Rose,
+    ]
+    .map(|t| (true, LightTheme::default(), t));
+    light.into_iter().chain(dark).map(|(dark, light, night)| {
+        let page = palette_for(dark, light, night);
+        (page, sidebar_palette_for(dark, light, night, page))
+    })
 }
 
 #[cfg(test)]
@@ -2047,6 +2097,32 @@ mod token_tests {
                 assert_eq!(actual, expected, "{name}, dark={dark}");
             }
         }
+    }
+
+    #[test]
+    fn olive_text_colours_resolve_independently() {
+        let text = |p: Palette| [p.ink, p.body, p.soft, p.faint, p.link.unwrap()];
+        let light = LightTheme::Olive;
+        let dark = DarkTheme::OliveCharcoal;
+        let page = palette_for(true, light, dark);
+        assert_eq!(
+            text(page),
+            ["#f0f2ea", "#e0e2d6", "#b7baab", "#a7a890", "#b8cf6c"].map(hex)
+        );
+        assert_eq!(
+            text(palette_for(true, light, DarkTheme::OliveLayers)),
+            ["#f0f2e8", "#e0e3d3", "#b8bda7", "#a3a992", "#b4cc62"].map(hex)
+        );
+        assert_eq!(
+            text(palette_for(false, light, dark)),
+            ["#1f2118", "#3b3d31", "#4f5143", "#5f6152", "#55682a"].map(hex)
+        );
+        let original = ["#eef0e6", "#d3d7c6", "#b3b8a2", "#a7a890", "#b8cf6c"].map(hex);
+        assert_eq!(text(sidebar_palette_for(true, light, dark, page)), original);
+        assert_eq!(
+            text(preset_palettes(ThemePreset::Custom, None, true).page),
+            original
+        );
     }
 
     #[test]
@@ -2819,6 +2895,47 @@ mod type_and_contrast_tests {
                 for fill in [p.side, p.chip, p.sel] {
                     let contrast = ratio(ink, fill);
                     assert!(contrast >= 4.5, "dark={dark}: {contrast:.2}:1");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn project_markers_stay_visible_on_every_sidebar_row() {
+        use crate::ui::projects_page::project_dot_color;
+
+        let olive = sidebar_palette(false, palette(false));
+        assert_eq!(
+            sidebar_marker(
+                project_dot_color(Some("green"), "alpha", olive),
+                false,
+                olive
+            ),
+            hex("#7f9a3c")
+        );
+        for (_, p) in builtin_palettes() {
+            for token in [
+                Some("green"),
+                Some("amber"),
+                Some("red"),
+                Some("blue"),
+                None,
+            ] {
+                let ink = project_dot_color(token, "alpha", p);
+                let normal = sidebar_marker(ink, false, p);
+                let selected = sidebar_marker(ink, true, p);
+                assert!(contrast_ratio(normal, p.side) >= 3.0);
+                assert!(contrast_ratio(normal, p.chip) >= 3.0);
+                assert!(contrast_ratio(selected, p.sel) >= 3.0);
+                for side in [ink, Color::WHITE, Color::BLACK] {
+                    let custom = Palette {
+                        side,
+                        chip: mix(side, p.ink, 0.08),
+                        ..p
+                    };
+                    let marker = sidebar_marker(ink, false, custom);
+                    assert!(contrast_ratio(marker, side) >= 3.0);
+                    assert!(contrast_ratio(marker, custom.chip) >= 3.0);
                 }
             }
         }

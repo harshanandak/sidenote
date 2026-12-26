@@ -357,6 +357,8 @@ pub struct Live {
     recovery_in_flight: bool,
     audio_recovered_part: Option<String>,
     parts_checked: Option<Instant>,
+    progress: parts::ProgressWriter,
+    transcript_work: parts::TranscriptWork,
     adopted_duration: Option<AdoptedDuration>,
     // Session-local recording identity; never included in timing records.
     pub(super) recording_id: u64,
@@ -594,6 +596,8 @@ impl Live {
             recovery_in_flight: false,
             audio_recovered_part: None,
             parts_checked: None,
+            progress: Default::default(),
+            transcript_work: Default::default(),
             adopted_duration: None,
             stopped: (phase == Phase::Making).then(Instant::now),
             wall_start: Local::now(),
@@ -865,6 +869,7 @@ impl State {
         wait: Duration,
         write_recovery: impl FnOnce(&str, &Path) -> bool + Send + 'static,
     ) -> bool {
+        self.finish_progress();
         self.live_flush_and_wait(wait);
         let wake = self.waker.clone();
         let safe = self.live.as_mut().is_none_or(|live| {
@@ -1001,7 +1006,7 @@ impl State {
         self.deferred_notes_failures
             .retain(|id, _| !ids.contains(id));
         self.hex.summary_refusal.take_if(|(id, _)| ids.contains(id));
-        self.hex.notes_error.take_if(|(id, _)| ids.contains(id));
+        self.hex.notes_error.retain(|id, _| !ids.contains(id));
         self.live_ready.take_if(|id| ids.contains(id));
         if self
             .live
@@ -1585,6 +1590,7 @@ impl State {
             .map(|m| (m.id.clone(), m.folder.clone()));
         if let Some((id, folder)) = found {
             let timing_matched = live.folder.as_ref() == Some(&folder);
+            self.finish_progress();
             if let Some(m) = self.live.as_mut().and_then(|l| l.session.as_mut()) {
                 let _ = m.save_progress(&sidenote::core::state_dir(), true, None);
             }
@@ -1822,6 +1828,7 @@ impl State {
         if self.live_delete_running() {
             return false;
         }
+        let list_rev = self.list_rev;
         if self.live.as_ref().is_some_and(|l| {
             !l.scene
                 && !(l.close_failed || l.source_lost)
@@ -1830,17 +1837,17 @@ impl State {
         }) {
             self.parts_sync();
         }
-        let saved = self.live_saved();
+        let saved = (self.list_rev != list_rev) | self.live_saved() | self.poll_transcript(false);
         let stopping = self.hex_stop_pending();
         let visible = self.on_live() && hex::window_shown();
         let hint = hex::recording_id(self);
         let start_ms = hex::recording_start(self).map(|(at, _)| at.timestamp_millis());
         let explicit_only = self.hex_explicit_id_only();
         let Some(live) = self.live.as_mut() else {
-            return false;
+            return saved;
         };
         if live.scene {
-            return false;
+            return saved;
         }
         let mut changed = saved;
         live.watching.store(
@@ -2044,6 +2051,11 @@ enum TranscriptBody {
     Rows,
 }
 
+#[cfg(test)]
+thread_local! {
+    static TRANSCRIPT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
     let look = super::theme::palette_epoch(&p);
     let highlights = live.highlight_times();
@@ -2063,13 +2075,11 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
             };
             let mut occurrences = HashMap::<_, usize>::new();
             let marked = recording_control::highlights::lines(&highlights, &feed.lines);
-            col()
-                .w_full()
-                .pb(8.0)
-                .children(feed.lines.iter().enumerate().map(|(at, line)| {
-                    let marked = marked.contains(&at);
+            let keys: Vec<_> = feed
+                .lines
+                .iter()
+                .map(|line| {
                     let gap = line.text == "Recording resumed";
-                    // The feed exposes seconds and speaker. Distinguish repeated rows within that slot.
                     let occurrence = occurrences
                         .entry((line.seconds, line.you, gap))
                         .or_default();
@@ -2078,48 +2088,73 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
                         line.seconds, line.you, gap
                     );
                     *occurrence += 1;
-                    let speaker =
-                        line.speaker
-                            .as_deref()
-                            .unwrap_or(if line.you { "You" } else { "Others" });
-                    memo(id, (row_context, &line.text, speaker, marked), || {
-                        if gap {
-                            return row()
+                    id
+                })
+                .collect();
+            let keys = std::rc::Rc::new(keys);
+            let ids = keys.clone();
+            let lines = feed.lines.clone();
+            col()
+                .w_full()
+                .pb(8.0)
+                .growth(rune::GrowthSpec::default())
+                .virtual_rows(
+                    lines.len(),
+                    35.0,
+                    move |_: &State, at| keys[at].clone().into(),
+                    move |_: &State, at| {
+                        #[cfg(test)]
+                        TRANSCRIPT_BUILDS.with(|n| n.set(n.get() + 1));
+                        let line = &lines[at];
+                        let id = &ids[at];
+                        let gap = line.text == "Recording resumed";
+                        let marked = marked.contains(&at);
+                        let speaker = line.speaker.as_deref().unwrap_or(if line.you {
+                            "You"
+                        } else {
+                            "Others"
+                        });
+                        memo(id, (row_context, &line.text, speaker, marked), || {
+                            if gap {
+                                return row()
+                                    .w_full()
+                                    .justify_center()
+                                    .py(8.0)
+                                    .child(roles::META.line("Recording resumed", p.faint));
+                            }
+                            let elapsed = elapsed_stamp(line.seconds);
+                            row()
                                 .w_full()
-                                .justify_center()
-                                .py(8.0)
-                                .child(roles::META.line("Recording resumed", p.faint));
-                        }
-                        let elapsed = elapsed_stamp(line.seconds);
-                        row()
-                            .w_full()
-                            .gap(14.0)
-                            .items_start()
-                            .py(7.0)
-                            .child(
-                                time_role
-                                    .line(elapsed, p.link.unwrap_or(p.ink))
-                                    .w(time_width)
-                                    .key("live-transcript-time"),
-                            )
-                            .child(
-                                speaker_role
-                                    .line(speaker, p.ink)
-                                    .help_when_truncated(speaker)
-                                    .w(78.0)
-                                    .key("live-transcript-speaker"),
-                            )
-                            .child(
-                                roles::COMPACT_READ
-                                    .wrap(&line.text, p.body)
-                                    .wrap_anywhere()
-                                    .grow(1.0)
-                                    .min_w(0.0)
-                                    .key("live-transcript-words"),
-                            )
-                            .children(marked.then(|| recording_control::highlights::mark(p)))
-                    })
-                }))
+                                .gap(14.0)
+                                .items_start()
+                                .py(7.0)
+                                .child(
+                                    time_role
+                                        .line(elapsed, p.link.unwrap_or(p.ink))
+                                        .w(time_width)
+                                        .key("live-transcript-time"),
+                                )
+                                .child(
+                                    speaker_role
+                                        .line(speaker, p.ink)
+                                        .help_when_truncated(speaker)
+                                        .w(78.0)
+                                        .key("live-transcript-speaker"),
+                                )
+                                .child(
+                                    roles::COMPACT_READ
+                                        .wrap(&line.text, p.body)
+                                        .wrap_anywhere()
+                                        .grow(1.0)
+                                        .min_w(0.0)
+                                        .key("live-transcript-words"),
+                                )
+                                .children(marked.then(|| recording_control::highlights::mark(p)))
+                        })
+                    },
+                )
+                .virtual_rows_version((live.recording_id, feed.version))
+                .virtual_fill(rune::VirtualFill::Eager)
         },
     )
 }
@@ -3547,6 +3582,7 @@ mod writer_tests {
             let options = state.refresh_options();
             state.apply_event(super::super::Event::Refreshed(
                 super::super::refresh::Result {
+                    transcript: None,
                     generation: core::mutation_generation(),
                     options,
                     data: Some(Box::new(super::super::refresh::Data::read(options))),

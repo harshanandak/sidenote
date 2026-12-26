@@ -81,7 +81,7 @@ pub(super) fn restore_editor_focus(s: &mut State, tx: &mut Tx) {
         return;
     }
     let target = match origin {
-        _ if !s.people.teams_open => "people-teams".into(),
+        _ if !s.people.teams_open => "people-grouping".into(),
         EditorOrigin::Add => "team-add".into(),
         EditorOrigin::Edit { id, name } => s
             .tasks
@@ -95,7 +95,7 @@ pub(super) fn restore_editor_focus(s: &mut State, tx: &mut Tx) {
                     team.id == id
                 }
             })
-            .map_or_else(|| "people-teams".into(), |i| format!("team-edit-{i}")),
+            .map_or_else(|| "people-grouping".into(), |i| format!("team-edit-{i}")),
     };
     tx.focus(&target, true);
     tx.scroll_into_view_in("people-scroll", target);

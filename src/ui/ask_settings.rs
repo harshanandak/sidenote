@@ -271,13 +271,18 @@ impl State {
     }
     /// Puts back the scope from before the project page, unless another was chosen there.
     pub(super) fn leave_project_ask(&mut self) {
+        if self.restore_project_scope() {
+            self.load_saved();
+        }
+    }
+    pub(super) fn restore_project_scope(&mut self) -> bool {
         let Some(before) = self.ask_settings.before_project.take() else {
-            return;
+            return false;
         };
         self.ask_settings.scoped = before;
         self.ask_settings.scope_open = false;
         self.ask_settings.warm_signature.clear();
-        self.load_saved();
+        true
     }
     pub fn ask_live_meeting(&self) -> bool {
         self.hex_recording()
@@ -926,8 +931,13 @@ fn meeting_agent(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     menu.build(k, layer)
 }
 
-pub(in crate::ui) fn assignment_rows(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
-    let k = &row_field_kit(k, p);
+pub(in crate::ui) fn assignment_rows(
+    s: &State,
+    k: &Kit,
+    p: Palette,
+    layer: &mut Vec<El>,
+    meeting_notes: El,
+) -> El {
     let options: Vec<String> = s
         .runners
         .iter()
@@ -949,8 +959,6 @@ pub(in crate::ui) fn assignment_rows(s: &State, k: &Kit, p: Palette, layer: &mut
             .current(current.as_deref())
             .placeholder("No agent found")
             .disabled(options.is_empty())
-            .appearance(SelectAppearance::Field)
-            .width(short_select_width(s, 180.0))
             .open(s.ask_settings.select_open.as_deref() == Some("ask-agent"))
             .on_toggle(|s: &mut State| {
                 s.ask_settings.select_open =
@@ -968,8 +976,9 @@ pub(in crate::ui) fn assignment_rows(s: &State, k: &Kit, p: Palette, layer: &mut
                     s.choose_normal_ask_runner(r.name.clone());
                 }
                 s.ask_settings.select_open = None;
-            })
-            .build(k, layer);
+            });
+    let agent = super::hex::settings::fit_select(s, agent, k, p, layer);
+    let k = &row_field_kit(k, p);
     let model = model_choice(s, k, p, layer);
     col()
         .w_full()
@@ -977,11 +986,12 @@ pub(in crate::ui) fn assignment_rows(s: &State, k: &Kit, p: Palette, layer: &mut
             s,
             "ask-agent-row",
             "Ask",
-            "Questions in the Ask bar and chats.",
+            "Questions in the Ask bar and chats",
             agent,
             true,
             p,
         ))
+        .child(meeting_notes)
         .child(setting_row(
             s,
             "ask-model-row",

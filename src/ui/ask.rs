@@ -1240,9 +1240,10 @@ fn unified_model_rows(s: &State, p: Palette, menu: &mut AskMenu) {
                             host.as_deref().unwrap_or("Connection"),
                             p,
                             None,
-                            Some(icons::provider_mark("auto")),
+                            Some(icons::provider_mark(options_provider(s))),
                             None,
                         )
+                        .gap(Space::X10)
                         .hover(p.chip)
                         .h(DOCK_BUTTON),
                         p,
@@ -1274,6 +1275,7 @@ fn agent_rows(s: &State, p: Palette, menu: &mut AskMenu) {
         let item = ask_menu_checked(
             ask_menu_focus(
                 menu_row_base(agent, p, None, Some(icons::provider_mark(provider)), None)
+                    .gap(Space::X10)
                     .hover(p.chip)
                     .h(DOCK_BUTTON),
                 p,
@@ -1303,6 +1305,7 @@ fn agent_rows(s: &State, p: Palette, menu: &mut AskMenu) {
                 Some(icons::provider_mark(provider)),
                 None,
             )
+            .gap(Space::X10)
             .hover(p.chip)
             .h(DOCK_BUTTON),
             p,
@@ -1334,6 +1337,7 @@ fn local_row(s: &State, p: Palette, menu: &mut AskMenu) {
                 Some(icons::provider_mark("local")),
                 None,
             )
+            .gap(Space::X10)
             .hover(p.chip)
             .h(DOCK_BUTTON),
             p,
@@ -1495,33 +1499,18 @@ fn input_menu_width(s: &State) -> f32 {
 fn input_menu_row(
     key: String,
     label: impl Into<String>,
-    icon: Option<&'static rune::Icon>,
+    icon: &'static rune::Icon,
     ink: Color,
     active: bool,
     p: Palette,
     on_press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
     let label = label.into();
-    let role = if active {
-        roles::COMPACT_SECTION
-    } else {
-        roles::COMPACT_SECTION.regular()
-    };
-    let mut content = row().items_center().gap(Space::X10);
-    if let Some(icon) = icon {
-        content = content.child(icons::draw(icon, icons::ROW, p.soft).a11y_hidden());
-    }
-    pressable(content.child(role.line(label.clone(), ink).a11y_hidden()))
+    super::widgets::scope_list_row(label.clone(), "", None, icon, active, ink, p)
         .key(key)
-        .role("option")
         .label(label)
-        .checked(active)
         .focus_selected(active)
-        .h(DOCK_BUTTON)
-        .px(Space::X10)
-        .radius(corner(crate::ui::kit::tokens::Radius::MENU_ITEM))
-        .fill(if active { p.chip } else { p.raised })
-        .hover(p.chip)
+        .fill(if active { p.sel } else { p.raised })
         .preserve_focus_on_press(true)
         .focusable(false)
         .on_press(on_press)
@@ -1558,14 +1547,39 @@ fn slash_query(text: &str) -> Option<&str> {
     text.strip_prefix('/')
 }
 
+const SLASH_PROMPTS: [&str; 4] = [
+    "Follow-up email",
+    "My tasks",
+    "What did we decide?",
+    "Prep my next meeting",
+];
+
+fn slash_icon(prompt: &str) -> &'static rune::Icon {
+    match prompt {
+        "Follow-up email" => &icons::ANNOTATIONS,
+        "My tasks" => &icons::LIST_TODO,
+        "What did we decide?" => &icons::MESSAGE_SQUARE,
+        "Prep my next meeting" => &icons::CALENDAR_CHECK,
+        _ => &icons::PROMPTS,
+    }
+}
+
 fn slash_matches(s: &State) -> Vec<&'static str> {
     let Some(query) = slash_query(&s.question.text) else {
         return Vec::new();
     };
     let needle = query.trim().to_ascii_lowercase();
-    prompt_list(s)
+    if needle.is_empty() {
+        return SLASH_PROMPTS.to_vec();
+    }
+    SLASH_PROMPTS
         .into_iter()
-        .filter(|prompt| needle.is_empty() || prompt.to_ascii_lowercase().contains(&needle))
+        .chain(
+            prompt_list(s)
+                .into_iter()
+                .filter(|prompt| !SLASH_PROMPTS.contains(prompt)),
+        )
+        .filter(|prompt| prompt.to_ascii_lowercase().contains(&needle))
         .collect()
 }
 
@@ -1610,7 +1624,7 @@ fn mount_slash_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
             rows = rows.child(input_menu_row(
                 format!("ask-slash-{idx}"),
                 prompt,
-                None,
+                slash_icon(prompt),
                 p.ink,
                 idx == selected,
                 p,
@@ -1625,7 +1639,7 @@ fn mount_slash_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
     rows = rows.child(input_menu_row(
         "ask-slash-library".into(),
         "Prompt library",
-        None,
+        &icons::PROMPTS,
         p.soft,
         lib_active,
         p,
@@ -1775,40 +1789,22 @@ fn at_menu_row(
     p: Palette,
     on_press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    let role = if active {
-        roles::COMPACT_SECTION
-    } else {
-        roles::COMPACT_SECTION.regular()
-    };
-    let name = entry.display_name();
-    let mut content = row()
-        .w_full()
-        .items_center()
-        .gap(Space::X10)
-        .child(icons::draw(entry.icon(), icons::ROW, p.soft).a11y_hidden())
-        .child(
-            role.line(name, p.ink)
-                .grow(1.0)
-                .min_w(Space::X0)
-                .a11y_hidden(),
-        );
-    if let Some(kind) = entry.kind {
-        content = content.child(roles::META.line(kind, p.faint).shrink().a11y_hidden());
-    }
-    pressable(content)
-        .key(format!("ask-at-{idx}"))
-        .role("option")
-        .label(entry.a11y_label())
-        .checked(active)
-        .focus_selected(active)
-        .h(DOCK_BUTTON)
-        .px(Space::X10)
-        .radius(corner(crate::ui::kit::tokens::Radius::MENU_ITEM))
-        .fill(if active { p.chip } else { p.raised })
-        .hover(p.chip)
-        .preserve_focus_on_press(true)
-        .focusable(false)
-        .on_press(on_press)
+    super::widgets::scope_list_row(
+        entry.display_name(),
+        entry.kind.unwrap_or_default(),
+        None,
+        entry.icon(),
+        active,
+        p.ink,
+        p,
+    )
+    .key(format!("ask-at-{idx}"))
+    .label(entry.a11y_label())
+    .focus_selected(active)
+    .fill(if active { p.sel } else { p.raised })
+    .preserve_focus_on_press(true)
+    .focusable(false)
+    .on_press(on_press)
 }
 
 fn at_matches(s: &State) -> Vec<AtScopeEntry> {
@@ -1875,7 +1871,11 @@ fn pick_at_scope(s: &mut State, scope: AskScope, tx: &mut Tx) {
 }
 
 fn mount_at_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
-    if at_query(&s.question).is_none() {
+    let query = at_query(&s.question);
+    if !matches!(query, Some((0, _, _))) {
+        s.ask_scroll.options_at_suffix.take();
+    }
+    if query.is_none() {
         s.ask_scroll.at_dismissed.set(false);
         s.ask_scroll.at_index.set(0);
         return;
@@ -2069,16 +2069,44 @@ fn scope_token_all(s: &State) -> Option<bool> {
     (!s.companies.open && current != page).then_some(current)
 }
 
+fn open_scope_search(s: &mut State, tx: &mut Tx) {
+    s.ask_settings.scope_open = false;
+    if at_query(&s.question).is_none() || s.question.text.starts_with('/') {
+        let prefix = if s.question.text.is_empty() {
+            "@"
+        } else {
+            "@ "
+        };
+        s.question.set_selection(0, 0);
+        s.question.insert(prefix);
+        s.question.set_selection(1, 1);
+        s.ask_scroll
+            .options_at_suffix
+            .replace(Some(s.question.text[1..].to_owned()));
+    }
+    s.ask_scroll.at_index.set(0);
+    s.ask_scroll.at_dismissed.set(false);
+    keep_question_focus(s, tx);
+}
+
 fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
     if !s.companies.open {
         let scoped = s.active_scoped_ask();
         let this = scoped.is_none() && (s.ask_current_live() || s.ask_meeting_id().is_some());
         if s.selected.is_some() || s.live_scope_available() {
             menu.item(
-                ask_menu_checked(ask_menu_row("This meeting", p, None), p, this)
-                    .key("ask-options-this-meeting")
-                    .h(DOCK_BUTTON)
-                    .on_press(|s: &mut State| s.set_ask_scope(false)),
+                ask_menu_checked(
+                    ask_menu_focus(
+                        menu_row("This meeting", p, None, Some(&icons::MEETINGS), None),
+                        p,
+                    ),
+                    p,
+                    this,
+                )
+                .key("ask-options-this-meeting")
+                .gap(Space::X10)
+                .h(DOCK_BUTTON)
+                .on_press(|s: &mut State| s.set_ask_scope(false)),
             );
         }
         if let Some(scope) = scoped {
@@ -2098,14 +2126,30 @@ fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
         }
         menu.item(
             ask_menu_checked(
-                ask_menu_row("All notes", p, None),
+                ask_menu_focus(
+                    menu_row("All notes", p, None, Some(&icons::MEMORY), None),
+                    p,
+                ),
                 p,
                 scoped.is_none() && !this,
             )
             .key("ask-options-all-meetings")
+            .gap(Space::X10)
             .h(DOCK_BUTTON)
             .on_press(|s: &mut State| s.set_ask_scope(true)),
         );
+        if !no_agent(s, s.asks.contains_key(&s.ask_key())) {
+            menu.item(
+                ask_menu_focus(
+                    menu_row("Something else", p, None, Some(&icons::SEARCH), Some("@")),
+                    p,
+                )
+                .key("ask-options-something-else")
+                .gap(Space::X10)
+                .h(DOCK_BUTTON)
+                .on_press(open_scope_search),
+            );
+        }
     } else {
         menu.item(
             ask_menu_checked(ask_menu_row("This company", p, None), p, true)
@@ -2256,22 +2300,16 @@ fn agent_provider(agent: &str) -> &'static str {
 }
 
 fn options_provider(s: &State) -> &'static str {
-    if s.ask_settings.connection.settings.enabled {
-        return "auto";
+    let connection = &s.ask_settings.connection.settings;
+    if connection.enabled {
+        return match connection.endpoint() {
+            Ok(url) if core::provider::is_local(&url) => "local",
+            Ok(url) if url.host_str() == Some("openrouter.ai") => "openrouter",
+            Ok(_) => "chat-completions",
+            Err(_) => "auto",
+        };
     }
-    let pick = if s.ask_live_meeting() {
-        s.ask_settings.meeting_override.as_ref()
-    } else {
-        s.ask_settings.pick.as_ref()
-    };
-    let Some((name, _)) = pick else {
-        return "auto";
-    };
-    s.runners
-        .iter()
-        .find(|r| r.name == *name)
-        .map(|r| agent_provider(core::ask_options::agent_name(r)))
-        .unwrap_or("auto")
+    current_agent_name(s).map_or("auto", agent_provider)
 }
 
 pub(super) fn options_button(s: &State, p: Palette) -> El {
@@ -2296,7 +2334,7 @@ pub(super) fn options_button(s: &State, p: Palette) -> El {
         row().items_center().justify_center().child(
             icons::draw(
                 icons::provider_mark(options_provider(s)),
-                icons::INLINE,
+                icons::ROW,
                 p.soft,
             )
             .key("ask-options-provider")
@@ -2304,6 +2342,11 @@ pub(super) fn options_button(s: &State, p: Palette) -> El {
         ),
     )
     .key(OPTIONS_KEY)
+    .fill(if s.ask_settings.scope_open {
+        p.sel
+    } else {
+        Color::TRANSPARENT
+    })
     .label(format!("Ask model: {model}"))
     .description(scope.clone())
     .help(format!("{model} \u{b7} {scope}"))
@@ -2821,7 +2864,7 @@ fn ask_context_label(s: &State) -> String {
     } else if s.on_memory() {
         "Ask about Memory".into()
     } else {
-        "Ask about your meetings".into()
+        "Ask anything".into()
     }
 }
 
@@ -2903,6 +2946,7 @@ pub(super) struct DockScroll {
     slash_dismissed: Cell<bool>,
     at_index: Cell<usize>,
     at_dismissed: Cell<bool>,
+    options_at_suffix: RefCell<Option<String>>,
 }
 
 pub(super) fn forget_thread_place(s: &State) {
@@ -3429,6 +3473,16 @@ fn overlay_at(
                     if action == InputMenuAction::Pick {
                         let selected = s.ask_scroll.at_index.get().min(matches.len() - 1);
                         pick_at_scope(s, matches[selected].scope.clone(), tx);
+                    } else if e.key == Key::Escape
+                        && let Some(suffix) = s.ask_scroll.options_at_suffix.take()
+                        && matches!(at_query(&s.question), Some((0, _, _)))
+                        && s.question
+                            .text
+                            .trim_start_matches(|c: char| !c.is_whitespace())
+                            == suffix
+                    {
+                        remove_at_query(s);
+                        keep_question_focus(s, tx);
                     } else if matches!(e.key, Key::Up | Key::Down) {
                         let selected = s.ask_scroll.at_index.get();
                         tx.scroll_into_view_in("ask-at-scroll-area", format!("ask-at-{selected}"));
@@ -3634,6 +3688,16 @@ mod meeting_agent_tests {
         );
     }
     #[test]
+    fn company_scope_offers_only_the_current_company() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.companies.open = true;
+        let mut menu = AskMenu::default();
+        scope_choices(&state, super::super::theme::palette(false), &mut menu);
+        assert_eq!(menu.rows.len(), 1);
+    }
+
+    #[test]
     fn options_provider_mark_follows_the_explicit_pick() {
         crate::test_paths::isolate();
         let mut state = State::new();
@@ -3643,10 +3707,20 @@ mod meeting_agent_tests {
         state.runners = runners;
         state.ask_settings.connection.settings.enabled = false;
 
+        state.runner = None;
         assert_eq!(options_provider(&state), "auto");
         state.ask_settings.pick = Some(("Codex".into(), Some("gpt-6.1-terra".into())));
         assert_eq!(options_provider(&state), "codex");
         state.ask_settings.pick = None;
+        assert_eq!(options_provider(&state), "auto");
+        state.runner = Some("Codex".into());
+        assert_eq!(options_provider(&state), "codex");
+        state.ask_settings.connection.settings = core::provider::Settings::openrouter();
+        state.ask_settings.connection.settings.enabled = true;
+        assert_eq!(options_provider(&state), "openrouter");
+        state.ask_settings.connection.settings.base_url = core::provider::LOCAL_URL.into();
+        assert_eq!(options_provider(&state), "local");
+        state.ask_settings.connection.settings.base_url.clear();
         assert_eq!(options_provider(&state), "auto");
     }
 
