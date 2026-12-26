@@ -168,9 +168,17 @@ impl TranscriptRequest {
                     && m.phase == self.meeting.phase
                     && m.pending_start_ms == self.meeting.pending_start_ms
                     && m.pending_start_id == self.meeting.pending_start_id
-                    && m.parts == self.meeting.parts
+                    && same_layout(&m.parts, &self.meeting.parts)
             })
     }
+}
+
+/// The last part's length grows while it records and moves no line, so it is not compared.
+fn same_layout(now: &[meeting_parts::Part], then: &[meeting_parts::Part]) -> bool {
+    let earlier = now.len().saturating_sub(1);
+    now.len() == then.len()
+        && now[..earlier] == then[..earlier]
+        && now.last().map(|p| (&p.id, p.started_ms)) == then.last().map(|p| (&p.id, p.started_ms))
 }
 
 struct TranscriptResult {
@@ -2199,6 +2207,19 @@ mod left_out_tests {
             release.send(()).unwrap();
             assert!(!state.poll_transcript(true));
             assert_eq!(before, revisions(&state));
+        }
+    }
+
+    #[test]
+    fn a_part_that_grows_during_the_read_still_publishes() {
+        for (part, published) in [(1, true), (0, false)] {
+            let _scope = crate::test_paths::scoped();
+            let mut state = transcript_state();
+            let release = blocked_pass(&mut state);
+            let live = state.live.as_mut().unwrap();
+            live.session.as_mut().unwrap().parts[part].duration_ms += 2_000;
+            release.send(()).unwrap();
+            assert_eq!(state.poll_transcript(true), published);
         }
     }
 
