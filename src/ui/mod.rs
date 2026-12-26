@@ -377,6 +377,9 @@ enum CitationOrigin {
     Page(nav::Page),
     Meeting { id: String, all: bool },
     Live { recording_id: u64, all: bool },
+    Annotations { notebook: Option<String> },
+    Diary(Box<check::CitationView>),
+    Memory(memory::CitationView),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2220,7 +2223,7 @@ impl State {
                 all: self.ask_settings.live_all,
             }
         } else {
-            CitationOrigin::Page(self.page())
+            self.capture_page_origin()
         };
         let mut returns = std::mem::take(&mut self.citation_returns);
         self.select(id, tx);
@@ -2230,6 +2233,17 @@ impl State {
         self.back = Some(origin.clone());
         returns.push((origin, page));
         self.citation_returns = returns;
+    }
+
+    fn capture_page_origin(&self) -> CitationOrigin {
+        match self.page() {
+            nav::Page::Annotations => CitationOrigin::Annotations {
+                notebook: self.annotations.selected_notebook().map(str::to_owned),
+            },
+            nav::Page::Check => CitationOrigin::Diary(Box::new(self.check_citation_view())),
+            nav::Page::Memory => CitationOrigin::Memory(self.memory_citation_view()),
+            page => CitationOrigin::Page(page),
+        }
     }
 
     /// Returns to the page an Ask answer was asked on after opening its citation, with the
@@ -2320,6 +2334,20 @@ impl State {
             let live_id = self.live.as_ref().map(|live| live.recording_id);
             match origin {
                 CitationOrigin::Page(page) => self.restore_citation_origin(page),
+                CitationOrigin::Annotations { notebook } => {
+                    self.open_annotations();
+                    if self.annotations.restore_notebook(notebook) {
+                        self.load_book_images();
+                    }
+                }
+                CitationOrigin::Diary(view) => {
+                    self.open_check_with(Some(*view));
+                    self.nav_done();
+                }
+                CitationOrigin::Memory(view) => {
+                    self.open_memory_with(Some(view));
+                    self.nav_done();
+                }
                 CitationOrigin::Meeting { id, all } if self.meetings.iter().any(|m| m.id == id) => {
                     self.select(&id, tx);
                     self.set_ask_scope(all);
