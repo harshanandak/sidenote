@@ -138,6 +138,170 @@ fn recovery_sample_step(
     (!cooling && growing, false)
 }
 
+#[derive(Default)]
+pub(super) struct TranscriptWork {
+    running: Option<mpsc::Receiver<TranscriptResult>>,
+    pending: Option<TranscriptRequest>,
+    previous: Option<(u64, Arc<Vec<LiveLine>>)>,
+    #[cfg(test)]
+    before_read: Option<Work>,
+}
+
+struct TranscriptRequest {
+    recording: u64,
+    phase: Phase,
+    recovering: bool,
+    meeting: Meeting,
+    hex: PathBuf,
+    manifests: Vec<serde_json::Value>,
+}
+
+impl TranscriptRequest {
+    fn current(&self, live: &Live) -> bool {
+        live.recording_id == self.recording
+            && live.phase == self.phase
+            && live.recovering_part == self.recovering
+            && !live.pause_save_pending
+            && !live.start_failed
+            && live.session.as_ref().is_some_and(|m| {
+                m.id == self.meeting.id
+                    && m.phase == self.meeting.phase
+                    && m.pending_start_ms == self.meeting.pending_start_ms
+                    && m.pending_start_id == self.meeting.pending_start_id
+                    && m.parts == self.meeting.parts
+            })
+    }
+}
+
+struct TranscriptResult {
+    request: TranscriptRequest,
+    version: u64,
+    baseline: Option<Arc<[core::Line]>>,
+    lines: Option<(Vec<LiveLine>, Arc<Vec<LiveLine>>)>,
+    saved: Option<(String, Arc<[core::Line]>)>,
+}
+
+impl State {
+    fn start_transcript(&mut self) {
+        let Some(live) = &mut self.live else {
+            return;
+        };
+        if live.transcript_work.running.is_some() {
+            return;
+        }
+        let Some(request) = live.transcript_work.pending.take() else {
+            return;
+        };
+        if !request.current(live) {
+            return;
+        }
+        let baseline = self
+            .meetings
+            .iter()
+            .find(|m| m.id == request.meeting.id)
+            .map(|m| m.lines.clone());
+        let (version, empty) = {
+            let feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
+            (feed.version, feed.lines.is_empty())
+        };
+        let work = &mut live.transcript_work;
+        let previous = work.previous.clone().filter(|(v, _)| *v == version);
+        let wake = self.waker.clone();
+        let (tx, rx) = mpsc::channel();
+        #[cfg(test)]
+        let before_read = work.before_read.take();
+        let started = thread::Builder::new()
+            .name("meeting-transcript".into())
+            .spawn(move || {
+                #[cfg(test)]
+                if let Some(block) = before_read {
+                    block();
+                }
+                let (lines, raw) = request
+                    .meeting
+                    .live_transcript(&request.hex, &request.manifests);
+                let same = previous
+                    .as_ref()
+                    .map_or(empty && lines.is_empty(), |(_, old)| **old == lines);
+                let lines = (!same).then(|| (lines.clone(), Arc::new(lines)));
+                let saved = raw.ok().map(|text| {
+                    let parsed = core::parse_transcript(&text);
+                    (text, parsed.into())
+                });
+                let _ = tx.send(TranscriptResult {
+                    request,
+                    version,
+                    baseline,
+                    lines,
+                    saved,
+                });
+                if let Some(wake) = wake {
+                    wake();
+                }
+            });
+        if started.is_ok() {
+            work.running = Some(rx);
+        }
+    }
+
+    pub(super) fn poll_transcript(&mut self, wait: bool) -> bool {
+        let stopping = self.hex_stop_pending();
+        let Some(live) = &mut self.live else {
+            return false;
+        };
+        let Some(rx) = &live.transcript_work.running else {
+            return false;
+        };
+        let result = if wait {
+            rx.recv().ok()
+        } else {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return false,
+                result => result.ok(),
+            }
+        };
+        live.transcript_work.running = None;
+        let mut changed = false;
+        if let Some(result) = result
+            && !stopping
+            && result.request.current(live)
+        {
+            let saved = self
+                .meetings
+                .iter_mut()
+                .find(|m| m.id == result.request.meeting.id);
+            let current = match (&result.baseline, &saved) {
+                (Some(old), Some(m)) => Arc::ptr_eq(old, &m.lines),
+                (None, None) => true,
+                _ => false,
+            };
+            let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
+            if current && feed.version == result.version {
+                let retired = result.lines.map(|(lines, previous)| {
+                    feed.version += 1;
+                    let version = feed.version;
+                    changed = true;
+                    (std::mem::replace(&mut feed.lines, lines), version, previous)
+                });
+                drop(feed);
+                if let Some((_, version, previous)) = retired {
+                    live.transcript_work.previous = Some((version, previous));
+                }
+                if let (Some(saved), Some((text, lines))) = (saved, result.saved)
+                    && saved.transcript_raw != text
+                {
+                    saved.transcript_raw = text;
+                    saved.lines = lines;
+                    self.list_rev += 1;
+                    changed = true;
+                }
+            }
+        }
+        self.start_transcript();
+        changed
+    }
+}
+
 impl State {
     pub(super) fn hex_starts_next_live(&self, meeting: Option<&Meeting>) -> bool {
         if !self.hex_fresh_recording()
@@ -181,6 +345,19 @@ impl State {
     }
 
     pub(in crate::ui) fn parts_sync(&mut self) {
+        self.sync_parts_state();
+        self.start_transcript();
+        #[cfg(test)]
+        while self
+            .live
+            .as_ref()
+            .is_some_and(|l| l.transcript_work.running.is_some())
+        {
+            self.poll_transcript(true);
+        }
+    }
+
+    fn sync_parts_state(&mut self) {
         if self.hex_stop_pending() || self.live.as_ref().is_some_and(|l| l.scene) {
             return;
         }
@@ -508,18 +685,21 @@ impl State {
             if notes_ready || duration.is_some() {
                 let _ = m.save_progress(&root, notes_ready, duration);
             }
-            let lines = m.live_lines(&hex, &manifests);
-            let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(saved) = self.meetings.iter_mut().find(|saved| saved.id == m.id) {
-                saved.minutes = Some(m.elapsed_ms().div_ceil(60_000));
-                self.list_rev += 1;
-                if let Ok(text) = m.view_text_with_manifests(&hex, &manifests) {
-                    saved.lines = core::parse_transcript(&text).into();
-                    saved.transcript_raw = text;
+                let minutes = Some(m.elapsed_ms().div_ceil(60_000));
+                if saved.minutes != minutes {
+                    saved.minutes = minutes;
+                    self.list_rev += 1;
                 }
             }
-            feed.lines = lines;
-            feed.version += 1;
+            live.transcript_work.pending = Some(TranscriptRequest {
+                recording: live.recording_id,
+                phase: live.phase,
+                recovering: live.recovering_part,
+                meeting: m.clone(),
+                hex: hex.clone(),
+                manifests,
+            });
         }
         if let (Some((part_id, total_ms)), Some(at)) = (adopted, adopted_at) {
             live.adopt_duration(&part_id, total_ms, adopted_wall_ms, at);
@@ -1941,6 +2121,142 @@ mod left_out_tests {
         state.live = Some(live);
         state.selected = Some(meeting.id.clone());
         (state, meeting)
+    }
+
+    fn transcript_state() -> State {
+        let (mut state, meeting) = state_with_paused_meeting();
+        write_part(FIRST, "complete", None);
+        write_part(SECOND, "complete", None);
+        let mut saved = CatalogMeeting::load_pending(&core::meetings_dir().join(FIRST)).unwrap();
+        saved.id = meeting.id;
+        state.meetings.push(saved);
+        state.live.as_mut().unwrap().scene = false;
+        state.hex.parts_restore_checked = true;
+        state
+    }
+
+    fn revisions(state: &State) -> (u64, u64) {
+        let live = state.live.as_ref().unwrap();
+        (live.feed.lock().unwrap().version, state.list_rev)
+    }
+
+    #[test]
+    fn unchanged_transcript_keeps_revisions_and_saved_lines() {
+        let _scope = crate::test_paths::scoped();
+        let mut state = transcript_state();
+        state.parts_sync();
+        let before = revisions(&state);
+        let lines = state.meetings[0].lines.clone();
+        assert_eq!(lines.len(), 2);
+        state.parts_sync();
+        assert_eq!(before, revisions(&state));
+        assert!(Arc::ptr_eq(&lines, &state.meetings[0].lines));
+        let folder = core::meetings_dir().join(SECOND);
+        std::fs::write(
+            folder.join("english-transcript.md"),
+            "[00:00:01] You (en): More words",
+        )
+        .unwrap();
+        state.parts_sync();
+        let live = state.live.as_ref().unwrap();
+        let feed = live.feed.lock().unwrap();
+        assert_eq!(feed.lines[1].text, "Recording resumed");
+        assert_eq!(feed.lines[2].text, "More words");
+        assert!(feed.version > before.0);
+        assert!(state.list_rev > before.1);
+        assert!(state.meetings[0].transcript_raw.contains("More words"));
+    }
+
+    fn blocked_pass(state: &mut State) -> mpsc::Sender<()> {
+        let (entered, ready) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let work = &mut state.live.as_mut().unwrap().transcript_work;
+        work.before_read = Some(Box::new(move || {
+            entered.send(()).unwrap();
+            resume.recv().unwrap();
+        }));
+        state.sync_parts_state();
+        state.start_transcript();
+        ready.recv().unwrap();
+        release
+    }
+
+    #[test]
+    fn blocked_read_leaves_feed_free_and_rejects_old_recording_or_parts() {
+        for replace in [true, false] {
+            let _scope = crate::test_paths::scoped();
+            let mut state = transcript_state();
+            let release = blocked_pass(&mut state);
+            let live = state.live.as_ref().unwrap();
+            assert!(live.feed.try_lock().is_ok());
+            let before = revisions(&state);
+            let live = state.live.as_mut().unwrap();
+            if replace {
+                live.recording_id += 1;
+            } else {
+                live.session.as_mut().unwrap().parts.pop();
+            }
+            release.send(()).unwrap();
+            assert!(!state.poll_transcript(true));
+            assert_eq!(before, revisions(&state));
+        }
+    }
+
+    #[test]
+    fn stop_during_read_keeps_final_words_from_both_parts() {
+        let _scope = crate::test_paths::scoped();
+        let mut state = transcript_state();
+        let live = state.live.as_mut().unwrap();
+        live.phase = Phase::Recording;
+        live.session.as_mut().unwrap().phase = SavedPhase::Recording;
+        let release = blocked_pass(&mut state);
+        state.live_stopped();
+        let folder = core::meetings_dir().join(SECOND);
+        std::fs::write(
+            folder.join("english-transcript.md"),
+            "[00:00:02] You (en): Last words",
+        )
+        .unwrap();
+        state.sync_parts_state();
+        state.start_transcript();
+        release.send(()).unwrap();
+        assert!(!state.poll_transcript(true));
+        assert!(state.poll_transcript(true));
+        assert_eq!(state.live.as_ref().unwrap().phase, Phase::Paused);
+        let raw = &state.meetings[0].transcript_raw;
+        assert!(raw.contains("Synthetic words"));
+        assert!(raw.contains("Last words"));
+    }
+
+    #[test]
+    #[ignore]
+    fn three_hour_transcript_ui_time() {
+        let _scope = crate::test_paths::scoped();
+        let mut state = transcript_state();
+        let mut text = String::new();
+        for s in 0..10_800 {
+            text.push_str(&format!(
+                "[{:02}:{:02}:{:02}] You (en): Synthetic words\n",
+                s / 3600,
+                s / 60 % 60,
+                s % 60
+            ));
+        }
+        let folder = core::meetings_dir().join(FIRST);
+        std::fs::write(folder.join("english-transcript.md"), text).unwrap();
+        let start = Instant::now();
+        state.sync_parts_state();
+        state.start_transcript();
+        let dispatch = start.elapsed();
+        let work = &state.live.as_ref().unwrap().transcript_work;
+        let result = work.running.as_ref().unwrap().recv().unwrap();
+        let (tx, rx) = mpsc::channel();
+        tx.send(result).unwrap();
+        state.live.as_mut().unwrap().transcript_work.running = Some(rx);
+        let start = Instant::now();
+        assert!(state.poll_transcript(false));
+        eprintln!("UI time {:?}", dispatch + start.elapsed());
+        assert_eq!(state.meetings[0].lines.len(), 10_801);
     }
 
     fn skipped_short_state() -> (

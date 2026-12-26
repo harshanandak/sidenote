@@ -357,6 +357,7 @@ pub struct Live {
     recovery_in_flight: bool,
     audio_recovered_part: Option<String>,
     parts_checked: Option<Instant>,
+    transcript_work: parts::TranscriptWork,
     adopted_duration: Option<AdoptedDuration>,
     // Session-local recording identity; never included in timing records.
     pub(super) recording_id: u64,
@@ -594,6 +595,7 @@ impl Live {
             recovery_in_flight: false,
             audio_recovered_part: None,
             parts_checked: None,
+            transcript_work: Default::default(),
             adopted_duration: None,
             stopped: (phase == Phase::Making).then(Instant::now),
             wall_start: Local::now(),
@@ -1830,7 +1832,7 @@ impl State {
         }) {
             self.parts_sync();
         }
-        let saved = self.live_saved();
+        let saved = self.live_saved() | self.poll_transcript(false);
         let stopping = self.hex_stop_pending();
         let visible = self.on_live() && hex::window_shown();
         let hint = hex::recording_id(self);
