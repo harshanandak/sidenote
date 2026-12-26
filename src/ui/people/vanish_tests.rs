@@ -82,7 +82,6 @@ fn open_card() -> Runtime<State> {
     rt.update(|s, _| s.open_people_tab(super::EVERYONE));
     refresh(&mut rt);
     assert_eq!(rt.state.meetings.len(), 2);
-    // The list stops at ten people until more are asked for.
     rt.update(|s, _| {
         s.people.grouping = super::Grouping::None;
         s.people.visible_per_team.insert(String::new(), 100);
