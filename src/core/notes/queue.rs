@@ -403,7 +403,6 @@ pub(super) fn visible_state(
                             io::ErrorKind::InvalidData
                                 | io::ErrorKind::UnexpectedEof
                                 | io::ErrorKind::PermissionDenied
-                                | io::ErrorKind::NotFound
                         )
                 })
         }
