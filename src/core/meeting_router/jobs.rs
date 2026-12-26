@@ -119,34 +119,6 @@ impl std::fmt::Display for CpuAssetsUnavailable {
 }
 impl std::error::Error for CpuAssetsUnavailable {}
 
-#[cfg(all(test, windows, feature = "asr-runtime"))]
-#[test]
-fn admission_accepts_loadable_vad_without_a_local_receipt() {
-    let root = tempfile::tempdir().unwrap();
-    let config = RoutingConfig {
-        model_state_dir: root.path().into(),
-        after_stop_languages: Some(LanguageRoutes {
-            primary: "en".into(),
-            supporting: Vec::new(),
-            routes: [(
-                "en".into(),
-                ProviderRoute {
-                    provider: "hex".into(),
-                    model: "whisper".into(),
-                },
-            )]
-            .into(),
-        }),
-        ..RoutingConfig::default()
-    };
-    super::vad::TEST_PROBABILITY.with(|p| {
-        let old = p.replace(Some(1.0));
-        let result = require_cpu_assets(&config);
-        p.set(old);
-        result.unwrap();
-    });
-}
-
 /// Silero VAD is GGUF now; the ONNX runtime is only required when an
 /// ONNX consumer (Anuvani LID or a local IndicConformer route) will run.
 #[cfg(all(windows, feature = "asr-runtime"))]

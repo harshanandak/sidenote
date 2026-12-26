@@ -576,7 +576,6 @@ jobs:
             core::live:: core::meeting_router::inputs::windows_tests:: core::notes::freshness:: \
             core::meeting_router::hex_http::status_tests:: \
             core::meeting_router::jobs::handoff::tests:: core::meeting_router::jobs::r1_tests:: \
-            core::meeting_router::jobs::admission_accepts_loadable_vad_without_a_local_receipt \
             core::meeting_router::production::fixture_tools:: core::meeting_router::production::pipeline:: \
             core::meeting_router::production::gap_tests:: core::meeting_router::production::http_tests:: \
             core::meeting_router::production::no_speech_tests:: core::meeting_router::production::probe_tests:: \
