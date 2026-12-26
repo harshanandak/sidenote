@@ -1722,6 +1722,9 @@ fn jump(s: &mut State, dest: Destination) {
     if (dest.page, dest.tab) == (Page::Appearance, 1) {
         colours::close_picker(s);
     }
+    if engine::advanced_target(&dest.key) {
+        s.hex.shell.engine.unused_open = true;
+    }
     if dest.key == "spoken-languages" {
         s.hex.open_groups.insert("languages");
     }
