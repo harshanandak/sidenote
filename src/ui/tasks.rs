@@ -261,7 +261,7 @@ pub struct TasksState {
     pub add_project: Option<String>,
     /// The project the add form opened with, before the user chose one.
     add_project_offered: Option<String>,
-    /// The app was asked to close or install, and waits for an answer about the add form.
+    /// A close, an install or another task waits for an answer about the add form.
     add_asking: bool,
     pub rename_input: TextEdit,
     pub rename: Option<Rename>,
@@ -865,7 +865,7 @@ impl State {
                 self.tasks.cutoff = day;
                 self.tasks.show_cleared = false;
                 self.tasks.cursor = None;
-                self.close_panel();
+                self.leave_panel();
                 self.rebuild_tasks();
             }
             Err(_) => self.tasks.notice = Some(SAVE_FAILED.into()),
@@ -895,7 +895,7 @@ impl State {
             self.tasks_response_time = timing.unwrap_or_default().defer();
             self.rebuild_tasks();
         } else {
-            self.close_panel();
+            self.leave_panel();
             self.reset_navigation();
         }
     }
@@ -905,7 +905,7 @@ impl State {
         if id == MANUAL || id.starts_with("manual/") {
             return;
         }
-        self.close_panel();
+        self.leave_panel();
         self.cancel_pending_task_open();
         self.view = View::Meetings;
         self.tasks.close_menus();
@@ -1530,6 +1530,19 @@ impl State {
         timing: super::Operation,
     ) -> bool {
         let expected = expected.or_else(|| self.task_identity(id, index));
+        if self.new_task_typed() {
+            super::response_time::superseded(timing.defer());
+            self.keep_editing();
+            self.show_unsaved_task();
+            self.remember_pending_open(PendingOpen::Task {
+                id: id.into(),
+                index,
+                expected,
+                timing: super::Operation::default(),
+            });
+            self.tasks.add_asking = true;
+            return false;
+        }
         if self.tasks.title_saving && !self.has_other_task_draft() {
             self.remember_pending_open(PendingOpen::Task {
                 id: id.into(),
@@ -1643,6 +1656,11 @@ impl State {
         }
         keep
     }
+    /// Closes the panel for a move elsewhere, which leaves a half-typed new task in it.
+    pub(super) fn leave_panel(&mut self) -> bool {
+        self.new_task_typed() || self.close_panel()
+    }
+
     pub fn close_panel(&mut self) -> bool {
         if self.tasks.title_saving && !self.has_other_task_draft() {
             self.remember_pending_open(PendingOpen::Close);
@@ -1682,6 +1700,14 @@ impl State {
     /// Opens the panel to add a task. One added while a project group is under the cursor
     /// goes to that project.
     pub fn open_add(&mut self) {
+        if self.new_task_typed() {
+            self.show_unsaved_task();
+            self.cancel_rename();
+            self.tasks.close_menus();
+            self.tasks.search.focused = false;
+            self.tasks.inputs.title.focused = true;
+            return;
+        }
         if self.tasks.title_saving && !self.has_other_task_draft() {
             self.remember_pending_open(PendingOpen::Add);
             return;
@@ -1776,20 +1802,34 @@ impl State {
                     .any(|input| !input.text.trim().is_empty()))
     }
 
-    /// Drops the question about a new task or a company, and the close or install behind it.
+    /// Drops the question about a new task or a company, and the close, install or task
+    /// behind it.
     fn keep_editing(&mut self) {
-        self.tasks.add_asking = false;
+        if std::mem::take(&mut self.tasks.add_asking) {
+            self.cancel_pending_task_open();
+        }
         self.companies.asking = None;
         self.tasks.closing = None;
     }
 
     fn discard_new_task(&mut self, tx: &mut Tx) {
+        let pending = self.tasks.pending_open.take();
         self.cancel_pending_task_open();
         self.tasks.add_asking = false;
         self.tasks.panel = None;
         self.tasks.ui = PanelUi::default();
         self.tasks.inputs = PanelInputs::default();
-        self.resume_after_draft(tx);
+        if let Some(PendingOpen::Task {
+            id,
+            index,
+            expected,
+            ..
+        }) = pending
+        {
+            self.open_task_matching(&id, index, expected);
+        } else {
+            self.resume_after_draft(tx);
+        }
     }
 
     fn asking_about_draft(&self) -> bool {
@@ -1803,6 +1843,7 @@ impl State {
     /// save it now waits for, in place of anything kept earlier.
     pub(super) fn drafts_settled(&mut self, next: AfterSave) -> Option<AfterSave> {
         self.keep_editing();
+        self.cancel_pending_task_open();
         if self.personal.allow_quit()
             && self.memory_close()
             && self.company_close()
@@ -3468,7 +3509,7 @@ fn cleared_line(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             .on_press(|s: &mut State| {
                 s.tasks.show_cleared = !s.tasks.show_cleared;
                 s.tasks.cursor = None;
-                s.close_panel();
+                s.leave_panel();
                 s.rebuild_tasks();
             }),
         );
@@ -4636,7 +4677,8 @@ fn add_panel(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> (El, El) {
     (body, foot)
 }
 
-/// Asks about a half-typed new task before the app closes or installs an update.
+/// Asks about a half-typed new task before the app closes, installs an update or opens
+/// another task.
 pub(super) fn new_task_prompt(s: &State, p: Palette, layer: &mut Vec<El>) {
     if s.tasks.add_asking && s.new_task_typed() {
         discard_prompt(
@@ -9926,6 +9968,186 @@ mod tests {
             rt.paste("later");
             rt.frame(0.0);
         }
+        assert_new_task_kept(&rt);
+    }
+
+    fn neighbor_row() -> String {
+        format!("ttask-{MEETING}-id-neighbor")
+    }
+
+    fn assert_neighbor_open(rt: &rune::Runtime<State>) {
+        let t = &rt.state.tasks;
+        assert_eq!(t.panel, Some(Panel::Task((MEETING.into(), 1))));
+        assert_eq!(rt.state.panel_task().unwrap().stable_id, "neighbor");
+        assert_eq!(t.overrides.manual.len(), 1);
+        assert!(!t.add_asking && !t.has_pending_open());
+    }
+
+    #[test]
+    fn clicking_another_task_asks_about_a_half_typed_new_task() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = page_with_open_task(root.path(), |_| {});
+        type_new_task(&mut rt);
+
+        for escape in [false, true] {
+            tap_live_control(&mut rt, &neighbor_row());
+            assert!(new_task_prompt_shown(&mut rt));
+            assert_new_task_kept(&rt);
+            if escape {
+                rt.key(Key::Escape.into());
+            } else {
+                tap_live_control(&mut rt, "add-close-keep");
+            }
+            assert!(!new_task_prompt_shown(&mut rt));
+            assert!(!rt.state.tasks.has_pending_open());
+            assert_new_task_kept(&rt);
+        }
+
+        tap_live_control(&mut rt, &neighbor_row());
+        tap_live_control(&mut rt, "add-close-discard");
+        drain_task_updates(&mut rt, hang_guard);
+        assert!(!new_task_prompt_shown(&mut rt));
+        assert_neighbor_open(&rt);
+
+        tap_live_control(&mut rt, "task-add");
+        assert_eq!(rt.state.tasks.panel, Some(Panel::Add));
+        assert!(!rt.state.new_task_typed());
+    }
+
+    #[test]
+    fn discarding_a_new_task_opens_nothing_when_the_clicked_task_is_gone() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, _) = page_with_open_task(root.path(), |_| {});
+        type_new_task(&mut rt);
+        tap_live_control(&mut rt, &neighbor_row());
+        rt.update(|s, _| {
+            s.tasks.all.retain(|t| t.stable_id != "neighbor");
+            s.tasks.items.retain(|t| t.stable_id != "neighbor");
+            s.tasks.items_changed();
+        });
+
+        tap_live_control(&mut rt, "add-close-discard");
+        assert_eq!(rt.state.tasks.panel, None);
+        assert!(!rt.state.tasks.has_pending_open());
+        assert!(!new_task_prompt_shown(&mut rt));
+    }
+
+    #[test]
+    fn add_task_and_n_return_to_a_half_typed_new_task() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, _) = page_with_open_task(root.path(), |_| {});
+        type_new_task(&mut rt);
+
+        for key in [false, true] {
+            if key {
+                rt.update(|_, tx| tx.blur());
+                rt.frame(0.2);
+                assert!(!rt.state.tasks.typing());
+                rt.key(Key::Text("n".into()).into());
+                rt.frame(0.2);
+            } else {
+                tap_live_control(&mut rt, "task-add");
+            }
+            assert!(!new_task_prompt_shown(&mut rt));
+            assert!(rt.state.tasks.inputs.title.focused);
+            assert_new_task_kept(&rt);
+        }
+
+        rt.update(|s, _| {
+            s.go_home();
+            s.open_add();
+        });
+        assert_eq!(rt.state.view, View::Tasks);
+        assert_new_task_kept(&rt);
+    }
+
+    #[test]
+    fn an_empty_add_form_is_replaced_without_asking() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, _) = page_with_open_task(root.path(), |_| {});
+        tap_live_control(&mut rt, "task-add");
+        assert_eq!(rt.state.tasks.panel, Some(Panel::Add));
+
+        tap_live_control(&mut rt, &neighbor_row());
+        assert!(!new_task_prompt_shown(&mut rt));
+        assert_neighbor_open(&rt);
+    }
+
+    #[test]
+    fn opening_a_task_just_added_never_asks() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = add_form_from_keyboard(root.path());
+        let row = save_added_task(&mut rt);
+        show_added_task(&mut rt, hang_guard);
+
+        press_key(&mut rt, Key::Enter);
+        assert!(!new_task_prompt_shown(&mut rt));
+        assert_eq!(rt.state.tasks.panel, Some(Panel::Task(row)));
+    }
+
+    #[test]
+    fn opening_a_task_from_home_shows_the_kept_new_task_and_asks() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = page_with_open_task(root.path(), |_| {});
+        type_new_task(&mut rt);
+        rt.update(|s, _| {
+            s.go_home();
+            assert!(!s.open_task(MEETING, 1));
+        });
+        drain_task_updates(&mut rt, hang_guard);
+
+        assert_eq!(rt.state.view, View::Tasks);
+        assert!(new_task_prompt_shown(&mut rt));
+        assert_new_task_kept(&rt);
+        tap_live_control(&mut rt, "add-close-discard");
+        drain_task_updates(&mut rt, hang_guard);
+        assert_neighbor_open(&rt);
+    }
+
+    #[test]
+    fn the_last_of_a_close_an_install_and_an_open_wins() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = ready_to_install(root.path(), |_| {});
+        type_new_task(&mut rt);
+
+        let installer = start_install(&mut rt);
+        rt.update(|s, _| assert!(!s.open_task(MEETING, 1)));
+        assert!(!installed(&installer, hang_guard));
+        assert_eq!(ask_to_install(&mut rt).try_recv(), Ok(false));
+        tap_live_control(&mut rt, "add-close-keep");
+        assert!(!rt.state.tasks.has_pending_open());
+        assert_new_task_kept(&rt);
+
+        tap_live_control(&mut rt, &neighbor_row());
+        assert!(!close_app(&mut rt, hang_guard));
+        assert!(!rt.state.tasks.has_pending_open());
+        assert!(new_task_prompt_shown(&mut rt));
+        tap_live_control(&mut rt, "add-close-discard");
+        assert!(crate::ui::window::close_accepted());
+        crate::ui::window::reset_close_accepted();
+        assert_eq!(rt.state.tasks.panel, None);
+        assert!(!rt.state.updates.applying);
+    }
+
+    #[test]
+    fn hiding_old_tasks_or_opening_a_meeting_keeps_a_half_typed_new_task() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, hang_guard) = page_with_open_task(root.path(), |_| {});
+        type_new_task(&mut rt);
+
+        rt.update(|s, _| s.set_cutoff_days(Some(7)));
+        drain_task_updates(&mut rt, hang_guard);
+        assert_new_task_kept(&rt);
+        rt.update(|s, tx| s.open_meeting(MEETING, tx));
+        assert_eq!(rt.state.view, View::Meetings);
         assert_new_task_kept(&rt);
     }
 
