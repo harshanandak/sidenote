@@ -178,7 +178,7 @@ pub(super) fn view(s: &State, k: &Kit, p: Palette) -> El {
             s,
             "people-ask-unsure",
             "Ask me when unsure",
-            "When a first name, mixed email addresses or your earlier answers leave it unclear. You confirm once.",
+            "New domains, personal email addresses and guests. You confirm once.",
             ask_switch,
             waiting > 0,
             p,
@@ -514,6 +514,10 @@ mod tests {
                 s.config.team_domains = vec!["northwind.example".into(), "northwind.co".into()];
                 s.hex.shell.people.editing = true;
                 let rt = runtime(s, (width, 900.0), dark);
+                assert!(rt.elements().iter().any(|el| el.text.as_deref()
+                    == Some(
+                        "New domains, personal email addresses and guests. You confirm once."
+                    )));
                 assert!(
                     rt.elements()
                         .iter()

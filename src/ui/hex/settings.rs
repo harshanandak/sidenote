@@ -171,6 +171,7 @@ impl Page {
     ];
     fn subtitle(self) -> Option<&'static str> {
         match self {
+            Self::Helpers => Some("The agents Sidenote uses to answer and write your notes"),
             Self::Appearance => Some("Changes show straight away. Ctrl+Z takes back the last one."),
             Self::Hex => Some("How Sidenote records and transcribes meetings on this PC"),
             Self::People => Some("How Sidenote tells our team from everyone else"),
@@ -595,7 +596,13 @@ pub(crate) fn short_select_width(s: &State, wide: f32) -> f32 {
 }
 
 /// A menu as wide as its chosen value, for settings with short answers.
-fn fit_select(s: &State, select: Select, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
+pub(in crate::ui) fn fit_select(
+    s: &State,
+    select: Select,
+    k: &Kit,
+    p: Palette,
+    layer: &mut Vec<El>,
+) -> El {
     let kit = crate::ui::theme::short_menu_kit(row_field_kit(k, p));
     select
         .appearance(SelectAppearance::Inline)
@@ -3706,7 +3713,7 @@ fn body(
             .child(colours::tab(s, k, p, system_dark, layer)),
         (Page::Appearance, 2) => col()
             .w_full()
-            .child(look_shape::tab(s, k, p, system_dark)),
+            .child(look_shape::tab(s, k, p, layer)),
         (Page::Appearance, _) => col()
             .w_full()
             .child(appearance::mode_picker(s, k, p, system_dark))
@@ -6321,6 +6328,14 @@ pub(in crate::ui) mod tests {
     }
 
     #[test]
+    fn models_and_agents_frame_subtitle() {
+        assert_eq!(
+            Page::Helpers.subtitle(),
+            Some("The agents Sidenote uses to answer and write your notes")
+        );
+    }
+
+    #[test]
     fn theme_file_row_lays_out_at_390_and_1280_in_light_and_dark() {
         for (width, height) in [(390.0, 900.0), (1280.0, 900.0)] {
             for dark in [false, true] {
@@ -6340,6 +6355,10 @@ pub(in crate::ui) mod tests {
                         .unwrap_or_else(|| panic!("missing {key} at {width} dark={dark}"))
                 };
                 let row = find("theme-file-row");
+                let own = find("theme-customise-row");
+                assert!(own.rect[1] < row.rect[1]);
+                assert_eq!(own.rect[0], row.rect[0]);
+                assert_eq!(own.rect[2], row.rect[2]);
                 assert!(
                     row.rect[0] + row.rect[2] <= width + 1.0,
                     "theme-file-row overflow at {width} dark={dark}: {:?}",
