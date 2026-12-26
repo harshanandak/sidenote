@@ -144,6 +144,17 @@ pub struct CheckState {
     pub open_parts: BTreeSet<String>,
 }
 
+pub(super) struct CitationView {
+    pub shown: usize,
+    pub open_parts: BTreeSet<String>,
+    pub review_open: bool,
+    pub week_open: bool,
+    pub report_open: bool,
+    pub date: Option<NaiveDate>,
+    pub panel: bool,
+    pub filter: Filter,
+}
+
 pub(super) struct Refresh {
     pub dates: Vec<NaiveDate>,
     pub date: Option<NaiveDate>,
@@ -486,15 +497,37 @@ impl State {
         self.check_open && !self.memory_open && self.view.is_base() && self.selected.is_none()
     }
 
+    pub(super) fn check_citation_view(&self) -> CitationView {
+        CitationView {
+            shown: self.check.shown,
+            open_parts: self.check.open_parts.clone(),
+            review_open: self.check.diary_review_open,
+            week_open: self.check.diary_week_open,
+            report_open: self.check.report_open,
+            date: self.check.date,
+            panel: self.check.panel,
+            filter: self.check.filter,
+        }
+    }
+
     pub fn open_check(&mut self) {
+        self.open_check_with(None);
+    }
+
+    pub(super) fn open_check_with(&mut self, restore: Option<CitationView>) {
         if !self.config.features.daily_check || !self.config.features.memory {
             return;
         }
         self.go_home();
         self.check_open = true;
         self.check.picker_open = false;
-        self.check.date = None;
-        self.check.panel = false;
+        self.check.date = restore
+            .as_ref()
+            .filter(|view| view.report_open)
+            .and_then(|view| view.date);
+        self.check.panel = restore
+            .as_ref()
+            .is_some_and(|view| view.report_open && view.panel && self.check.cursor.is_some());
         self.check.report_open = false;
         self.check.open_parts.clear();
         self.check.diary_return = None;
@@ -517,6 +550,22 @@ impl State {
             self.check
                 .open_parts
                 .insert(diary::part_key(date, diary::Part::Attention));
+        }
+        if let Some(view) = restore {
+            self.check.shown = view.shown;
+            self.check.open_parts = view.open_parts;
+            self.check.diary_review_open = view.review_open;
+            self.check.diary_week_open = view.week_open;
+            if view.report_open
+                && view
+                    .date
+                    .is_some_and(|date| self.check.dates.contains(&date))
+            {
+                self.check.report_open = true;
+                self.check.filter = view.filter;
+            } else {
+                self.check.panel = false;
+            }
         }
         self.refresh_diary();
         if self.config.features.memory {

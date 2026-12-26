@@ -2090,9 +2090,12 @@ fn scope_chip(label: String, p: Palette) -> El {
 }
 
 fn conversation_pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
+<<<<<<< f1652e3d3c24f0059b647117b55b885276d8ca98
+=======
     if s.chats.opening() {
         return col().child(roles::SMALL.wrap("Loading chat…", p.soft));
     }
+>>>>>>> b3e45c26dd54869adaff75b4609bbcf556c8fd76
     let Some(active) = &s.chats.active else {
         let mut empty = col().w_full().gap(Space::X12);
         if let Some(error) = &s.chats.error {

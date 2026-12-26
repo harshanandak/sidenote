@@ -16,7 +16,7 @@ use crate::ui::kit::line_input::LineInput;
 use rune::{El, GrowthSpec, Key, Span, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::{self, Meeting, Point};
-use std::{borrow::Cow, collections::HashMap, ops::Range, rc::Rc, sync::Arc};
+use std::{borrow::Cow, ops::Range, rc::Rc, sync::Arc};
 pub(super) mod note_frame;
 pub(super) mod paragraphs;
 pub(in crate::ui) mod partial;
@@ -824,18 +824,6 @@ fn find_all(text_: &str, needle: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
-/// Speakers keep one grey each, in the order they first speak. "You" is always the strongest.
-/// Status colours are not used here: a name is not a status.
-fn speaker_order(lines: &[core::Line]) -> HashMap<String, usize> {
-    let mut order = HashMap::new();
-    for line in lines {
-        if line.who != "You" && !line.who.is_empty() && !order.contains_key(&line.who) {
-            order.insert(line.who.clone(), order.len());
-        }
-    }
-    order
-}
-
 const TURN_AVATAR_SIZE: f32 = 24.0;
 const TURN_BODY: roles::Role = roles::Role {
     lh: 21.0,
@@ -845,7 +833,7 @@ const TURN_TIME_SIZE: f32 = 11.0;
 
 fn is_unnamed_speaker(normalized: &str) -> bool {
     normalized.is_empty()
-        || matches!(normalized, "them" | "unknown" | "speaker")
+        || matches!(normalized, "unknown" | "speaker")
         || (normalized.starts_with("speaker ") && numbered_voice(normalized).is_none())
         || normalized.starts_with("them-")
 }
@@ -859,12 +847,13 @@ fn numbered_voice(normalized: &str) -> Option<usize> {
 }
 
 /// Stable colour per person across meetings, derived from `people::key`.
-/// "You" keeps the strongest ink; unnamed speakers share a neutral colour. Numbered voices take
-/// the colours in turn, so the first six in a meeting never share one.
 fn person_color(who: &str, p: Palette) -> rune::Color {
     let normalized = core::people::key(who);
     if normalized == "you" || normalized == "me" {
-        return p.ink;
+        return p.people[5];
+    }
+    if normalized == "them" {
+        return p.people[4];
     }
     if is_unnamed_speaker(&normalized) {
         return p.soft;
@@ -1036,7 +1025,6 @@ struct TranscriptWindow {
     marked: Vec<bool>,
     shown: usize,
     speakers: usize,
-    speaker_order: HashMap<String, usize>,
     filter: String,
     has_time: bool,
     /// Speakers can be named only where the meeting's files are.
@@ -1076,28 +1064,14 @@ impl TranscriptWindow {
                 shown += para.last - para.first + 1;
             }
         }
-        let same_lines = Arc::ptr_eq(&prepared.lines, &m.lines);
         let mut names = std::collections::HashSet::new();
-        let mut order = HashMap::new();
         for line in prepared.lines.iter() {
             names.insert(line.who.trim());
-            if same_lines
-                && line.who != "You"
-                && !line.who.is_empty()
-                && !order.contains_key(&line.who)
-            {
-                order.insert(line.who.clone(), order.len());
-            }
         }
         let mut people: std::collections::HashSet<_> =
             names.into_iter().map(core::people::key).collect();
         people.remove("");
         let speakers = people.len();
-        let speaker_order = if same_lines {
-            order
-        } else {
-            speaker_order(&m.lines)
-        };
         Self {
             prepared,
             rows,
@@ -1106,7 +1080,6 @@ impl TranscriptWindow {
             marked,
             shown,
             speakers,
-            speaker_order,
             filter,
             has_time: m.timed(),
             local: m.device.is_none(),
@@ -1226,7 +1199,6 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
                             || {
                                 let builder = TranscriptRowBuilder {
                                     lines: &data.prepared.lines,
-                                    speaker_order: Cow::Borrowed(&data.speaker_order),
                                     filter: &data.filter,
                                     original,
                                     tabs,
@@ -1313,7 +1285,6 @@ fn transcript_lines(s: &State, m: &Meeting, p: Palette) -> (El, usize, Arc<[core
 // The gap and paragraph are siblings. Filtering can hide the paragraph without hiding its gap.
 struct TranscriptRowBuilder<'a> {
     lines: &'a [core::Line],
-    speaker_order: Cow<'a, HashMap<String, usize>>,
     filter: &'a str,
     original: bool,
     tabs: bool,
@@ -1338,7 +1309,6 @@ impl<'a> TranscriptRowBuilder<'a> {
     ) -> Self {
         Self {
             lines,
-            speaker_order: Cow::Owned(speaker_order(&m.lines)),
             filter,
             original: s.transcript_original,
             tabs: s.meeting_ui.tabs,
@@ -1422,12 +1392,7 @@ impl<'a> TranscriptRowBuilder<'a> {
             meta = meta.child(named(
                 text(line.who.clone())
                     .font(roles::GROUP.style())
-                    .color(if line.who == "You" {
-                        p.ink
-                    } else {
-                        [p.soft, p.faint]
-                            [self.speaker_order.get(&line.who).copied().unwrap_or(0) % 2]
-                    })
+                    .color(person_color(&line.who, p))
                     .truncate()
                     .min_w(0.0)
                     .key(SPEAKER_KEY),
@@ -2294,7 +2259,7 @@ mod tests {
                 palettes.push((name, theme::preset_palettes(preset, None, dark).page));
             }
             for (name, p) in palettes {
-                for who in ["You", "Me", "Speaker 1"] {
+                for who in ["You", "Me", "Them", "Speaker 1"] {
                     let (fill, fg) = turn_avatar_colors(who, person_color(who, p), p);
                     let ratio = theme::contrast_ratio(fill, fg);
                     assert!(
