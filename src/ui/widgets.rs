@@ -164,6 +164,7 @@ pub fn menu_separator(p: Palette) -> El {
 pub(super) fn scope_list_row(
     name: String,
     kind: &str,
+    date: Option<&str>,
     icon: &'static Icon,
     selected: bool,
     ink: Color,
@@ -175,6 +176,15 @@ pub(super) fn scope_list_row(
     } else {
         roles::COMPACT_SECTION.regular()
     };
+    let title = role.line(&name, ink).help_when_truncated(&name);
+    let content = if let Some(date) = date {
+        col()
+            .gap(Space::X1)
+            .child(title)
+            .child(roles::META.line(format!("{kind} · {date}"), p.faint))
+    } else {
+        title
+    };
     pressable(
         row()
             .w_full()
@@ -183,8 +193,11 @@ pub(super) fn scope_list_row(
             .px(Space::X10)
             .gap(Space::X10)
             .child(icons::draw(icon, icons::ROW, p.soft).a11y_hidden())
-            .child(role.line(name, ink).grow(1.0).shrink().a11y_hidden())
-            .children((!kind.is_empty()).then(|| roles::META.line(kind, p.faint).a11y_hidden())),
+            .child(content.grow(1.0).shrink().min_w(Space::X0).a11y_hidden())
+            .children(
+                (date.is_none() && !kind.is_empty())
+                    .then(|| roles::META.line(kind, p.faint).a11y_hidden()),
+            ),
     )
     .role("option")
     .checked(selected)
