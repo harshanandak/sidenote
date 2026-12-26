@@ -209,7 +209,6 @@ struct SurfaceTokens {
 struct MeaningTokens {
     page: SurfaceTokens,
     sidebar: SurfaceTokens,
-    sidebar_link_override: Option<Color>,
     page_inset: Color,
     surface: Color,
     floating_surface: Color,
@@ -339,7 +338,6 @@ mod classic {
                 fill: inset,
                 ..page
             },
-            sidebar_link_override: None,
             page_inset: inset,
             surface: pick(GREY_0, GREY_850),
             floating_surface: pick(GREY_0, GREY_825),
@@ -387,8 +385,6 @@ fn olive(dark: bool) -> MeaningTokens {
         tokens.page.text.primary = hex("#f0f2ea");
         tokens.page.text.body = hex("#e0e2d6");
         tokens.page.text.secondary = hex("#b7baab");
-        tokens.sidebar_link_override = tokens.sidebar.link;
-        tokens.page.link = Some(tokens.page.focus_ring);
     }
     tokens
 }
@@ -796,13 +792,11 @@ pub fn sidebar_palette_for(
     dark_theme: DarkTheme,
     page: Palette,
 ) -> Palette {
-    component_sidebar_palette(&tokens_for(dark, light_theme, dark_theme), page)
+    component_sidebar_palette(tokens_for(dark, light_theme, dark_theme).sidebar, page)
 }
 
-fn component_sidebar_palette(tokens: &MeaningTokens, page: Palette) -> Palette {
-    let sidebar = tokens.sidebar;
+fn component_sidebar_palette(sidebar: SurfaceTokens, page: Palette) -> Palette {
     Palette {
-        link: tokens.sidebar_link_override.or(page.link),
         side: sidebar.fill,
         ink: sidebar.text.primary,
         body: sidebar.text.body,
@@ -1201,7 +1195,6 @@ fn apply_colour_overrides(
         let ink = readable_ink_for(c);
         tokens.page.focus_ring = c;
         tokens.sidebar.focus_ring = c;
-        tokens.sidebar_link_override = None;
         tokens.page.link = tokens.page.link.map(|_| c);
         tokens.accent_solid = c;
         tokens.accent_on = ink;
@@ -1226,7 +1219,6 @@ fn apply_colour_overrides(
         tokens.switch_knob = c;
     }
     if let Some(c) = color_for(ColourToken::Link) {
-        tokens.sidebar_link_override = None;
         tokens.page.link = Some(c);
     }
     if let Some(c) = color_for(ColourToken::SideBg) {
@@ -1288,7 +1280,7 @@ pub fn sidebar_palette_for_overrides(
 ) -> Palette {
     let mut tokens = tokens_for(dark, light_theme, dark_theme);
     apply_colour_overrides(&mut tokens, custom_accent, overrides);
-    component_sidebar_palette(&tokens, page)
+    component_sidebar_palette(tokens.sidebar, page)
 }
 
 pub fn parse_hex_accent(input: &str) -> Option<[u8; 3]> {
@@ -1345,7 +1337,7 @@ pub(super) fn preset_palettes(
     let page = component_palette(&tokens);
     let sidebar = Palette {
         accent: tokens.sidebar.focus_ring,
-        ..component_sidebar_palette(&tokens, page)
+        ..component_sidebar_palette(tokens.sidebar, page)
     };
     let (page, sidebar, tile_accent) = if preset == ThemePreset::Custom {
         let custom = custom_accent.map(|[r, g, b]| {
@@ -2115,7 +2107,7 @@ mod token_tests {
         let page = palette_for(true, light, dark);
         assert_eq!(
             text(page),
-            ["#f0f2ea", "#e0e2d6", "#b7baab", "#a7a890", "#b7ce64"].map(hex)
+            ["#f0f2ea", "#e0e2d6", "#b7baab", "#a7a890", "#b8cf6c"].map(hex)
         );
         assert_eq!(
             text(palette_for(true, light, DarkTheme::OliveLayers)),
