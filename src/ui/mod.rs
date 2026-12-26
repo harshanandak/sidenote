@@ -1227,6 +1227,7 @@ impl State {
                 .unwrap_or_default()
         };
         s.hex.shell.device_name = TextEdit::new(&device_name);
+        s.hex.shell.nav_hidden = prefs.settings_nav_hidden;
         s.hex.recorder_microphone = prefs.recorder_microphone.clone();
         s.hex.recorder_system_audio = prefs.recorder_system_audio;
         s.hex.recorder_discard_no_speech = prefs.recorder_discard_no_speech;

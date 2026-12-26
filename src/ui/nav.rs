@@ -1959,7 +1959,7 @@ mod tests {
     fn the_sidebar_and_page_slide_on_one_edge_then_the_window_idles() {
         const FRAME: f64 = 1.0 / 60.0;
         let mut rt = new_meeting_runtime(1334.0, true);
-        own_prefs(&mut rt);
+        let _prefs = own_prefs(&mut rt);
         rt.state.sidebar_open.set(true);
         settle(&mut rt);
         let (x, y) = rt.find("nav-collapse").unwrap();
@@ -2013,7 +2013,7 @@ mod tests {
     fn folding_the_sidebar_never_moves_the_page_up_or_down() {
         for rail in [false, true] {
             let mut rt = new_meeting_runtime(1334.0, true);
-            own_prefs(&mut rt);
+            let _prefs = own_prefs(&mut rt);
             rt.state.sidebar_open.set(true);
             if rail {
                 rt.update(|s, _| set_recording(s));
@@ -2793,7 +2793,7 @@ mod tests {
             .flat_map(|w| [(w, false), (w, true)])
         {
             let mut rt = new_meeting_runtime(width, false);
-            own_prefs(&mut rt);
+            let _prefs = own_prefs(&mut rt);
             rt.set_system_dark(dark);
             with_insets(&mut rt, 138.0, crate::ui::TITLEBAR_H);
             for (open, toggle) in [(true, "nav-collapse"), (false, "sidebar-toggle")] {
@@ -2951,10 +2951,10 @@ mod tests {
 
     /// A toggle saves the sidebar preference, which every other test's `State::new` reads from
     /// the shared folder. A test that toggles keeps its own folder.
-    fn own_prefs(rt: &mut rune::Runtime<State>) {
-        let name = format!("sidenote-nav-{:?}", std::thread::current().id());
-        rt.state.store.root = std::env::temp_dir().join(name);
-        std::fs::create_dir_all(&rt.state.store.root).unwrap();
+    fn own_prefs(rt: &mut rune::Runtime<State>) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        rt.state.store.root = dir.path().to_owned();
+        dir
     }
 
     fn ctrl_backslash(rt: &mut rune::Runtime<State>) {
@@ -2973,7 +2973,7 @@ mod tests {
     fn the_toggles_and_ctrl_backslash_open_and_close_the_sidebar() {
         // Open: the toggle is in the sidebar. Closed: one toggle and one search at the top left.
         let mut rt = new_meeting_runtime(1334.0, false);
-        own_prefs(&mut rt);
+        let _prefs = own_prefs(&mut rt);
         // A hidden sidebar leaves no divider strip at the window's edge.
         let keys = [
             "nav-collapse",
@@ -3015,7 +3015,7 @@ mod tests {
     #[test]
     fn focus_follows_the_toggle_that_unmounts() {
         let mut rt = new_meeting_runtime(1334.0, false);
-        own_prefs(&mut rt);
+        let _prefs = own_prefs(&mut rt);
         rt.update(|_, tx| tx.focus("nav-collapse", true));
         rt.frame(0.0);
         rt.update(press_toggle);
@@ -3335,7 +3335,7 @@ mod tests {
         for (width, height) in [(1320.0, 900.0), (390.0, 844.0)] {
             for dark in [false, true] {
                 let mut rt = identity_rt(width, height, dark);
-                own_prefs(&mut rt);
+                let _prefs = own_prefs(&mut rt);
                 rt.update(|s, _| {
                     s.config.features.tasks = true;
                     s.config.features.people = true;
@@ -3413,7 +3413,7 @@ mod tests {
         for (width, height) in [(1334.0, 900.0), (390.0, 844.0)] {
             for dark in [false, true] {
                 let mut rt = identity_rt(width, height, dark);
-                own_prefs(&mut rt);
+                let _prefs = own_prefs(&mut rt);
                 ensure_open(&mut rt);
                 assert_full_identity(&rt, width);
                 let open_toggle = if width >= 600.0 {
@@ -3869,7 +3869,7 @@ mod tests {
         // At desktop width the patch stays inactive through docked collapse and reopen.
         for dark in [false, true] {
             let mut rt = identity_rt(1334.0, 900.0, dark);
-            own_prefs(&mut rt);
+            let _prefs = own_prefs(&mut rt);
             assert!(rt.state.sidebar_is_open());
             assert_eq!(count(&rt, "phone-drawer-titlebar-patch"), 0);
             tap(&mut rt, "nav-collapse");
@@ -4236,7 +4236,7 @@ mod tests {
     #[test]
     fn sidebar_diary_opens_page_and_shows_in_compact_rail() {
         let mut rt = new_meeting_runtime(1320.0, false);
-        own_prefs(&mut rt);
+        let _prefs = own_prefs(&mut rt);
         rt.set_full_keyboard_access(true);
         let dark = false;
         rt.update(|s, _| {
