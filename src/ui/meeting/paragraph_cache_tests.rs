@@ -142,23 +142,70 @@ fn cached_saved_parts_reuses_arc_until_lines_snapshot_or_id_changes() {
     assert!(!Arc::ptr_eq(&reloaded, &other));
 }
 
-#[test]
-fn filter_keystrokes_reuse_structural_grouping_and_haystacks_on_long_transcript() {
-    let lines: Arc<[Line]> = (0..3_000usize)
+fn long_transcript_lines() -> Arc<[Line]> {
+    (0..3_000usize)
         .map(|i| Line {
             at: format!("{}:{:02}", (i * 2) / 60, (i * 2) % 60),
             seconds: Some((i * 2) as u64),
             who: if i % 4 < 2 { "Maya" } else { "Arjun" }.into(),
             language: "English".into(),
             text: if i % 50 == 7 {
-                format!("Quarterly budget milestone {i} and हिंदी review")
+                format!("Quarterly budget milestone {i} and हिंदी \u{130}stanbul review")
             } else {
                 format!("Fragment {i} covering deployment checklist items")
             },
         })
         .collect::<Vec<_>>()
-        .into();
+        .into()
+}
 
+#[test]
+fn filter_keystrokes_reuse_structural_grouping_and_haystacks_on_long_transcript() {
+    let lines = long_transcript_lines();
+    let queries = [
+        "b",
+        "bu",
+        "bud",
+        "budg",
+        "budge",
+        "budget",
+        "budget ",
+        "budget m",
+        "हिंदी",
+        "i\u{307}stanbul",
+        "maya",
+        "",
+    ];
+
+    let mut cache = ParagraphCache::default();
+    let seed = cache.prepare(None, input(&lines, &[]));
+    for &q in &queries {
+        let mut fresh = ParagraphCache::default();
+        let mut req_expected = input(&lines, &[]);
+        req_expected.filter = q.into();
+        let expected = fresh.prepare(None, req_expected);
+
+        let mut req_actual = input(&lines, &[]);
+        req_actual.filter = q.into();
+        let actual = cache.prepare(None, req_actual);
+
+        assert!(Arc::ptr_eq(&seed.lines, &actual.lines));
+        let expected_mask: Vec<_> = expected
+            .paragraphs
+            .iter()
+            .map(|p| p.matches_filter)
+            .collect();
+        let actual_mask: Vec<_> = actual.paragraphs.iter().map(|p| p.matches_filter).collect();
+        assert_eq!(actual_mask, expected_mask, "filter mismatch for {q:?}");
+    }
+}
+
+#[test]
+#[ignore = "benchmark"]
+fn measure_transcript_filter_cache() {
+    use std::hint::black_box;
+
+    let lines = long_transcript_lines();
     let queries = [
         "b",
         "bu",
@@ -181,8 +228,8 @@ fn filter_keystrokes_reuse_structural_grouping_and_haystacks_on_long_transcript(
         for &q in &queries {
             let mut fresh = ParagraphCache::default();
             let mut req = input(&lines, &[]);
-            req.filter = q.into();
-            let prepared = fresh.prepare(None, req);
+            req.filter = black_box(q).into();
+            let prepared = black_box(fresh.prepare(None, req));
             expected_masks.push(
                 prepared
                     .paragraphs
@@ -205,8 +252,8 @@ fn filter_keystrokes_reuse_structural_grouping_and_haystacks_on_long_transcript(
         actual_masks.clear();
         for &q in &queries {
             let mut req = input(&lines, &[]);
-            req.filter = q.into();
-            let prepared = cache.prepare(None, req);
+            req.filter = black_box(q).into();
+            let prepared = black_box(cache.prepare(None, req));
             actual_masks.push(
                 prepared
                     .paragraphs
