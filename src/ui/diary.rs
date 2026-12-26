@@ -3,7 +3,7 @@
 use super::{
     State, check,
     list::{flat, text_title},
-    memory::{Tab, proposal_tab},
+    memory::{AutoTab, Tab, proposal_tab},
     roles,
     tasks::chevron,
     theme::Palette,
@@ -12,7 +12,10 @@ use super::{
 use chrono::{DateTime, Datelike, Duration, Local, Months, NaiveDate};
 use rune::{El, Key, KeyEvent, Tx, col, el, row};
 use rune_kit::Kit;
-use sidenote::core::{self, TaskItem, memory::ProposalStatus};
+use sidenote::core::{
+    self, TaskItem,
+    memory::{PendingProposal, ProposalStatus},
+};
 use std::collections::{BTreeSet, HashMap};
 
 /// Days added by "Show earlier days".
@@ -133,6 +136,33 @@ fn content_days(s: &State, selected: Option<NaiveDate>) -> Vec<NaiveDate> {
     timeline
 }
 
+fn day_proposals(
+    all: &[PendingProposal],
+    date: NaiveDate,
+) -> impl Iterator<Item = &PendingProposal> {
+    all.iter().filter(move |p| {
+        p.status == ProposalStatus::Pending && local_day(&p.created_at) == Some(date)
+    })
+}
+
+/// The Memory tab for a Diary link: Review only when all the work it counts is there. A day with
+/// nothing left goes by every proposal, so the link does not land on an empty list.
+pub(super) fn link_tab(all: &[PendingProposal], day: Option<NaiveDate>) -> Tab {
+    let mut tabs: Vec<Tab> = day
+        .into_iter()
+        .flat_map(|date| day_proposals(all, date))
+        .map(proposal_tab)
+        .collect();
+    if tabs.is_empty() {
+        tabs = all.iter().map(proposal_tab).collect();
+    }
+    if !tabs.is_empty() && tabs.iter().all(|tab| *tab == Tab::Conflicts) {
+        Tab::Conflicts
+    } else {
+        Tab::Review
+    }
+}
+
 /// What one day holds. Only the days on screen are gathered.
 fn day(s: &State, date: NaiveDate) -> Day<'_> {
     let f = &s.config.features;
@@ -190,14 +220,7 @@ fn day(s: &State, date: NaiveDate) -> Day<'_> {
                 memories.push((e.record_id.clone(), text));
             }
         }
-        proposals = s
-            .memory
-            .proposals
-            .iter()
-            .filter(|p| {
-                p.status == ProposalStatus::Pending && local_day(&p.created_at) == Some(date)
-            })
-            .count();
+        proposals = day_proposals(&s.memory.proposals, date).count();
     }
     Day {
         date,
@@ -490,6 +513,7 @@ fn memory_rows(d: &Day, p: Palette) -> El {
     }
     if d.proposals > 0 {
         let n = d.proposals;
+        let date = d.date;
         out = out.child(
             link(
                 format!(
@@ -502,7 +526,7 @@ fn memory_rows(d: &Day, p: Palette) -> El {
             .label("Review the memory proposals")
             .ml(24.0)
             .mt(2.0)
-            .on_press(|s: &mut State| s.diary_memory_review()),
+            .on_press(move |s: &mut State| s.diary_memory_review(Some(date))),
         );
     }
     out
@@ -997,7 +1021,7 @@ fn attention(s: &State) -> Vec<core::diary::Attention> {
 }
 
 impl State {
-    fn diary_memory_review(&mut self) {
+    fn diary_memory_review(&mut self, day: Option<NaiveDate>) {
         if self.memory.editing || !self.close_panel() {
             self.check.notice =
                 Some("Your draft is kept. Save or cancel it before opening Memory Review.".into());
@@ -1010,11 +1034,9 @@ impl State {
         self.memory.meeting = None;
         self.memory.person = None;
         self.memory.search = rune::TextEdit::default();
-        let mut tabs = self.memory.proposals.iter().map(proposal_tab);
-        self.memory.tab = match tabs.next() {
-            Some(Tab::Conflicts) if tabs.all(|tab| tab == Tab::Conflicts) => Tab::Conflicts,
-            _ => Tab::Review,
-        };
+        self.memory.tab = link_tab(&self.memory.proposals, day);
+        self.memory.auto_tab = AutoTab::Diary(day);
+        self.memory.tab_auto = true;
     }
     fn remember_diary(&mut self) {
         self.check.diary_return = Some(format!(
@@ -1409,7 +1431,7 @@ fn rail(s: &State, followups: &[core::diary::Attention], p: Palette) -> El {
                 link("Open Memory", p)
                     .key("diary-memory-all")
                     .on_press(|s: &mut State| {
-                        s.diary_memory_review();
+                        s.diary_memory_review(None);
                     }),
                 p,
             ));
@@ -1734,7 +1756,7 @@ mod tests {
             "source_fingerprint": "synthetic"
         })).unwrap()];
 
-        state.diary_memory_review();
+        state.diary_memory_review(None);
         assert!(state.on_memory());
         assert_eq!(state.memory.kind, None);
         assert_eq!(state.memory.shown_ids(), ["sample"]);
