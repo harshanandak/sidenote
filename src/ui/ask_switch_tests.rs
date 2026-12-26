@@ -7682,6 +7682,7 @@ fn assert_destination(rt: &Runtime<State>, destination: &str) {
 fn navigation_snapshot(s: &State) -> Event {
     let options = s.refresh_options();
     Event::Refreshed(refresh::Result {
+        transcript: None,
         generation: core::mutation_generation(),
         options,
         data: Some(Box::new(refresh::Data::read(options))),
@@ -8157,6 +8158,7 @@ fn suppression_failure_during_ui_apply_retries_unchanged_catalog() {
     let options = state.refresh_options();
     let snapshot = || {
         Event::Refreshed(refresh::Result {
+            transcript: None,
             generation: core::mutation_generation(),
             options,
             data: Some(Box::new(refresh::Data::read(options))),
@@ -9998,7 +10000,13 @@ fn meeting_switch_reads_off_thread_and_keeps_each_draft() {
         s.question = TextEdit::new("Second draft");
     });
     wake.recv_timeout(Duration::from_secs(5)).unwrap();
+    let refreshed = core::retranscribe::TranscriptStatus {
+        live_only: Some(true),
+        ..Default::default()
+    };
+    rt.state.transcribe.status = Some((OTHER.into(), refreshed));
     assert!(rt.state.poll_meeting_switch());
+    assert_eq!(rt.state.transcribe.status, Some((OTHER.into(), refreshed)));
     assert_eq!(rt.state.saved.messages[0].text, "Second meeting answer");
     assert_eq!(rt.state.question.text, "Second draft");
     rt.update(|s, tx| s.select(MEETING, tx));

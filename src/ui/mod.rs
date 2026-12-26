@@ -1295,6 +1295,9 @@ impl State {
 
     fn load_saved(&mut self) {
         self.meeting_switch.cancel();
+        if let Some(handle) = &self.scan_tx {
+            handle.invalidate_transcript();
+        }
         self.refresh_transcript_status();
         if let Some(scope) = self.active_scoped_ask().cloned() {
             let (key, saved) = self.load_scoped_ask_saved(&scope);
@@ -3075,7 +3078,9 @@ impl State {
                     }
                     return;
                 }
-                self.refresh_transcript_status();
+                if let Some(transcript) = result.transcript {
+                    transcript.apply(self);
+                }
                 let Some(data) = result.data else {
                     return;
                 };
@@ -6853,6 +6858,7 @@ fn core_spec() -> AppSpec<State> {
                 data.meetings = published;
                 data.pipeline = s.tasks.pipeline.clone();
                 s.apply_event(Event::Refreshed(refresh::Result {
+                    transcript: None,
                     generation: core::mutation_generation(),
                     options: s.refresh_options(),
                     data: Some(Box::new(data)),
@@ -8393,6 +8399,7 @@ mod tasks_advanced_scene_tests {
         let mut projects = core::Projects::default();
         projects.projects.push("Alpha".into());
         state.apply_event(Event::Refreshed(refresh::Result {
+            transcript: None,
             generation,
             options: opts,
             data: Some(make_data(Some(old_co), old_seq, Some(projects))),
@@ -8401,6 +8408,7 @@ mod tasks_advanced_scene_tests {
         assert!(state.tasks.projects.projects.iter().any(|p| p == "Alpha"));
 
         state.apply_event(Event::Refreshed(refresh::Result {
+            transcript: None,
             generation,
             options: opts,
             data: Some(make_data(None, old_fail_seq, None)),
@@ -8412,6 +8420,7 @@ mod tasks_advanced_scene_tests {
         let newest_seq = core::orgs::next_read_seq();
         newest.read_seq = newest_seq;
         state.apply_event(Event::Refreshed(refresh::Result {
+            transcript: None,
             generation,
             options: opts,
             data: Some(make_data(Some(newest), newest_seq, None)),
