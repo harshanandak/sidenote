@@ -304,7 +304,7 @@ fn stepper(
 }
 
 fn group_card(title: &'static str, rows: Vec<El>, p: Palette) -> El {
-    card(title, col().w_full().children(rows), p).mt(Space::X0)
+    card(title, col().w_full().children(rows), p).key(title)
 }
 
 fn pick_app_font(s: &mut State, font: AppFont) {
@@ -572,7 +572,7 @@ pub(super) fn tab(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         .w_full()
         .min_w(Space::X0)
         .mt(Space::X14)
-        .children(appearance::save_failed_alert(s, p))
+        .children(appearance::save_failed_alert(s, p).map(|alert| alert.mb(Space::X14)))
         .child(preview_card(s, p))
         .child(text_card)
         .child(shape_card)
@@ -873,6 +873,12 @@ mod tests {
             }
             let preview = rt.presented("look-sample-card").unwrap().0;
             let title = rt.presented("look-sample-title").unwrap().0;
+            let cards = ["look-sample-card", "Text", "Shape", "Motion"]
+                .map(|key| rt.presented(key).expect(key).0);
+            for pair in cards.windows(2) {
+                let gap = pair[1][1] - (pair[0][1] + pair[0][3]);
+                assert!((gap - Space::X16).abs() <= 1.0, "{gap}");
+            }
             assert!((title[0] - preview[0] - Space::X18).abs() <= 1.0);
             let root = rt.presented("sidenote-look-shape-tab").expect("tab").0;
             assert!(
