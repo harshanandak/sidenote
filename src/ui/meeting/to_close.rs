@@ -1,7 +1,6 @@
 //! Pending Memory proposals tied to a saved meeting.
 use super::*;
-use crate::ui::kit::card;
-use crate::ui::kit::tokens::{Radius, Size, Space, corner, row_height};
+use crate::ui::kit::tokens::{Elevation, Radius, Size, Space, corner, row_height};
 use crate::ui::{icons, memory};
 use rune::KeyEvent;
 use sidenote::core::memory::{
@@ -10,6 +9,7 @@ use sidenote::core::memory::{
 
 const PANEL_LIMIT: usize = 3;
 const BUTTON_SIZE: f32 = Space::X12 * 2.0;
+const MARK_STROKE: f32 = 1.4;
 const ICON_SIZE: f32 = 13.0;
 #[cfg(test)]
 const MORE_KEY: &str = "meeting-to-close-more";
@@ -245,6 +245,7 @@ fn action_button(
     help: &'static str,
     key: String,
     on_action: RowAction,
+    icon_size: f32,
     p: Palette,
 ) -> El {
     let on_key_action = Rc::clone(&on_action);
@@ -253,7 +254,7 @@ fn action_button(
             .radius(Radius::PILL)
             .border(Space::X1, p.line)
             .center()
-            .child(icons::draw(icon, ICON_SIZE, p.soft).a11y_hidden()),
+            .child(icons::draw(icon, icon_size, p.soft).a11y_hidden()),
     )
     .key(key)
     .label(label)
@@ -278,6 +279,7 @@ fn row_view(
     pp: &PendingProposal,
     next_accept: String,
     next_dismiss: String,
+    panel: bool,
     p: Palette,
 ) -> El {
     let id = pp.proposal.id.clone();
@@ -301,16 +303,28 @@ fn row_view(
     let on_dismiss = Rc::new(move |s: &mut State, tx: &mut Tx| {
         decide(s, tx, &dismiss_pp, false, &next_dismiss);
     });
-    let line = row()
+    let icon_size = if panel { ICON_SIZE } else { Space::X12 };
+    let mut line = row()
         .key(format!("{prefix}-row-{id}"))
         .w_full()
         .h(row_height(Size::TO_CLOSE_ROW))
         .items_center()
-        .gap(Space::X6)
+        .gap(if panel { Space::X6 } else { Space::X10 });
+    let text = if panel {
+        roles::CONTROL.line(&label, p.ink)
+    } else {
+        line = line.child(
+            el().key(format!("{prefix}-mark-{id}"))
+                .size(Space::X14, Space::X14)
+                .radius(Radius::PILL)
+                .border(MARK_STROKE, p.mark)
+                .a11y_hidden(),
+        );
+        roles::NAV.line(&label, p.body)
+    };
+    let line = line
         .child(
-            roles::CONTROL
-                .line(&label, p.ink)
-                .key(format!("{prefix}-text-{id}"))
+            text.key(format!("{prefix}-text-{id}"))
                 .grow(1.0)
                 .min_w(Space::X0)
                 .shrink()
@@ -322,6 +336,7 @@ fn row_view(
             accept_help,
             accept_key(prefix, &id),
             on_accept,
+            icon_size,
             p,
         ))
         .child(action_button(
@@ -330,6 +345,7 @@ fn row_view(
             "Dismiss",
             dismiss_key(prefix, &id),
             on_dismiss,
+            icon_size,
             p,
         ));
     if let Some(error) = s.memory.errors.get(&id) {
@@ -362,26 +378,42 @@ fn section_for(s: &State, target: &Target, panel: bool, p: Palette) -> Option<El
     let heading_row = row()
         .w_full()
         .items_center()
-        .gap(Space::X8)
         .role("heading")
         .level(3)
-        .label("To close")
-        .child(roles::COMPACT_SECTION.line("To close", p.ink))
-        .child(roles::META.line(total.to_string(), p.faint));
+        .label("To close");
+    let heading_row = if panel {
+        heading_row
+            .gap(Space::X8)
+            .child(roles::COMPACT_SECTION.line("To close", p.ink))
+            .child(roles::META.line(total.to_string(), p.faint))
+    } else {
+        heading_row
+            .key("meeting-to-close-heading")
+            .h(Space::X26)
+            .gap(Space::X7)
+            .child(icons::draw(&icons::CHEVRON_DOWN, Space::X11, p.soft).a11y_hidden())
+            .child(roles::NAV.bold().line("To close", p.ink))
+            .child(roles::META.line(format!("{total} from this meeting"), p.faint))
+    };
     let mut container = if panel {
         col().key(prefix).w_full().gap(Space::X4)
     } else {
-        card::surface(p)
+        col()
+            .w_full()
+            .min_w(Space::X0)
+            .radius(corner(Radius::CARD))
+            .fill(p.card)
+            .box_shadow(Elevation::ring(p.line))
             .key(prefix)
             .px(Space::X12)
-            .py(Space::X8)
-            .gap(Space::X2)
+            .pt(Space::X8)
+            .pb(Space::X6)
     };
     container = container.child(heading_row);
     for (index, pp) in items[..shown].iter().enumerate() {
         let next_accept = next_focus_key(target, &ids, index, true, panel, has_more);
         let next_dismiss = next_focus_key(target, &ids, index, false, panel, has_more);
-        container = container.child(row_view(s, prefix, pp, next_accept, next_dismiss, p));
+        container = container.child(row_view(s, prefix, pp, next_accept, next_dismiss, panel, p));
     }
     if panel && has_more {
         let more_target = target.clone();
@@ -1078,6 +1110,118 @@ mod tests {
             assert!(s.memory.kind.is_none());
             assert!(s.memory.search.text.is_empty());
         });
+    }
+
+    fn card_fixture<const DARK: bool>(s: &State, _: &mut rune::Cx<State>) -> El {
+        col().w_full().child(
+            section_for(
+                s,
+                &Target::Meeting("pilot".into()),
+                s.meeting_ui.side_panel_open,
+                theme::palette(DARK),
+            )
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn summary_card_and_panel_geometry() {
+        let _scoped = crate::test_paths::scoped();
+        let long = "Confirm the revised delivery window before Friday. ".repeat(12);
+        for width in [360.0, 1320.0] {
+            for dark in [false, true] {
+                let p = theme::palette(dark);
+                for (panel, count) in [(false, 1), (false, 3), (true, 3)] {
+                    let mut s = State::new();
+                    s.config.features.memory = true;
+                    s.meeting_ui.side_panel_open = panel;
+                    s.memory.proposals = (0..count)
+                        .map(|i| sample_proposal(&i.to_string(), "pilot", &long, ProposalOp::Add))
+                        .collect();
+                    let mut rt = Runtime::with_text(
+                        s,
+                        if dark {
+                            card_fixture::<true>
+                        } else {
+                            card_fixture::<false>
+                        },
+                        (width, 820.0),
+                        Env::default(),
+                        TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+                    );
+                    rt.frame(0.0);
+                    let card = rect_of(&rt, "meeting-to-close");
+                    let first = rect_of(&rt, "meeting-to-close-row-0");
+                    let label = rect_of(&rt, "meeting-to-close-text-0");
+                    let accept = rect_of(&rt, "meeting-to-close-accept-0");
+                    let dismiss = rect_of(&rt, "meeting-to-close-dismiss-0");
+                    assert_eq!(first[3], 34.0);
+                    assert_eq!(&accept[2..], &[24.0, 24.0]);
+                    assert_eq!(&dismiss[2..], &[24.0, 24.0]);
+                    assert_eq!(dismiss[0] - accept[0], if panel { 30.0 } else { 34.0 });
+                    assert!(label[3] <= 18.0 && label[2] > 0.0);
+                    assert!(label[0] + label[2] <= accept[0]);
+                    if count == 3 {
+                        let second = rect_of(&rt, "meeting-to-close-row-1");
+                        assert_eq!(second[1] - first[1], if panel { 38.0 } else { 34.0 });
+                    }
+                    if panel {
+                        assert_eq!(first[1] - card[1], 24.0);
+                        assert_eq!(label[0], first[0]);
+                        assert_eq!(count_key(&rt, "meeting-to-close-mark-0"), 0);
+                        continue;
+                    }
+                    let heading = rect_of(&rt, "meeting-to-close-heading");
+                    assert_eq!(
+                        heading,
+                        [card[0] + 12.0, card[1] + 8.0, card[2] - 24.0, 26.0]
+                    );
+                    assert_eq!(first[1], heading[1] + 26.0);
+                    assert_eq!(card[3], if count == 1 { 74.0 } else { 142.0 });
+                    let mark = rect_of(&rt, "meeting-to-close-mark-0");
+                    assert_eq!(&mark[2..], &[14.0, 14.0]);
+                    assert_eq!(label[0], mark[0] + 24.0);
+                    let expected = format!("{count} from this meeting");
+                    let elements = rt.elements();
+                    let active = |key: &str| {
+                        elements
+                            .iter()
+                            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                            .unwrap()
+                    };
+                    assert!(
+                        elements
+                            .iter()
+                            .any(|e| !e.exiting && e.text.as_deref() == Some(expected.as_str()))
+                    );
+                    assert_eq!(
+                        active("meeting-to-close-text-0").help.as_deref(),
+                        Some(long.as_str())
+                    );
+                    assert_eq!(active("meeting-to-close").fill, p.card);
+                    assert_eq!(active("meeting-to-close").radius, 12.0);
+                    assert_eq!(active("meeting-to-close-mark-0").border_color, Some(p.mark));
+                    assert_eq!(
+                        active("meeting-to-close-accept-0").border_color,
+                        Some(p.line)
+                    );
+                    if count == 3 {
+                        rt.update(|s, _| {
+                            s.memory
+                                .errors
+                                .insert("0".into(), "Unable to save this decision. ".repeat(12));
+                        });
+                        rt.frame(0.0);
+                        rt.settle_all();
+                        rt.frame(0.0);
+                        let error = rect_of(&rt, "meeting-to-close-error-0");
+                        assert!(error[3] > 0.0);
+                        assert!(rect_of(&rt, "meeting-to-close-row-1")[1] >= error[1] + error[3]);
+                        assert!(rect_of(&rt, "meeting-to-close")[3] > card[3]);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
