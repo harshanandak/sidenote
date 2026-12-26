@@ -6814,6 +6814,35 @@ fn core_spec() -> AppSpec<State> {
             }),
             // The sidebar beside each page it serves, with an update waiting, with a project
             // chosen, with every project shown, and folded to its rail.
+            ("sidebar-chats-empty", |s| {
+                scene_side(s, State::go_home);
+                s.sidebar_mode = core::SidebarMode::Chats;
+                s.chats_index = Arc::default();
+            }),
+            ("sidebar-chats-full", |s| {
+                scene_side(s, State::go_home);
+                s.sidebar_mode = core::SidebarMode::Chats;
+                s.chats_index = Arc::new(refresh::ChatsIndex {
+                    threads: [
+                        "Northwind launch",
+                        "Contoso review",
+                        "Fabrikam timeline",
+                        "Northwind follow-up",
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, title)| refresh::ChatSummary {
+                        id: format!("chat-{i}"),
+                        title: title.into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                });
+            }),
+            ("chat-open", |s| {
+                scene_screens_home(s);
+                s.start_new_chat(core::chat_store::ChatScope::AllMeetings);
+            }),
             ("sidebar-meetings", |s| scene_side(s, State::go_meetings)),
             ("sidebar-experiments-off", |s| {
                 hex::scene(s, false);
