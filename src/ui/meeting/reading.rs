@@ -3864,7 +3864,7 @@ mod tests {
             assert_eq!(element(&rt, "meeting-status-slot").rect[3], 0.0);
             rt.update(|s, _| {
                 let m = s.meetings.iter_mut().find(|m| m.id == id).unwrap();
-                m.notes_freshness.english_transcript = core::notes::freshness::Freshness::Stale {
+                m.notes_freshness.summary = core::notes::freshness::Freshness::Stale {
                     made_from: "previous".into(),
                 };
             });

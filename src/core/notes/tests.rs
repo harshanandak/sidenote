@@ -437,9 +437,10 @@ fn freshness_queue_receipts_require_successful_publication() {
         };
         let before = snapshot();
         let meeting = loaded();
-        assert!(
-            crate::core::export::notes_markdown(&meeting)
-                .contains("These notes were made before the transcript changed.")
+        let notice = "These notes were made before the transcript changed.";
+        assert_eq!(
+            crate::core::export::notes_markdown(&meeting).contains(notice),
+            !script_wins
         );
         let freshness = meeting.notes_freshness;
         assert_eq!(snapshot(), before);
@@ -468,7 +469,9 @@ fn freshness_queue_receipts_require_successful_publication() {
             let (english, stamp) =
                 crate::core::meeting_router::inputs::Snapshot::read_stamped(&path, 4096).unwrap();
             freshness::record(&root.0, &folder, ID, &english, "invalid", stamp);
-            let updated = loaded().notes_freshness;
+            let meeting = loaded();
+            assert!(crate::core::export::notes_markdown(&meeting).contains(notice));
+            let updated = meeting.notes_freshness;
             assert_eq!(updated.english_transcript, NotKnownStale);
             assert_eq!(updated.summary, stale);
             crate::core::store_io::atomic_write(&summary_path, &bytes).unwrap();

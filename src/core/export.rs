@@ -12,7 +12,7 @@ pub const INTERRUPTED: &str = "Part of this recording may be missing.";
 
 pub fn stale_notes_notice(m: &Meeting) -> Option<&'static str> {
     matches!(
-        m.notes_freshness.english_transcript,
+        m.notes_freshness.summary,
         super::notes::freshness::Freshness::Stale { .. }
     )
     .then_some("These notes were made before the transcript changed.")
@@ -281,7 +281,7 @@ mod tests {
         let mut m = meeting();
         let notice = "These notes were made before the transcript changed.";
         assert!(!notes_markdown(&m).contains(notice));
-        m.notes_freshness.english_transcript = crate::core::notes::freshness::Freshness::Stale {
+        m.notes_freshness.summary = crate::core::notes::freshness::Freshness::Stale {
             made_from: "previous".into(),
         };
         let text = notes_markdown(&m);
