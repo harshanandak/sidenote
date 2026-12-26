@@ -153,6 +153,7 @@ pub(super) const AGENT_LIST: &str = "agent-list";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegeneratePrompt {
+    live: bool,
     pub id: String,
     pub mode: Request,
     pub revision: String,
@@ -268,7 +269,9 @@ pub enum Completion {
     Conflict(usize, Option<instructions::Entry>, Retry),
     Tested(usize, Result<std::time::Duration, String>),
     Requested(String, notes::Submission),
+    LiveChecked(Box<sidenote::core::meeting_parts::Meeting>, Option<String>),
     ConfirmRegenerate {
+        live: bool,
         id: String,
         mode: Request,
         revision: String,
@@ -286,6 +289,7 @@ enum Work {
     Reset(usize, Option<String>),
     Test(usize, String),
     Request(String, Request, Option<String>),
+    CheckLive(String, Option<String>),
 }
 fn agent(index: usize) -> Agent {
     Agent::ALL[index]
@@ -343,11 +347,35 @@ fn run(root: &Path, work: Work) -> Result<Completion, String> {
             index,
             notes::test_helper(HELPERS[index], &model),
         )),
+        Work::CheckLive(id, consent) => {
+            let mode = Request::TryAgain;
+            if consent.is_none()
+                && let Some(revision) = notes::pending_edit_consent(&id, mode)
+                    .map_err(|_| "Could not read saved summary edits. Your summary was kept.")?
+            {
+                return Ok(Completion::ConfirmRegenerate {
+                    id,
+                    mode,
+                    revision,
+                    live: true,
+                });
+            }
+            let meeting = sidenote::core::meeting_parts::read(&sidenote::core::state_dir(), &id)
+                .ok()
+                .flatten()
+                .ok_or("This meeting is no longer available.")?;
+            Ok(Completion::LiveChecked(Box::new(meeting), consent))
+        }
         Work::Request(id, mode, consent) => {
             if consent.is_none() && !matches!(mode, Request::SortAgain | Request::RedoTasks) {
                 match notes::pending_edit_consent(&id, mode) {
                     Ok(Some(revision)) => {
-                        return Ok(Completion::ConfirmRegenerate { id, mode, revision });
+                        return Ok(Completion::ConfirmRegenerate {
+                            id,
+                            mode,
+                            revision,
+                            live: false,
+                        });
                     }
                     Ok(None) => {}
                     Err(error) => {
@@ -387,7 +415,7 @@ impl State {
     }
     fn notes_work(&mut self, work: Work, label: &'static str) {
         if self.ai_notes.pending.is_some() || self.ai_notes.scene {
-            if matches!(work, Work::Request(..)) {
+            if matches!(work, Work::Request(..) | Work::CheckLive(..)) {
                 if self.selected.is_none() {
                     self.notice = Some(SUMMARY_BUSY.into());
                 } else {
@@ -396,7 +424,7 @@ impl State {
             }
             return;
         }
-        if matches!(work, Work::Request(..)) {
+        if matches!(work, Work::Request(..) | Work::CheckLive(..)) {
             self.notice.take_if(|message| {
                 matches!(
                     message.as_str(),
@@ -604,8 +632,21 @@ impl State {
             Ok(Completion::Requested(id, submission)) => {
                 self.apply_notes_admission(&id, submission);
             }
-            Ok(Completion::ConfirmRegenerate { id, mode, revision }) => {
-                self.ai_notes.regenerate_confirm = Some(RegeneratePrompt { id, mode, revision });
+            Ok(Completion::LiveChecked(meeting, consent)) => {
+                self.generate_checked_notes(*meeting, consent)
+            }
+            Ok(Completion::ConfirmRegenerate {
+                id,
+                mode,
+                revision,
+                live,
+            }) => {
+                self.ai_notes.regenerate_confirm = Some(RegeneratePrompt {
+                    id,
+                    mode,
+                    revision,
+                    live,
+                });
             }
         }
     }
@@ -744,6 +785,9 @@ impl State {
             self.notes_save_settings(settings, "Switching summaries to Codex...");
         }
     }
+    pub(super) fn check_live_edits(&mut self, id: String) {
+        self.notes_work(Work::CheckLive(id, None), SUMMARY_REQUEST);
+    }
     pub fn request_notes(&mut self, id: String, mode: Request) {
         if !matches!(mode, Request::RedoTasks | Request::SortAgain)
             && self.refuse_while_generate_pending(&id)
@@ -784,11 +828,18 @@ impl State {
 fn close_regenerate_confirm(s: &mut State) {
     s.ai_notes.regenerate_confirm = None;
 }
-fn confirm_regenerate(s: &mut State) {
+pub(super) fn confirm_regenerate(s: &mut State) {
     if s.ai_notes.pending.is_some() || s.ai_notes.scene {
         return;
     }
     if let Some(prompt) = s.ai_notes.regenerate_confirm.take() {
+        if prompt.live {
+            s.notes_work(
+                Work::CheckLive(prompt.id, Some(prompt.revision)),
+                SUMMARY_REQUEST,
+            );
+            return;
+        }
         s.notes_work(
             Work::Request(prompt.id, prompt.mode, Some(prompt.revision)),
             SUMMARY_REQUEST,
@@ -2014,6 +2065,7 @@ mod tests {
             id: "1793946600000-123".into(),
             mode: Request::TryAgain,
             revision: "rev-northwind".into(),
+            live: false,
         });
         let mut rt = rune::Runtime::new(
             s,
