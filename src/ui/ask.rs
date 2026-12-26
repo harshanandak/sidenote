@@ -426,6 +426,7 @@ fn focus_in_ask(s: &State, tx: &Tx) -> bool {
 
 pub(super) fn focus_open(s: &mut State, tx: &mut Tx) -> bool {
     if (s.runner_open || s.ask_settings.scope_open)
+        && s.page() != Page::Chats
         && no_agent(s, s.asks.contains_key(&s.ask_key()))
     {
         // The card renders its no-agent branch, which builds neither menu's anchor:
@@ -1141,6 +1142,7 @@ fn mount_ask_menu(
             hide_toggle_key(s, e, tx)
                 || match key {
                     PICKER_KEY => picker_key(s, e, tx),
+                    _ if s.page() == Page::Chats => false,
                     _ => type_in_question(s, e, tx),
                 }
         })
@@ -1154,9 +1156,11 @@ fn prompts_open(s: &State) -> bool {
     s.ask_settings.scope_open && matches!(s.ask_settings.options_section, Some(Prompts))
 }
 
-fn mount_ask_menus(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
+pub(super) fn mount_ask_menus(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
     // The no-agent branch does not build the options trigger.
-    let no_agent = no_agent(s, s.asks.contains_key(&s.ask_key()));
+    let chat = s.page() == Page::Chats;
+    let anchor = if chat { "chat-composer" } else { "ask-pill" };
+    let no_agent = !chat && no_agent(s, s.asks.contains_key(&s.ask_key()));
     if s.runner_open
         && !no_agent
         && (!s.ask_settings.connection.settings.enabled || local_picker::configured(s))
@@ -1167,14 +1171,14 @@ fn mount_ask_menus(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
             p,
             layer,
             runner_choice(s, p),
-            (PICKER_KEY, "Ask model", "ask-pill", 8.0),
+            (PICKER_KEY, "Ask model", anchor, 8.0),
             close_model_picker_keep_refresh,
         );
     } else if s.ask_settings.scope_open && !no_agent {
         let placement = if prompts_open(s) {
-            ("ask-prompts", "Saved prompts", "ask-pill", 8.0)
+            ("ask-prompts", "Saved prompts", anchor, 8.0)
         } else {
-            (OPTIONS_KEY, "Ask options", "ask-pill", 8.0)
+            (OPTIONS_KEY, "Ask options", anchor, 8.0)
         };
         mount_ask_menu(s, k, p, layer, options_choices(s, p), placement, |s| {
             s.ask_settings.scope_open = false;
@@ -1374,9 +1378,11 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
         None => {
             unified_model_rows(s, p, &mut menu);
             menu.item(ask_menu_separator(p));
-            menu.section("Ask about", p);
-            scope_choices(s, p, &mut menu);
-            menu.item(ask_menu_separator(p));
+            if s.page() != Page::Chats {
+                menu.section("Ask about", p);
+                scope_choices(s, p, &mut menu);
+                menu.item(ask_menu_separator(p));
+            }
             let model = ask_model_row("More models", p, &picker_label(s))
                 .key("ask-options-model")
                 .h(DOCK_BUTTON);
@@ -1393,6 +1399,9 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
                     }
                 })
             });
+            if s.page() == Page::Chats {
+                return menu;
+            }
             menu.item(
                 ask_menu_row("Mode", p, Some("Read only"))
                     .key("ask-options-mode")
@@ -2265,8 +2274,16 @@ fn options_provider(s: &State) -> &'static str {
         .unwrap_or("auto")
 }
 
-fn options_button(s: &State, p: Palette) -> El {
-    let scope = scope_text(s);
+pub(super) fn options_button(s: &State, p: Palette) -> El {
+    let scope = if s.page() == Page::Chats {
+        s.chats
+            .active
+            .as_ref()
+            .map(|t| super::chats::scope_short_label(&t.meta.scope).to_owned())
+            .unwrap_or_default()
+    } else {
+        scope_text(s)
+    };
     let model = picker_label(s);
     let toggle = |s: &mut State, tx: &mut Tx| {
         s.ask_settings.scope_open = !s.ask_settings.scope_open;
@@ -2355,6 +2372,15 @@ pub(super) fn picker_label(s: &State) -> String {
         return short_model(s);
     }
     let current = choice_label(s, s.ask_runner_name(), s.ask_model().as_deref());
+    if s.page() == Page::Chats {
+        return if s.runners.iter().any(|r| {
+            Some(r.name.as_str()) == s.ask_runner_name() && core::ask_options::supports_thinking(r)
+        }) {
+            format!("{current} · {}", s.ask_thinking().label())
+        } else {
+            current
+        };
+    }
     match s.asks.get(&s.ask_key()) {
         Some(run)
             if Some(run.runner.as_str()) != s.ask_runner_name() || run.model != s.ask_model() =>

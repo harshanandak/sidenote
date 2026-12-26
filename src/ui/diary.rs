@@ -906,7 +906,7 @@ impl State {
             return;
         }
         let t = matches.into_iter().next().unwrap();
-        if !self.close_panel() {
+        if !self.leave_panel() {
             self.check.notice =
                 Some("Your task draft is kept. Save or cancel it in Tasks first.".into());
             return;
@@ -1022,7 +1022,7 @@ fn attention(s: &State) -> Vec<core::diary::Attention> {
 
 impl State {
     fn diary_memory_review(&mut self, day: Option<NaiveDate>) {
-        if self.memory.editing || !self.close_panel() {
+        if self.memory.editing || !self.leave_panel() {
             self.check.notice =
                 Some("Your draft is kept. Save or cancel it before opening Memory Review.".into());
             return;
@@ -1053,7 +1053,7 @@ impl State {
                 Some("Your Memory draft is kept. Save or cancel it in Memory first.".into());
             return;
         }
-        if !self.close_panel() {
+        if !self.leave_panel() {
             self.check.notice =
                 Some("Your task draft is kept. Save or cancel it in Tasks first.".into());
             return;
@@ -1128,7 +1128,7 @@ impl State {
         }
     }
     fn diary_tasks_filter(&mut self, label: String, filter: core::diary::TaskSelection) {
-        if !self.close_panel() {
+        if !self.leave_panel() {
             self.check.notice =
                 Some("Your task draft is kept. Save or cancel it in Tasks first.".into());
             return;
@@ -1151,7 +1151,7 @@ impl State {
             self.memory.notice = Some("Save or cancel your Memory draft before returning.".into());
             return;
         }
-        if !self.close_panel() {
+        if !self.leave_panel() {
             return;
         }
         let key = self.check.diary_return.take();

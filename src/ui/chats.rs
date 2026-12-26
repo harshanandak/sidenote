@@ -5,12 +5,12 @@ use super::{
     cards, icons,
     kit::{
         ControlState, Kit,
-        ask_pill::{ask_pill, ask_pill_field},
+        ask_pill::ask_pill_field,
         button::{ButtonVariant, button, paint as button_paint, stateful_shell},
         dialog::dialog_field,
         empty_state::empty_state,
         segmented::{SegmentedVariant, segment, segment_label, segmented_track},
-        tokens::{Radius, Size, Space, corner, row_height},
+        tokens::{Elevation, Radius, Size, Space, corner, row_height},
     },
     list::flat,
     projects_page::project_entries,
@@ -2050,7 +2050,25 @@ fn composer_dock(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
         |s, _tx: &mut Tx| s.send_chat_message(),
         k,
     );
-    let composer = ask_pill([input, action], s.chats.composer.focused, p)
+    let ring = if s.chats.composer.focused {
+        p.accent
+    } else {
+        p.line
+    };
+    let composer = row()
+        .w_full()
+        .h(Size::ASK)
+        .pl(Space::X20)
+        .pr(Space::X8)
+        .gap(Space::X4)
+        .items_center()
+        .radius(Radius::ASK)
+        .fill(p.card)
+        .shadow(Space::X2, Space::X12, p.shadow)
+        .box_shadow(Elevation::ring(ring))
+        .child(input)
+        .child(super::ask::options_button(s, p))
+        .child(action)
         .key("chat-composer")
         .max_w(ORDINARY_ASK_WIDTH)
         .on_press(|_: &mut State, tx: &mut Tx| tx.focus("chat-composer-input", false));
@@ -2132,6 +2150,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         )
         .child(workspace);
 
+    if s.chats.active.is_some() {
+        super::ask::mount_ask_menus(s, k, p, &mut layer);
+    }
     let viewport = super::widgets::scroll(wide_page_shell(narrow, body, p), "chats-scroll");
     col()
         .key("chats-pane")
@@ -2705,6 +2726,108 @@ mod tests {
                     width > 0.0 && x >= 0.0 && x + width <= 1000.0,
                     "{key} at {x} with width {width} for {title}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn chat_model_menu_fits_and_applies_to_the_next_send() {
+        use crate::ui::ask_switch_tests::settle_ask_bar;
+        fn view<const DARK: bool>(s: &State, _: &mut rune::Cx<State>) -> El {
+            let p = theme::palette(DARK);
+            pane(s, &theme::kit(&p), p, s.app_w.get() < 600.0)
+        }
+        fn check(rt: &rune::Runtime<State>, action: &str) {
+            let elements = rt.elements();
+            let get = |key: &str| {
+                elements
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                    .unwrap()
+            };
+            let [x, y, w, h] = get("chat-composer").rect;
+            let input = get("chat-composer-input").rect;
+            let model = get("ask-options");
+            let button = get(action).rect;
+            assert_eq!(h, Size::ASK);
+            assert_eq!(model.visible, model.rect);
+            assert_eq!(&model.rect[2..], &[DOCK_BUTTON, DOCK_BUTTON]);
+            assert!(input[2] > 0.0 && input[0] + input[2] <= model.rect[0]);
+            assert_eq!(model.rect[0] + DOCK_BUTTON + Space::X4, button[0]);
+            assert_eq!(button[0] + button[2] + Space::X8, x + w);
+            assert!(x >= 0.0 && x + w <= rt.state.app_w.get() && y + h <= 800.0);
+        }
+
+        for width in [360.0, 390.0, 1320.0] {
+            for dark in [false, true] {
+                let _scope = crate::test_paths::scoped();
+                let dir = tempfile::tempdir().unwrap();
+                let mut state = state_in(dir.path(), "3");
+                state.app_w.set(width);
+                state.meetings = vec![meeting("1700000000001-1")];
+                install_fixture_runners(&mut state);
+                state.start_new_chat(ChatScope::AllMeetings);
+                state.ask_settings.pick = Some(("Claude Sonnet".into(), None));
+                let mut rt = rune::Runtime::new(
+                    state,
+                    if dark { view::<true> } else { view::<false> },
+                    (width, 800.0),
+                    rune::Env::default(),
+                );
+                rt.set_full_keyboard_access(true);
+                settle_ask_bar(&mut rt);
+                check(&rt, "chat-send-button");
+                rt.update(|s, tx| {
+                    s.chats.composer = TextEdit::new("What was decided?");
+                    tx.focus("ask-options", true);
+                });
+                settle_ask_bar(&mut rt);
+                check(&rt, "chat-send-button");
+                rt.key(rune::Key::Enter.into());
+                settle_ask_bar(&mut rt);
+                let menu = rt
+                    .elements()
+                    .into_iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some("ask-options-menu"))
+                    .unwrap();
+                assert_eq!(menu.visible, menu.rect);
+                let [x, y, w, h] = menu.rect;
+                assert_eq!(w, 240.0);
+                assert!(x >= 0.0 && y >= 0.0 && x + w <= width && y + h <= 800.0);
+                assert!(rt.find("ask-options-all-meetings").is_none());
+                rt.key(rune::Key::Escape.into());
+                settle_ask_bar(&mut rt);
+                assert!(rt.find("ask-options-menu").is_none());
+                assert!(
+                    rt.elements().iter().any(|e| !e.exiting
+                        && e.focused
+                        && e.key.as_deref() == Some("ask-options"))
+                );
+                press(&mut rt, "ask-options");
+                settle_ask_bar(&mut rt);
+                press(&mut rt, "ask-options-agent-Codex");
+                settle_ask_bar(&mut rt);
+                assert_eq!(rt.state.chats.composer.text, "What was decided?");
+                assert_eq!(rt.state.ask_runner_name(), Some("Codex"));
+                let model = rt.state.ask_model();
+                let effort = rt.state.ask_thinking().label().to_owned();
+                press(&mut rt, "chat-send-button");
+                settle_ask_bar(&mut rt);
+                let run = rt.state.chats.running.as_ref().unwrap();
+                assert_eq!(run.runner, "Codex");
+                assert_eq!(run.requested_model, model);
+                assert_eq!(run.effort.as_deref(), Some(effort.as_str()));
+                assert!(rt.state.ask_settings.pick.is_none());
+                check(&rt, "chat-stop-button");
+                press(&mut rt, "chat-stop-button");
+                assert!(rt.state.chats.running.as_ref().unwrap().cancel.stopped());
+                rt.update(|s, _| {
+                    finish_chat_run(s, &"Northwind approved the launch.\n\n".repeat(80));
+                });
+                settle_ask_bar(&mut rt);
+                rt.update(|_, tx| tx.scroll_to_y("chats-scroll", 10_000.0));
+                settle_ask_bar(&mut rt);
+                check(&rt, "chat-send-button");
             }
         }
     }
