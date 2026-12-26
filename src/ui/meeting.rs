@@ -809,6 +809,10 @@ fn speaker_order(lines: &[core::Line]) -> HashMap<String, usize> {
 }
 
 const TURN_AVATAR_SIZE: f32 = 24.0;
+const TURN_BODY: roles::Role = roles::Role {
+    lh: 21.0,
+    ..roles::READ
+};
 const TURN_TIME_SIZE: f32 = 11.0;
 
 fn is_unnamed_speaker(normalized: &str) -> bool {
@@ -890,13 +894,12 @@ fn turn_avatar(who: &str, ink: rune::Color, p: Palette) -> El {
 fn reading_time_style() -> rune::TextStyle {
     roles::text_style(
         rune::TextStyle::new(TURN_TIME_SIZE, 400.0)
-            .lh(roles::NAME.lh)
+            .lh(roles::COMPACT_SECTION.lh)
             .features("'tnum' 1"),
     )
 }
 
 struct TurnDisplay {
-    phone: bool,
     original: bool,
     show_time: bool,
     has_speaker: bool,
@@ -924,7 +927,7 @@ fn reading_transcript_row(
     });
     let speaker = person_ink.map(|ink| {
         named(
-            roles::NAME
+            roles::COMPACT_SECTION
                 .line(&line.who, ink)
                 .help_when_truncated(&line.who),
         )
@@ -932,17 +935,8 @@ fn reading_transcript_row(
         .min_w(0.0)
         .key(SPEAKER_KEY)
     });
-    let lh = if turn.phone {
-        Space::X20
-    } else {
-        roles::COMPACT_READ.lh
-    };
-    let role = roles::Role {
-        lh,
-        ..roles::COMPACT_READ
-    };
     let body = text(words)
-        .font(role.style())
+        .font(TURN_BODY.style())
         .color(p.body)
         .wrap_anywhere()
         .selectable(true)
@@ -960,7 +954,7 @@ fn reading_transcript_row(
             .w_full()
             .min_w(0.0)
             .gap(Space::X8)
-            .items_center()
+            .items_baseline()
             .children(speaker)
             .children(time)
     });
@@ -1150,8 +1144,7 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
     } else {
         col().w_full().pb(s.overlay_h.get() + 24.0)
     };
-    let (tabs, phone, has_routed, highlight) =
-        (s.meeting_ui.tabs, phone(s), m.routed.is_some(), s.highlight);
+    let (tabs, has_routed, highlight) = (s.meeting_ui.tabs, m.routed.is_some(), s.highlight);
     let has_time = window.has_time;
     let epoch = rune::text::font_epoch();
     if !window.rows.is_empty() {
@@ -1166,7 +1159,13 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
                 .growth(GrowthSpec::default())
                 .virtual_rows(
                     window.rows.len(),
-                    52.0,
+                    if tabs {
+                        52.0
+                    } else {
+                        roles::COMPACT_SECTION.style().line_height
+                            + TURN_BODY.style().line_height
+                            + 2.0 * Space::X7
+                    },
                     move |_: &State, i| {
                         #[cfg(test)]
                         virtual_transcript_tests::KEYS.with(|n| n.set(n.get() + 1));
@@ -1194,13 +1193,7 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
                                     original,
                                     tabs,
                                 ),
-                                (
-                                    phone,
-                                    has_time,
-                                    has_routed,
-                                    epoch,
-                                    super::theme::palette_epoch(&p),
-                                ),
+                                (has_time, has_routed, epoch, super::theme::palette_epoch(&p)),
                             ),
                             || {
                                 let builder = TranscriptRowBuilder {
@@ -1209,7 +1202,6 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
                                     filter: &data.filter,
                                     original,
                                     tabs,
-                                    phone,
                                     has_time,
                                     has_routed,
                                     local: data.local,
@@ -1297,7 +1289,6 @@ struct TranscriptRowBuilder<'a> {
     filter: &'a str,
     original: bool,
     tabs: bool,
-    phone: bool,
     has_time: bool,
     has_routed: bool,
     local: bool,
@@ -1323,7 +1314,6 @@ impl<'a> TranscriptRowBuilder<'a> {
             filter,
             original: s.transcript_original,
             tabs: s.meeting_ui.tabs,
-            phone: phone(s),
             has_time,
             has_routed: m.routed.is_some(),
             local: m.device.is_none(),
@@ -1375,7 +1365,6 @@ impl<'a> TranscriptRowBuilder<'a> {
         if !self.tabs {
             let row = reading_transcript_row(
                 TurnDisplay {
-                    phone: self.phone,
                     original: self.original,
                     show_time,
                     has_speaker: self.has_speaker,
@@ -1468,14 +1457,7 @@ fn transcript_key(_s: &mut State, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// The transcript: a search box, a "go to" time, the lines with each match marked, and Copy.
-fn transcript_panel(
-    s: &State,
-    k: &Kit,
-    m: &Meeting,
-    overlay: bool,
-    primary: bool,
-    p: Palette,
-) -> El {
+fn transcript_panel(s: &State, k: &Kit, m: &Meeting, overlay: bool, p: Palette) -> El {
     let (lines, window) = transcript_rows(s, m, p);
     let focused = s.transcript_filter.focused;
     let search = TextInput::new(&s.transcript_filter)
@@ -1592,12 +1574,7 @@ fn transcript_panel(
         if total != 0 {
             frame = frame.child(reading_intro(&window, m.minutes, tools, p));
         }
-        let viewport = ask::detail_scroll(
-            s,
-            lines,
-            reading::transcript_line_scroll(s),
-            primary && !reading::stacked_transcript(s),
-        );
+        let viewport = scroll(lines, reading::transcript_line_scroll(s));
         return frame.key("transcript-panel").fill(p.bg).child(viewport);
     }
     if !overlay {
@@ -1631,7 +1608,7 @@ fn transcript_panel(
             };
             roles::meta(count, p).px(4.0)
         });
-    let viewport = ask::detail_scroll(s, lines, "transcript-scroll", primary);
+    let viewport = scroll(lines, "transcript-scroll");
     frame = frame.child(tools).child(viewport).child(foot);
     if overlay {
         frame = frame.child(el().h(s.overlay_h.get()));
@@ -1977,7 +1954,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         s.notice.as_ref().map(|note| notice_bar(note, p)),
     ));
     let panel_on = main_tab(s, m) == Tab::Transcript && !m.lines.is_empty();
-    let ask = |layer: &mut Vec<El>, scroll| {
+    let ask = |layer: &mut Vec<El>| {
         ask::reading_overlay(
             s,
             k,
@@ -1987,7 +1964,6 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             ask::ReadingPlacement {
                 gutter: SIDE_GUTTER,
                 yield_thread: false,
-                scroll,
             },
         )
     };
@@ -2002,11 +1978,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                     .child(tab_row(s, k, m, p, layer)),
             )
             .child(
-                transcript_panel(s, k, m, true, true, p)
+                transcript_panel(s, k, m, true, p)
                     .pt(if narrow { 8.0 } else { 18.0 })
                     .grow(1.0),
             )
-            .child(ask(layer, "transcript-scroll"));
+            .child(ask(layer));
     }
     let doc = page_shell(document(s, k, m, narrow, true, p, layer), None, p);
     pane.child(
@@ -2016,8 +1992,8 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             .grow(1.0)
             .min_w(0.0)
             .min_h(0.0)
-            .child(ask::page_scroll(s, doc, "meeting-scroll").w_full())
-            .child(ask(layer, "meeting-scroll")),
+            .child(scroll(doc, "meeting-scroll").w_full())
+            .child(ask(layer)),
     )
 }
 

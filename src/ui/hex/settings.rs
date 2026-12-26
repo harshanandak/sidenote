@@ -47,6 +47,7 @@ pub struct Settings {
     restore_scroll: Option<(f32, u8)>,
     /// The selected tab changed and may lie outside a narrow window's tab track.
     reveal_tab: bool,
+    tab_into_result: bool,
     pub advanced: HashSet<&'static str>,
     pub highlighted: Option<(String, Instant)>,
     pub highlight_clock: Option<(Instant, f64)>,
@@ -331,6 +332,7 @@ pub(crate) fn navigate(s: &mut State, page: Page, tab: usize) {
     if !page.visible(CHANNEL) {
         return;
     }
+    s.hex.shell.tab_into_result = false;
     let tab = tab.min(page.tabs().len().saturating_sub(1));
     let tab = if tab_visible(s, page, tab) { tab } else { 0 };
     if page == Page::ConnectedApps && !super::super::isolated() {
@@ -1735,6 +1737,12 @@ fn jump(s: &mut State, dest: Destination) {
     super::super::scene_scroll(s, &dest.key);
 }
 
+fn open_search_result(s: &mut State, tx: &mut Tx, dest: Destination) {
+    jump(s, dest);
+    s.hex.shell.tab_into_result = true;
+    tx.blur();
+}
+
 pub fn sidebar(s: &State, k: &Kit, p: Palette) -> El {
     if !nav_docked(s) {
         return col().key("settings-sidebar").w(0.0).h_full();
@@ -1821,9 +1829,9 @@ fn settings_list(s: &State, k: &Kit, p: Palette, width: f32, docked: bool) -> El
                 .height(30.0)
                 .plain()
                 .on_line_edit(|s: &mut State| &mut s.hex.filter)
-                .on_submit(|s: &mut State, _| {
+                .on_submit(|s: &mut State, tx: &mut Tx| {
                     if let Some(dest) = results(s).into_iter().next() {
-                        jump(s, dest);
+                        open_search_result(s, tx, dest);
                     }
                 })
                 .build(k)
@@ -1861,7 +1869,9 @@ fn settings_list(s: &State, k: &Kit, p: Palette, width: f32, docked: bool) -> El
                 .radius(crate::ui::kit::tokens::corner(6.0))
                 .hover(p.chip)
                 .focus_ring(1.0, 0.0, p.line)
-                .on_press(move |s: &mut State| jump(s, dest.clone())),
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    open_search_result(s, tx, dest.clone());
+                }),
             );
         }
     } else {
@@ -4047,12 +4057,8 @@ pub fn pane(
                     .pb(if dock_padding { 84.0 } else { 16.0 }),
             )
         } else {
-            super::super::ask::page_scroll(
-                s,
-                col().w_full().items_center().child(doc),
-                "hex-scroll",
-            )
-            .scroll_margin(Space::X16)
+            super::super::widgets::scroll(col().w_full().items_center().child(doc), "hex-scroll")
+                .scroll_margin(Space::X16)
         })
         .children((!notices.is_empty()).then(|| {
             col()
@@ -4073,6 +4079,15 @@ pub fn pane(
         .children(recording_dock)
 }
 pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if e.key == Key::Tab
+        && std::mem::take(&mut s.hex.shell.tab_into_result)
+        && e.mods == rune::Mods::default()
+        && tx.focused().is_none()
+        && !drawer_open(s)
+    {
+        tx.focus("hex-top", true);
+        return true;
+    }
     if e.key == Key::Escape && drawer_open(s) {
         close_drawer(s);
         tx.blur();
@@ -5848,7 +5863,7 @@ pub(in crate::ui) mod tests {
         }
         let [column_x, _, column_w, _] = element("sidenote-theme-mode").rect;
         let tiles = ["theme-mode-light", "theme-mode-dark", "theme-mode-system"]
-            .map(|key| element(key).rect);
+            .map(|key| element(&format!("{key}-preview")).rect);
         let left_gap = tiles[0][0] - column_x;
         let right_gap = column_x + column_w - (tiles[2][0] + tiles[2][2]);
         if docked {
@@ -5968,6 +5983,92 @@ pub(in crate::ui) mod tests {
             assert_appearance(&mut rt, true, 1, docked);
             assert_theme_focus(&rt, "theme-mode-dark");
             assert_eq!(UiPrefs::load(root.path()).theme_mode, ThemeMode::Dark);
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn theme_marks_fit_cells_without_moving_labels() {
+        if run_appearance_test("theme_marks_fit_cells_without_moving_labels") {
+            return;
+        }
+        let mut text = rune::text::TextSystem::new(
+            crate::ui::theme::fonts(),
+            (crate::ui::theme::SANS, "Inter Variable"),
+        );
+        for width in [360.0, 390.0, 1320.0] {
+            for dark in [false, true] {
+                let _paths = crate::test_paths::scoped();
+                let root = tempfile::tempdir().unwrap();
+                let mut rt = appearance_runtime(root.path(), (width, 2400.0));
+                rt.set_system_dark(dark);
+                settle_appearance(&mut rt);
+                for (key, other) in [
+                    (
+                        "theme-mode-system",
+                        if dark {
+                            "theme-mode-dark"
+                        } else {
+                            "theme-mode-light"
+                        },
+                    ),
+                    ("theme-light-olive", "theme-light-sage"),
+                    ("theme-dark-olive-charcoal", "theme-dark-lime"),
+                ] {
+                    tap_appearance(&mut rt, key);
+                    let elements: Vec<_> =
+                        rt.elements().into_iter().filter(|e| !e.exiting).collect();
+                    let [x, y, w, h] = element_rect(&elements, &format!("{key}-cell"));
+                    let mut label = |items: &[rune::ElementInfo]| {
+                        let radio = items
+                            .iter()
+                            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                            .unwrap();
+                        let item = items
+                            .iter()
+                            .find(|e| {
+                                !e.exiting
+                                    && e.key.as_deref() == Some("label")
+                                    && e.path.starts_with(&radio.path)
+                            })
+                            .unwrap();
+                        assert_eq!(item.text, radio.label);
+                        let expected = text
+                            .measure(
+                                item.text.as_deref().unwrap(),
+                                roles::SMALL.medium().style(),
+                                1.0,
+                            )
+                            .0;
+                        assert!(
+                            item.rect[2] + 0.5 >= expected,
+                            "{key} at {width} dark={dark}"
+                        );
+                        assert_eq!(item.rect, item.visible);
+                        item.rect
+                    };
+                    let before = label(&elements);
+                    for [left, top, width, height] in [
+                        before,
+                        element_rect(&elements, &format!("{key}-selection")),
+                        element_rect(&elements, &format!("{key}-check")),
+                    ] {
+                        assert!(
+                            left >= x - 0.5
+                                && top >= y - 0.5
+                                && left + width <= x + w + 0.5
+                                && top + height <= y + h + 0.5,
+                            "{key} at {w} dark={dark}"
+                        );
+                    }
+                    tap_appearance(&mut rt, other);
+                    assert_eq!(
+                        before,
+                        label(&rt.elements()),
+                        "{key} at {width} dark={dark}"
+                    );
+                }
+            }
         }
         isolated_process::acknowledge_pass();
     }
@@ -6300,6 +6401,190 @@ pub(in crate::ui) mod tests {
         assert_eq!(rt.state.theme_mode, ThemeMode::Light);
         assert!(!rt.state.hex.shell.theme_mode_save_failed);
         assert_eq!(UiPrefs::load(root.path()).theme_mode, ThemeMode::Light);
+        isolated_process::acknowledge_pass();
+    }
+
+    fn appearance_undo_shortcut(shift: bool) -> rune::KeyEvent {
+        rune::KeyEvent {
+            key: rune::Key::Command('z'),
+            mods: rune::Mods {
+                cmd: true,
+                ctrl: !cfg!(target_os = "macos"),
+                logo: cfg!(target_os = "macos"),
+                shift,
+                ..rune::Mods::default()
+            },
+        }
+    }
+
+    #[test]
+    fn appearance_undo_shortcut_reverses_two_changes_and_ignores_shift() {
+        if run_appearance_test("appearance_undo_shortcut_reverses_two_changes_and_ignores_shift") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = appearance_runtime(root.path(), (1280.0, 1200.0));
+        rt.set_system_dark(false);
+        rt.on_key = Some(crate::ui::on_key);
+        settle_appearance(&mut rt);
+        tap_appearance(&mut rt, "settings-tab-2");
+        assert_eq!(active(&rt.state), (Page::Appearance, 2));
+
+        let initial = rt.state.corners;
+        tap_appearance(&mut rt, "look-corners-plus");
+        let after_first = rt.state.corners;
+        assert!(after_first > initial);
+        tap_appearance(&mut rt, "look-corners-plus");
+        let after_second = rt.state.corners;
+        assert!(after_second > after_first);
+
+        rt.key(appearance_undo_shortcut(true));
+        settle_appearance(&mut rt);
+        assert_eq!(rt.state.corners, after_second);
+
+        rt.key(appearance_undo_shortcut(false));
+        settle_appearance(&mut rt);
+        assert_eq!(rt.state.corners, after_first);
+
+        rt.key(appearance_undo_shortcut(false));
+        settle_appearance(&mut rt);
+        assert_eq!(rt.state.corners, initial);
+
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn appearance_undo_shortcut_belongs_to_focused_text_field() {
+        if run_appearance_test("appearance_undo_shortcut_belongs_to_focused_text_field") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = appearance_runtime(root.path(), (1280.0, 1200.0));
+        rt.set_system_dark(false);
+        rt.on_key = Some(crate::ui::on_key);
+        settle_appearance(&mut rt);
+
+        let before_theme = rt.state.light_theme;
+        tap_appearance(&mut rt, "theme-light-sage");
+        assert_eq!(rt.state.light_theme, sidenote::core::LightTheme::Sage);
+        assert_ne!(rt.state.light_theme, before_theme);
+
+        tap_appearance(&mut rt, "hex-filter");
+        assert!(rt.state.hex.filter.focused);
+        rt.key(rune::KeyEvent::from(rune::Key::Text("abc".into())));
+        settle_appearance(&mut rt);
+        assert_eq!(rt.state.hex.filter.text, "abc");
+
+        rt.key(appearance_undo_shortcut(false));
+        settle_appearance(&mut rt);
+        assert_eq!(rt.state.hex.filter.text, "");
+        assert_eq!(rt.state.light_theme, sidenote::core::LightTheme::Sage);
+
+        rt.key(appearance_undo_shortcut(false));
+        settle_appearance(&mut rt);
+        assert_eq!(rt.state.light_theme, sidenote::core::LightTheme::Sage);
+
+        tap_appearance(&mut rt, "my-theme-accent-input");
+        rt.key(rune::KeyEvent::from(rune::Key::Text("1".into())));
+        settle_appearance(&mut rt);
+        rt.key(appearance_undo_shortcut(false));
+        settle_appearance(&mut rt);
+        assert_eq!(rt.state.light_theme, sidenote::core::LightTheme::Sage);
+
+        rt.key(appearance_undo_shortcut(false));
+        settle_appearance(&mut rt);
+        assert_eq!(rt.state.light_theme, sidenote::core::LightTheme::Sage);
+
+        rt.update(|_, tx| tx.blur());
+        settle_appearance(&mut rt);
+        rt.key(appearance_undo_shortcut(false));
+        settle_appearance(&mut rt);
+        assert_eq!(rt.state.light_theme, before_theme);
+
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn clicking_settings_search_result_clears_focus_like_enter_and_allows_undo() {
+        if run_appearance_test(
+            "clicking_settings_search_result_clears_focus_like_enter_and_allows_undo",
+        ) {
+            return;
+        }
+        let focused_path = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .find(|item| item.focused)
+                .map(|item| item.path)
+        };
+        let open_and_search = |root: &std::path::Path| {
+            let mut rt = appearance_runtime(root, (1280.0, 1200.0));
+            rt.set_system_dark(false);
+            rt.on_key = Some(crate::ui::on_key);
+            settle_appearance(&mut rt);
+            tap_appearance(&mut rt, "my-theme-accent-input");
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Command('a'),
+                mods: rune::Mods {
+                    cmd: true,
+                    ctrl: !cfg!(target_os = "macos"),
+                    logo: cfg!(target_os = "macos"),
+                    ..rune::Mods::default()
+                },
+            });
+            rt.key(rune::KeyEvent::from(rune::Key::Text("#ff0000".into())));
+            settle_appearance(&mut rt);
+            tap_appearance(&mut rt, "my-theme-accent-apply");
+            assert_eq!(rt.state.light_theme_accent, Some([0xff, 0x00, 0x00]));
+            tap_appearance(&mut rt, "hex-filter");
+            assert!(rt.state.hex.filter.focused);
+            rt.key(rune::KeyEvent::from(rune::Key::Text("links".into())));
+            settle_appearance(&mut rt);
+            assert!(rt.find("find-setting-colour-row-link").is_some());
+            rt
+        };
+
+        let click_root = tempfile::tempdir().unwrap();
+        let mut click_rt = open_and_search(click_root.path());
+        tap_appearance(&mut click_rt, "find-setting-colour-row-link");
+        assert_eq!(active(&click_rt.state), (Page::Appearance, 1));
+        assert!(!click_rt.state.hex.filter.focused);
+        assert_eq!(click_rt.state.hex.filter.text, "");
+
+        let enter_root = tempfile::tempdir().unwrap();
+        let mut enter_rt = open_and_search(enter_root.path());
+        enter_rt.key(rune::KeyEvent::from(rune::Key::Enter));
+        settle_appearance(&mut enter_rt);
+        assert_eq!(active(&enter_rt.state), (Page::Appearance, 1));
+        assert!(!enter_rt.state.hex.filter.focused);
+        assert_eq!(enter_rt.state.hex.filter.text, "");
+
+        assert_eq!(focused_path(&click_rt), None);
+        assert_eq!(focused_path(&click_rt), focused_path(&enter_rt));
+
+        click_rt.key(appearance_undo_shortcut(false));
+        settle_appearance(&mut click_rt);
+        assert_eq!(click_rt.state.light_theme_accent, None);
+
+        enter_rt.key(appearance_undo_shortcut(false));
+        settle_appearance(&mut enter_rt);
+        assert_eq!(enter_rt.state.light_theme_accent, None);
+
+        for rt in [&mut click_rt, &mut enter_rt] {
+            rt.key(rune::KeyEvent::from(rune::Key::Tab));
+            settle_appearance(rt);
+            let elements = rt.elements();
+            let section = elements
+                .iter()
+                .find(|item| !item.exiting && item.key.as_deref() == Some("sidenote-colours-tab"))
+                .unwrap();
+            assert!(
+                elements.iter().any(|item| !item.exiting
+                    && item.focused
+                    && item.path.starts_with(&section.path))
+            );
+        }
+
         isolated_process::acknowledge_pass();
     }
 
