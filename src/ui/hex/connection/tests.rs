@@ -116,6 +116,7 @@ fn pending_install_checks_publish_only_one_fresh_result() {
     (state.events_tx, state.events_rx) = mpsc::channel();
     state.hex.settings_status_pending = true;
     let wait = Duration::from_secs(2);
+    state.hex.installation = Installation::Checking;
     state.hex_check_installation(|| (Installation::Missing, None));
     let stale = state.events_rx.recv_timeout(wait).unwrap();
     let (called, calls) = mpsc::channel();
