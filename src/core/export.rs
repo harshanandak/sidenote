@@ -62,6 +62,9 @@ fn bullets<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
 /// The AI notes: title, a facts line, then each section that has something in it.
 pub fn notes_markdown(m: &Meeting) -> String {
     let mut out = format!("# {}\n", m.title);
+    if m.summary.edited_raw.is_some() {
+        out.push_str("\nSummary edited by you\n");
+    }
     if m.interrupted {
         out.push_str(&format!("\n{INTERRUPTED}\n"));
     }

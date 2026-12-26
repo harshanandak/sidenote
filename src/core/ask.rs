@@ -337,7 +337,7 @@ fn meeting_prompt(rules: &str, meeting: &Meeting, messages: &[Message]) -> Promp
         format!(
             "{rules}
 
-<summary>
+{}<summary>
 {}
 </summary>
 
@@ -348,6 +348,7 @@ fn meeting_prompt(rules: &str, meeting: &Meeting, messages: &[Message]) -> Promp
 Conversation so far (answer the last message from Me):
 
 ",
+            meeting.summary_prompt_label(),
             meeting.selected_summary_raw(),
             meeting.transcript_raw
         ),

@@ -224,13 +224,16 @@ fn block(m: &Meeting, items: &[&TaskItem], project: Option<&str>) -> (String, Tr
             None => json!({"question": q.question}),
         })
         .collect();
-    let summary = json!({
+    let mut summary = json!({
         "context": m.summary.context,
         "decisions": decisions,
         "topics": topics,
         "todo": items.iter().map(|t| todo(t, project)).collect::<Vec<_>>(),
         "to_settle": to_settle,
     });
+    if m.summary.edited_raw.is_some() && !m.summary.verify.is_empty() {
+        summary["verify"] = json!(m.summary.verify);
+    }
     let raw_path = m.folder.join("english-transcript.md").display().to_string();
     let mut out = format!("=== Meeting {} ===\nTitle: {}\n{FILE_LABEL}", m.id, m.title);
     let path_start = out.len();
@@ -249,6 +252,7 @@ fn block(m: &Meeting, items: &[&TaskItem], project: Option<&str>) -> (String, Tr
     if let Some(p) = project {
         out.push_str(&format!("Project: {p}\n"));
     }
+    out.push_str(m.summary_prompt_label());
     out.push_str(&format!("Summary (JSON): {summary}\n"));
     let slot = TranscriptSlot {
         id: m.id.clone(),

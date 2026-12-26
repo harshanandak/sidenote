@@ -31,6 +31,9 @@ impl Part {
     fn text(self, m: &Meeting) -> String {
         match self {
             Self::Notes => export::notes_markdown(m),
+            Self::Decisions if m.summary.edited_raw.is_some() => {
+                format!("Summary edited by you\n\n{}", export::decisions_markdown(m))
+            }
             Self::Decisions => export::decisions_markdown(m),
             Self::Todos => export::todos_markdown(m),
         }
