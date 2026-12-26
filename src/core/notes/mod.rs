@@ -327,8 +327,10 @@ fn submit_request(
     }
     let root = super::state_dir();
     let hex = super::meetings_dir();
-    if matches!(mode, Request::MakeNotes | Request::TryAgain)
-        && let Some(mut session) = super::meeting_parts::read(&root, meeting_id)?
+    if matches!(
+        mode,
+        Request::MakeNotes | Request::TryAgain | Request::FirstPart
+    ) && let Some(mut session) = super::meeting_parts::read(&root, meeting_id)?
         && !session.ended_in_hex()
         && session.phase == super::meeting_parts::Phase::Ended
         && session.pending_start_ms.is_none()
