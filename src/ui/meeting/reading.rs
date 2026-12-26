@@ -5805,6 +5805,9 @@ mod tests {
         assert_ne!(rt.state.meeting_tab, Tab::Transcript);
         if from_ask && !hide {
             assert!(rt.state.selected.is_none());
+            rt.update(|s, _| s.finish_meeting_switch());
+            rt.settle_all();
+            rt.frame(0.0);
             assert!(rt.find(&format!("cite:{id}@00:27")).is_some());
             rt.update(|s, tx| {
                 s.select(&id, tx);

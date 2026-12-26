@@ -6010,6 +6010,7 @@ fn citation_back_returns_to_origin() {
         rt.frame(0.0);
         assert_eq!(rt.state.selected.as_deref(), Some(MEETING), "{name}");
         tap(&mut rt, "back-to-summary");
+        rt.update(|s, _| s.finish_meeting_switch());
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.state.page() == want, "{name}");
