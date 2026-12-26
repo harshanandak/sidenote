@@ -4261,6 +4261,7 @@ mod tests {
             );
             std::fs::write(&path, &original).unwrap();
         }
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
