@@ -647,7 +647,7 @@ pub(in crate::ui) fn saved_generate_offered(s: &State, m: &Meeting) -> bool {
     if s.selected.as_deref() != Some(m.id.as_str())
         || s.notes_blocked_by_parts(&m.id)
         || m.device.is_some()
-        || m.lines.is_empty()
+        || (m.lines.is_empty() && !notes_status::ready_to_generate(s, m))
         || s.ai_notes.pending.is_some()
         || s.notes_request_problem().is_some()
         || notes_status::job_in_progress(s, m)
@@ -658,6 +658,14 @@ pub(in crate::ui) fn saved_generate_offered(s: &State, m: &Meeting) -> bool {
     let summary = draft.as_ref().unwrap_or(&m.summary);
     let has_steps = next_steps(s, m).next().is_some();
     (!m.has_summary() && draft.is_none()) || !summary_has_content(summary, has_steps)
+}
+
+/// Whether the open tab shows a banner whose button writes this meeting's summary.
+/// The reading page has its banner on the Summary tab only; the tabbed page always has it.
+pub(in crate::ui) fn banner_generates(s: &State, m: &Meeting) -> bool {
+    (s.meeting_ui.tabs || main_tab(s, m) == Tab::Summary)
+        && notes_status::meeting_banner(s, m, crate::ui::theme::palette(false))
+            .is_some_and(|banner| banner.generates)
 }
 
 fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
@@ -3232,6 +3240,48 @@ mod tests {
                 !banner_retries,
                 "the Summary tab needs exactly one way to write notes for {record}"
             );
+            rt.update(|s, _| s.set_meeting_tab(Tab::Transcript));
+            settle_reading(&mut rt);
+            section_absent(&rt, "notes-state-retry");
+            element(&rt, "meeting-generate");
+            rt.update(|s, _| s.set_meeting_tab(Tab::Summary));
+            settle_reading(&mut rt);
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn ready_meeting_without_a_transcript_export_still_offers_generate() {
+        if reading_test_in_parent("ready_meeting_without_a_transcript_export_still_offers_generate")
+        {
+            return;
+        }
+        let id = title_only_generate_fixture(47);
+        let folder = core::meetings_dir().join(&id);
+        std::fs::remove_file(folder.join("english-transcript.md")).unwrap();
+        let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
+        assert_isolated_catalog(&rt, &[&id]);
+        configure_claude(&mut rt);
+        for (record, offered) in [
+            (r#"{"state":"needs_click"}"#, true),
+            (r#"{"state":"empty"}"#, false),
+        ] {
+            rt.update(|s, _| {
+                let meeting = s.meetings.iter().find(|m| m.id == id).unwrap();
+                assert!(meeting.lines.is_empty());
+                let job: crate::ui::notes_status::Job = serde_json::from_str(record).unwrap();
+                s.ai_notes.jobs.insert(id.clone(), job);
+            });
+            settle_reading(&mut rt);
+            element(&rt, "notes-state-banner");
+            if offered {
+                assert_eq!(
+                    element(&rt, "meeting-generate").label.as_deref(),
+                    Some("Generate notes")
+                );
+            } else {
+                section_absent(&rt, "meeting-generate");
+            }
         }
         isolated_process::acknowledge_pass();
     }
