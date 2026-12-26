@@ -1515,6 +1515,43 @@ mod tests {
     }
 
     #[test]
+    fn tasks_that_arrive_while_the_finder_is_open_are_found() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.config.features.tasks = true;
+        let mut m = super::super::perf_meeting(
+            "northwind".into(),
+            "Weekly review".into(),
+            chrono::Local::now(),
+            Default::default(),
+        );
+        m.summary.todo.push(core::Todo {
+            task: "Send the Fabrikam quote".into(),
+            id: "northwind-task".into(),
+            ..Default::default()
+        });
+        state.meetings = vec![m];
+        state.tasks.all.clear();
+        state.open_finder();
+        state.finder_query.text = "Fabrikam quote".into();
+        state.finder_changed();
+        state.wait_for_finder();
+        let has_task = |s: &State| {
+            s.finder
+                .as_ref()
+                .unwrap()
+                .entries
+                .iter()
+                .any(|e| matches!(e.target, Target::Task(..)))
+        };
+        assert!(!has_task(&state));
+        state.refresh_areas();
+        crate::ui::area_scene::wait(&mut state);
+        state.wait_for_finder();
+        assert!(has_task(&state));
+    }
+
+    #[test]
     fn grouped_keyboard_refresh_and_narrow_panel() {
         crate::test_paths::isolate();
         let mut state = State::new();
