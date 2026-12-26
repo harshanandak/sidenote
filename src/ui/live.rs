@@ -3080,7 +3080,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     pane = pane.children(page_notices(
         s.notice.as_ref().map(|note| notice_bar(note, p)),
     ));
-    pane = pane.child(ask::page_scroll(s, doc, "live-scroll"));
+    pane = pane.child(super::widgets::scroll(doc, "live-scroll"));
     // An external stop can arrive while the user is typing in Ask.
     if live_ask_bar_mounted(s)
         || (!stopping

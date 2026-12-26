@@ -2691,8 +2691,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, _narrow: bool, layer: &mut Vec<El>) 
     content = content.children(pending_jump_marker(s));
     let viewport = track_place_scroll(
         s,
-        super::ask::page_scroll(
-            s,
+        super::widgets::scroll(
             page_shell(content.pt(20.0).pb(super::ask::FADE_CLEAR), None, p),
             "annotations-pane",
         ),
@@ -2704,7 +2703,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, _narrow: bool, layer: &mut Vec<El>) 
         .min_w(0.0)
         .min_h(0.0)
         .child(viewport)
-        .child(super::ask::overlay(s, k, p, "annotations-pane", layer));
+        .child(super::ask::overlay(s, k, p, layer));
     rune_kit::root(page, menus)
         .key("annotation-menu-root")
         .grow(1.0)

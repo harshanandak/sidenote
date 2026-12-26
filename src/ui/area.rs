@@ -1313,12 +1313,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_w(0.0)
         .min_h(0.0)
         .fill(p.bg)
-        .child(super::ask::page_scroll(
-            s,
+        .child(super::widgets::scroll(
             col().w_full().items_center().child(doc),
             "area-scroll",
         ))
-        .child(super::ask::overlay(s, k, p, "area-scroll", layer))
+        .child(super::ask::overlay(s, k, p, layer))
 }
 
 #[cfg(test)]
