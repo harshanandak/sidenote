@@ -7,14 +7,50 @@ pub mod sources;
 mod tests;
 
 use super::{
-    Meeting, file_reads, graph::GraphSnapshot, orgs::OrgsSnapshot, people::Affiliations, store_io,
+    Meeting, file_reads, graph::GraphSnapshot, orgs::OrgsSnapshot, people::Affiliations,
+    recording_source::revision, store_io,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, io, path::Path};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
 
 pub const CACHE_REL: &str = "local/recognition.json";
 const SCHEMA: u32 = 1;
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
+const CACHE_SLOTS: usize = 8;
+
+type CacheEntry = (PathBuf, String, Arc<RecognitionCache>);
+static RECOGNITION_CACHE: Mutex<Vec<CacheEntry>> = Mutex::new(Vec::new());
+
+fn cache_get(path: &Path, stamp: &str) -> Option<Arc<RecognitionCache>> {
+    RECOGNITION_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(p, s, _)| p == path && s == stamp)
+        .map(|(_, _, cached)| Arc::clone(cached))
+}
+
+fn cache_put(path: PathBuf, stamp: String, cached: Arc<RecognitionCache>) {
+    let mut entries = RECOGNITION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(pos) = entries.iter().position(|(p, _, _)| p == &path) {
+        entries.remove(pos);
+    } else if entries.len() >= CACHE_SLOTS {
+        entries.remove(0);
+    }
+    entries.push((path, stamp, cached));
+}
+
+fn cache_evict(path: &Path) {
+    RECOGNITION_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(p, _, _)| p != path);
+}
 
 /// Strictly separated signal decisions so mentions never conflate with speaker or attendance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -130,17 +166,58 @@ impl RecognitionCache {
         }
     }
 
+    pub fn load_cached(state: &Path) -> io::Result<Arc<Self>> {
+        let path = state.join(CACHE_REL);
+        let Ok(stamp) = revision::file(&path) else {
+            cache_evict(&path);
+            return Self::load(state).map(Arc::new);
+        };
+        if let Some(cached) = cache_get(&path, &stamp) {
+            return Ok(cached);
+        }
+        match Self::load(state) {
+            Ok(loaded) => {
+                let arc = Arc::new(loaded);
+                if revision::file(&path).ok().as_deref() == Some(stamp.as_str()) {
+                    cache_put(path, stamp, Arc::clone(&arc));
+                }
+                Ok(arc)
+            }
+            Err(error) => {
+                cache_evict(&path);
+                Err(error)
+            }
+        }
+    }
+
+    pub fn load_meeting(
+        state: &Path,
+        meeting_id: &str,
+    ) -> io::Result<(Vec<ScoredSuggestion>, String)> {
+        let cache = Self::load_cached(state)?;
+        Ok((
+            cache.meetings.get(meeting_id).cloned().unwrap_or_default(),
+            cache.content_hash.clone(),
+        ))
+    }
+
     /// Writes `local/recognition.json` only when content changed; returns `Ok(false)` on no-op.
     pub fn save_if_changed(&mut self, state: &Path) -> io::Result<bool> {
         self.schema = SCHEMA;
         self.content_hash = self.compute_hash()?;
-        if let Ok(prev) = Self::load(state)
+        if let Ok(prev) = Self::load_cached(state)
             && prev.content_hash == self.content_hash
             && prev.schema == SCHEMA
         {
             return Ok(false);
         }
-        store_io::write(&state.join(CACHE_REL), self)?;
+        let path = state.join(CACHE_REL);
+        store_io::write(&path, self)?;
+        if let Ok(stamp) = revision::file(&path) {
+            cache_put(path, stamp, Arc::new(self.clone()));
+        } else {
+            cache_evict(&path);
+        }
         Ok(true)
     }
 
@@ -201,9 +278,9 @@ pub fn refresh_cache(
         org_domains: &org_domains,
         orgs,
     };
-    let old = RecognitionCache::load(state).unwrap_or_default();
+    let old = RecognitionCache::load_cached(state).ok();
     let mut cache = analyze(meetings, &ctx);
-    cache.restore_dismissals(old.dismissals, graph);
+    cache.restore_dismissals(old.map(|c| c.dismissals.clone()).unwrap_or_default(), graph);
     cache.save_if_changed(state)
 }
 
