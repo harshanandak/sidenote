@@ -212,6 +212,9 @@ impl ParticipantSignalSource for TranscriptCueScanner {
                 continue;
             }
             if let Some(name) = extract_self_intro(&clean) {
+                if speaker_labels::is_ambiguous_raw_speaker(meeting, sp) {
+                    continue;
+                }
                 let k = name_kind(&name, K::TranscriptSelfIntroFull);
                 let mut s = sig(src, D::SpeakerTurn, k, "self_intro");
                 s.target_speaker = Some(sp.to_owned());

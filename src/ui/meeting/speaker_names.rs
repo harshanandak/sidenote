@@ -104,13 +104,19 @@ fn eligible(r: &ScoredSuggestion, raw: &str) -> bool {
 fn first_unbound<'a>(
     rows: &'a [ScoredSuggestion],
     bound: &[(String, String)],
-) -> impl Iterator<Item = &'a str> {
+    ambiguous: impl Fn(&str) -> bool,
+) -> Vec<&'a str> {
     let mut seen = std::collections::HashSet::new();
-    rows.iter().filter_map(move |r| {
-        let raw = r.target_speaker.as_deref()?;
-        (eligible(r, raw) && !bound.iter().any(|(id, _)| id == raw) && seen.insert(raw))
+    rows.iter()
+        .filter_map(|r| {
+            let raw = r.target_speaker.as_deref()?;
+            (eligible(r, raw)
+                && !ambiguous(raw)
+                && !bound.iter().any(|(id, _)| id == raw)
+                && seen.insert(raw))
             .then_some(raw)
-    })
+        })
+        .collect()
 }
 
 fn unnamed(who: &str) -> bool {
@@ -177,12 +183,15 @@ impl State {
             .iter()
             .any(|line| line.seconds.is_some() && unnamed(&line.who));
         let candidates: Vec<(String, String)> = if has_unnamed && !rows.is_empty() {
-            first_unbound(&rows, &[])
-                .filter_map(|raw| {
-                    let (_, name, _) = self.ranked_for(&rows, raw).into_iter().next()?;
-                    Some((raw.to_owned(), name))
-                })
-                .collect()
+            first_unbound(&rows, &[], |raw| {
+                speaker_labels::is_ambiguous_raw_speaker(m, raw)
+            })
+            .into_iter()
+            .filter_map(|raw| {
+                let (_, name, _) = self.ranked_for(&rows, raw).into_iter().next()?;
+                Some((raw.to_owned(), name))
+            })
+            .collect()
         } else {
             Vec::new()
         };
@@ -251,23 +260,28 @@ impl State {
         .map_err(|_| ())?;
         let view = speaker_labels::SuggestionView::new(m, text).ok_or(())?;
         let bound = view.bound();
-        Ok(first_unbound(rows, &bound).find_map(|raw| {
-            let (_, name) = candidates.iter().find(|(candidate, _)| candidate == raw)?;
-            let (index, second) = m.lines.iter().enumerate().find_map(|(index, line)| {
-                let second = line.seconds?;
-                (unnamed(&line.who)
-                    && view.raw_speaker(index) == Some(raw)
-                    && view.person(second, raw, &line.who).is_none()
-                    && view.target(index)?.raw_speaker.as_deref() == Some(raw))
-                .then_some((index, second))
-            })?;
-            Some(Hint {
-                index,
-                raw: raw.into(),
-                name: name.clone(),
-                second,
-            })
-        }))
+        Ok(
+            first_unbound(rows, &bound, |raw| !view.raw_speaker_unique(raw))
+                .into_iter()
+                .find_map(|raw| {
+                    let (_, name) = candidates.iter().find(|(candidate, _)| candidate == raw)?;
+                    let (index, second) =
+                        m.lines.iter().enumerate().find_map(|(index, line)| {
+                            let second = line.seconds?;
+                            (unnamed(&line.who)
+                                && view.raw_speaker(index) == Some(raw)
+                                && view.person(second, raw, &line.who).is_none()
+                                && view.target(index)?.raw_speaker.as_deref() == Some(raw))
+                            .then_some((index, second))
+                        })?;
+                    Some(Hint {
+                        index,
+                        raw: raw.into(),
+                        name: name.clone(),
+                        second,
+                    })
+                }),
+        )
     }
 
     fn ranked_for(&self, rows: &[ScoredSuggestion], raw: &str) -> Vec<(String, String, String)> {
@@ -333,6 +347,7 @@ impl State {
             .as_ref()
             .and_then(|t| t.raw_speaker.as_deref())
             .filter(|_| self.meeting_ui.suggestions.meeting == m.id)
+            .filter(|raw| !speaker_labels::is_ambiguous_raw_speaker(m, raw))
             .map(|raw| self.ranked_for(&self.meeting_ui.suggestions.rows, raw))
             .unwrap_or_default();
         let you = shown == "You";
@@ -747,14 +762,9 @@ mod rail_tests {
             row("s7", 96, ActionBand::AutoLinked),
         ];
         let bound = vec![("s2".into(), "person-s2".into())];
-        assert_eq!(
-            first_unbound(&rows, &bound).collect::<Vec<_>>(),
-            ["s3", "s7"]
-        );
-        assert_eq!(
-            first_unbound(&rows, &[]).collect::<Vec<_>>(),
-            ["s2", "s3", "s7"]
-        );
+        assert_eq!(first_unbound(&rows, &bound, |_| false), ["s3", "s7"]);
+        assert_eq!(first_unbound(&rows, &[], |_| false), ["s2", "s3", "s7"]);
+        assert_eq!(first_unbound(&rows, &[], |raw| raw == "s2"), ["s3", "s7"]);
         assert!(!eligible(&rows[2], "s3"));
     }
 
@@ -849,13 +859,15 @@ mod rail_tests {
             let lines = core::parse_transcript(&text);
             let view = speaker_labels::SuggestionView::new(m, text).unwrap();
             let bound = view.bound();
-            let found = first_unbound(&rows, &bound).find_map(|raw| {
-                lines
-                    .iter()
-                    .enumerate()
-                    .find(|(_, l)| l.who == raw)
-                    .map(|(idx, _)| idx)
-            });
+            let found = first_unbound(&rows, &bound, |_| false)
+                .into_iter()
+                .find_map(|raw| {
+                    lines
+                        .iter()
+                        .enumerate()
+                        .find(|(_, l)| l.who == raw)
+                        .map(|(idx, _)| idx)
+                });
             assert_eq!(found, Some(1500));
         }
         let before_ms = before_start.elapsed().as_secs_f64() * 1000.0;

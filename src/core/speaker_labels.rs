@@ -1420,8 +1420,26 @@ fn proven_folder(dir: &Path) -> bool {
         .is_ok_and(|(_, rows)| rows.is_some())
 }
 
+fn unique_part_for_raw(table: &JoinedRows, raw: &str) -> bool {
+    let mut parts = table
+        .rows
+        .iter()
+        .filter(|r| r.raw == raw)
+        .map(|r| r.part_id.as_str());
+    let Some(first) = parts.next() else {
+        return true;
+    };
+    parts.all(|p| p == first)
+}
 pub fn is_joined(m: &Meeting) -> bool {
     part_id(&m.folder, &super::state_dir()).is_some() || displayed_rows(m).is_some()
+}
+/// True when `raw` appears in more than one part (or cannot be scoped) in a joined meeting.
+pub fn is_ambiguous_raw_speaker(m: &Meeting, raw: &str) -> bool {
+    if !is_joined(m) {
+        return false;
+    }
+    displayed_rows(m).is_none_or(|table| !unique_part_for_raw(&table, raw))
 }
 
 /// Who a speaker edit targets and which transcript revision the caller read.
@@ -1868,6 +1886,12 @@ impl<'a> SuggestionView<'a> {
     }
     pub fn raw_speaker(&self, index: usize) -> Option<&str> {
         self.lines.get(index).map(|(_, who)| who.as_str())
+    }
+    /// Whether `raw` belongs to at most one part in a joined meeting (always true for single-part).
+    pub fn raw_speaker_unique(&self, raw: &str) -> bool {
+        self.table
+            .as_ref()
+            .is_none_or(|table| unique_part_for_raw(table, raw))
     }
     pub fn person(&self, second: u64, raw: &str, shown: &str) -> Option<String> {
         linked_person(&self.labels, Some(second), Some(raw), shown)
@@ -4628,6 +4652,65 @@ mod tests {
                 assert_eq!(after.lines[1].who, "Ravi");
             },
         );
+    }
+
+    #[test]
+    fn ambiguous_raw_speaker_suppresses_suggestions_in_joined_meetings() {
+        use crate::core::recognition::{
+            ParticipantSignalSource, SignalContext, sources::TranscriptCueScanner,
+        };
+        let intro = "[00:00:02.000] s1 (English): Hi, I'm Priya Nair.\n";
+        let domains = BTreeMap::new();
+        let graph = crate::core::graph::GraphSnapshot::default();
+        let aff = crate::core::people::Affiliations::default();
+        let orgs = crate::core::orgs::OrgsSnapshot::default();
+        let ctx = SignalContext {
+            graph: &graph,
+            affiliations: &aff,
+            org_domains: &domains,
+            orgs: &orgs,
+        };
+        joined_pair_fixture(
+            intro,
+            RIGHT,
+            &[intro.len(), intro.len() + RIGHT.len()],
+            |m| {
+                let raw = format!("{intro}{RIGHT}");
+                assert!(is_ambiguous_raw_speaker(m, "s1"));
+                assert!(
+                    !SuggestionView::new(m, raw)
+                        .unwrap()
+                        .raw_speaker_unique("s1")
+                );
+                assert!(
+                    TranscriptCueScanner
+                        .extract(m, &ctx)
+                        .iter()
+                        .all(|s| s.target_speaker.as_deref() != Some("s1"))
+                );
+            },
+        );
+        let right = RIGHT.replace("s1", "s2");
+        joined_pair_fixture(
+            intro,
+            &right,
+            &[intro.len(), intro.len() + right.len()],
+            |m| {
+                let raw = format!("{intro}{right}");
+                assert!(!is_ambiguous_raw_speaker(m, "s1"));
+                assert!(
+                    SuggestionView::new(m, raw)
+                        .unwrap()
+                        .raw_speaker_unique("s1")
+                );
+                assert!(TranscriptCueScanner.extract(m, &ctx).iter().any(|s| {
+                    s.target_speaker.as_deref() == Some("s1")
+                        && s.candidate_name.as_deref() == Some("Priya Nair")
+                }));
+            },
+        );
+        let standalone = Fixture::new();
+        assert!(!is_ambiguous_raw_speaker(&standalone.meeting, "s1"));
     }
 
     fn write_part_manifest(hex: &Path, id: &str, name: &str) {
