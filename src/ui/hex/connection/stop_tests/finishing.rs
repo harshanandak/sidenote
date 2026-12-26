@@ -449,7 +449,7 @@ fn detached_stop(name: &str, intent: NotesIntent) {
         meeting_parts::read(&root, old).unwrap().unwrap().phase,
         meeting_parts::Phase::Recording
     );
-    let warning = state.hex.notes_error.as_ref().map(|(id, _)| id.as_str());
+    let warning = state.hex.notes_error.keys().next().map(String::as_str);
     assert_eq!(warning, Some(old), "missing original input warning");
     if generate {
         let reason = start_blocked(&state).expect("Resume admission is blocked");
@@ -642,7 +642,7 @@ fn requested_stop_without_words_pauses_and_says_why() {
     std::fs::write(input.join("manifest.json"), r#"{"status":"interrupted"}"#).unwrap();
     state.hex_finish_stops();
     assert_eq!(
-        state.hex.notes_error.as_ref().map(|(_, message)| *message),
+        state.hex.notes_error.get(id).copied(),
         Some(notes::queue::MISSING_AUDIO)
     );
     let saved = meeting_parts::read(&core::state_dir(), id).unwrap();

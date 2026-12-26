@@ -717,18 +717,13 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
     } else {
         list
     };
-    let scroll = if covering {
-        DETAIL_SCROLL
-    } else {
-        "people-scroll"
-    };
     let primary = col()
         .key("people-primary")
         .grow(1.0)
         .min_h(0.0)
         .min_w(0.0)
         .child(list)
-        .child(ask::overlay(s, k, p, scroll, layer));
+        .child(ask::overlay(s, k, p, layer));
     let detail = layout.detail.zip(body).map(|(detail, body)| {
         let close_action = |s: &mut State, tx: &mut Tx| {
             if !close_detail(s, tx) {
@@ -770,8 +765,7 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
                 roles::META.line(if team { "Team" } else { "Person" }, p.faint)
             })
             .child(close_btn);
-        let scroll = ask::detail_scroll(s, body, DETAIL_SCROLL, covering);
-        // A new person gets a fresh viewport without changing the Ask scroll scope.
+        let scroll = crate::ui::widgets::scroll(body, DETAIL_SCROLL);
         let person_key = selected.unwrap_or("team-editor");
         let viewport = col().key(person_key).grow(1.0).min_h(0.0);
         let panel = col()

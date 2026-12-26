@@ -208,7 +208,7 @@ fn close_lost_part(hex: &Path, id: &str) -> io::Result<()> {
         ended_at_ms = ended_at_ms.max(wav.written_ms);
         wav.finish()?;
     }
-    save_live(&folder, &out)?;
+    let live_only = save_live(&folder, &out)?;
     manifest.ended_at_ms = Some(ended_at_ms);
     manifest.duration_ms = Some(duration_ms);
     if duration_ms > 0 && tried {
@@ -216,6 +216,11 @@ fn close_lost_part(hex: &Path, id: &str) -> io::Result<()> {
         manifest.error = Some("Automatic transcription failed. Try transcribing again.".into());
     } else if duration_ms > 0 {
         manifest.status = MeetingStatus::Complete;
+        if live_only {
+            manifest
+                .extra
+                .insert(core::retranscribe::LIVE_ONLY.into(), true.into());
+        }
     } else {
         manifest.status = MeetingStatus::Failed;
         manifest.error = Some("no meeting audio was captured".into());
@@ -223,7 +228,7 @@ fn close_lost_part(hex: &Path, id: &str) -> io::Result<()> {
     out.write_manifest(&manifest)
 }
 
-fn save_live(folder: &Path, out: &MeetingFolder) -> io::Result<()> {
+fn save_live(folder: &Path, out: &MeetingFolder) -> io::Result<bool> {
     match file_reads::read(&folder.join("transcript.ndjson"), file_reads::STORE_MAX) {
         Ok(raw)
             if raw.split(|b| *b == b'\n').any(|line| {
@@ -231,7 +236,7 @@ fn save_live(folder: &Path, out: &MeetingFolder) -> io::Result<()> {
                     .is_ok_and(|v| v["text"].as_str().is_some_and(|t| !t.trim().is_empty()))
             }) =>
         {
-            return Ok(());
+            return Ok(false);
         }
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
@@ -251,10 +256,11 @@ fn save_live(folder: &Path, out: &MeetingFolder) -> io::Result<()> {
         .filter_map(|line| serde_json::from_slice(line).ok())
         .collect();
     if entries.is_empty() && folder.join("transcript.ndjson").exists() {
-        return Ok(());
+        return Ok(false);
     }
     entries.sort_by_key(|entry| entry.start_ms);
-    out.finalize_transcript(&coalesce_transcript(entries))
+    out.finalize_transcript(&coalesce_transcript(entries))?;
+    Ok(true)
 }
 
 /// Recording ids end in the recorder's process id. Windows reuses those quickly, so

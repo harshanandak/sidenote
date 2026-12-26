@@ -47,6 +47,7 @@ struct Run {
 #[derive(Default)]
 pub(in crate::ui) struct TranscribeUi {
     pub(super) picker: Option<Picker>,
+    pub(in crate::ui) status: Option<(String, retranscribe::TranscriptStatus)>,
     run: Option<Run>,
     restoring: bool,
     finished: VecDeque<String>,
@@ -59,6 +60,13 @@ pub enum Msg {
 }
 
 impl State {
+    pub(in crate::ui) fn refresh_transcript_status(&mut self) {
+        self.transcribe.status = self
+            .current()
+            .filter(|m| m.device.is_none())
+            .map(|m| (m.id.clone(), retranscribe::transcript_status(&m.id)));
+    }
+
     fn transcribe_work(&self, work: impl FnOnce() -> Msg + Send + 'static) -> bool {
         let (events, waker) = (self.events_tx.clone(), self.waker.clone());
         thread::Builder::new()

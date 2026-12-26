@@ -42,6 +42,8 @@ thread_local! {
     /// How many more writes work, to stop a swap at each of them.
     static TEST_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
 }
+pub const LIVE_ONLY: &str = "sidenote_live_only";
+const WARNINGS: &str = "transcription_warnings";
 const LIVE: &str = "transcript.ndjson";
 const ORIGINAL: &str = "hex-original/transcript.ndjson";
 const READABLE: &str = "english-transcript.md";
@@ -205,6 +207,11 @@ fn languages_of(models: &[SpeechModel], unchecked: bool) -> Result<Vec<Language>
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 struct PartFiles {
     id: String,
+    #[serde(default)]
+    live_only: bool,
+    /// Older snapshots omit warnings. An empty list explicitly clears them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    warnings: Option<Vec<String>>,
     live: Option<String>,
     original: Option<String>,
     readable: Option<String>,
@@ -287,17 +294,36 @@ fn set_speakers(manifest: &mut Value, rows: &[Value]) {
     }
 }
 
-/// Changes only the table of numbered voices, and nothing when it is already `rows`.
-fn put_speakers(folder: &Path, rows: Option<&[Value]>) -> io::Result<()> {
-    let Some(rows) = rows else { return Ok(()) };
+fn put_metadata(folder: &Path, part: &PartFiles) -> io::Result<()> {
     let mut manifest = read_manifest(folder)?;
-    match generated(&manifest) {
-        Some(saved) if saved == rows => return Ok(()),
-        Some(_) => {}
-        None if rows.is_empty() => return Ok(()),
-        None => return Err(store_io::invalid("The speaker table is not Sidenote's")),
+    let mut changed = false;
+    if let Some(rows) = part.speakers.as_deref() {
+        match generated(&manifest) {
+            Some(saved) if saved == rows => {}
+            Some(_) => {
+                set_speakers(&mut manifest, rows);
+                changed = true;
+            }
+            None if rows.is_empty() => {}
+            None => return Err(store_io::invalid("The speaker table is not Sidenote's")),
+        }
     }
-    set_speakers(&mut manifest, rows);
+    if let Some(warnings) = &part.warnings {
+        let desired = (!warnings.is_empty()).then(|| serde_json::json!(warnings));
+        if manifest.get(WARNINGS) != desired.as_ref() {
+            if let Some(value) = desired {
+                manifest[WARNINGS] = value;
+            } else if let Some(fields) = manifest.as_object_mut() {
+                fields.remove(WARNINGS);
+            }
+            changed = true;
+        }
+    }
+    if (manifest[LIVE_ONLY] == true) != part.live_only {
+        manifest[LIVE_ONLY] = part.live_only.into();
+    } else if !changed {
+        return Ok(());
+    }
     let mut bytes = serde_json::to_vec_pretty(&manifest)?;
     bytes.push(b'\n');
     before_write()?;
@@ -431,6 +457,7 @@ impl<'a> Target<'a> {
             .map(|id| {
                 let folder = self.recordings.join(id);
                 let (routed, waiting) = meeting_router::jobs::reading(self.state, id)?;
+                let manifest = read_manifest(&folder)?;
                 Ok(PartFiles {
                     id: id.clone(),
                     live: read_text(&folder.join(LIVE))?,
@@ -439,7 +466,16 @@ impl<'a> Target<'a> {
                     routed,
                     source: read_text(&notes::source::path(self.state, id))?,
                     waiting,
-                    speakers: generated(&read_manifest(&folder)?),
+                    speakers: generated(&manifest),
+                    warnings: Some(
+                        manifest
+                            .get(WARNINGS)
+                            .cloned()
+                            .map(serde_json::from_value)
+                            .transpose()?
+                            .unwrap_or_default(),
+                    ),
+                    live_only: manifest[LIVE_ONLY] == true,
                 })
             })
             .collect::<io::Result<_>>()?;
@@ -478,7 +514,7 @@ impl<'a> Target<'a> {
             put_text(&folder.join(LIVE), part.live.as_deref())?;
             put_text(&folder.join(ORIGINAL), part.original.as_deref())?;
             put_text(&folder.join(READABLE), part.readable.as_deref())?;
-            put_speakers(&folder, part.speakers.as_deref())?;
+            put_metadata(&folder, part)?;
             put_text(
                 &notes::source::path(self.state, &part.id),
                 part.source.as_deref(),
@@ -660,6 +696,7 @@ fn remade(
             .then(|| notes::render_joined_transcript(&raw)),
         live: Some(raw),
         speakers: ours.then_some(table),
+        warnings: Some(Vec::new()),
         ..PartFiles::default()
     })
 }
@@ -801,9 +838,9 @@ fn run_in(
             crate::listener::log(&format!("retranscribe incomplete: {warning}"));
             complete = false;
         }
-        lines.push(made.entries);
+        lines.push(made);
     }
-    if lines.iter().all(Vec::is_empty) {
+    if lines.iter().all(|pass| pass.entries.is_empty()) {
         return Err("No speech was found in this language. The transcript has not changed.".into());
     }
 
@@ -814,13 +851,18 @@ fn run_in(
         .parts
         .iter()
         .zip(&lines)
-        .map(|(part, entries)| {
+        .map(|(part, pass)| {
+            let entries = &pass.entries;
             let mut old = [&part.live, &part.original].into_iter().flatten();
             if entries.is_empty() && old.any(|text| !text.trim().is_empty()) {
                 complete = false;
                 return Ok(part.clone());
             }
-            remade(&target, part, unnumbered(entries))
+            let mut next = remade(&target, part, unnumbered(entries))?;
+            if !pass.warnings.is_empty() {
+                next.warnings = Some(pass.warnings.clone());
+            }
+            Ok(next)
         })
         .collect::<io::Result<_>>()
         .map_err(|_| SAVE_FAILED)?;
@@ -836,30 +878,104 @@ fn run_in(
     Ok(complete)
 }
 
+fn local_parts(id: &str) -> Vec<String> {
+    meeting_parts::read(&super::state_dir(), id)
+        .ok()
+        .flatten()
+        .map_or_else(
+            || vec![id.to_owned()],
+            |session| match session.ended_in_hex() {
+                true => Vec::new(),
+                false => session.parts.into_iter().map(|part| part.id).collect(),
+            },
+        )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MissingAudio {
+    Microphone,
+    System,
+    Unspecified,
+}
+
+impl MissingAudio {
+    fn from_warning(warning: &str) -> Self {
+        let side = if let Some(rest) = warning.strip_prefix("skipped ") {
+            rest.split_whitespace().nth(1)
+        } else if let Some(file) = warning.strip_prefix("Skipped damaged track ") {
+            file.strip_suffix(".wav.")
+        } else {
+            warning
+                .strip_prefix("could not transcribe a ")
+                .or_else(|| warning.strip_prefix("salvaged a truncated "))
+                .and_then(|rest| rest.split_whitespace().next())
+        };
+        match side {
+            Some("microphone") => Self::Microphone,
+            Some("system") => Self::System,
+            _ => Self::Unspecified,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TranscriptStatus {
+    pub live_only: Option<bool>,
+    pub missing: Option<MissingAudio>,
+}
+
+impl TranscriptStatus {
+    fn add_warnings(&mut self, manifest: &Value) {
+        if let Some(warnings) = manifest[WARNINGS].as_array() {
+            for warning in warnings.iter().filter_map(Value::as_str) {
+                let side = MissingAudio::from_warning(warning);
+                self.missing = Some(match self.missing {
+                    Some(previous) if previous != side => MissingAudio::Unspecified,
+                    _ => side,
+                });
+            }
+        }
+    }
+}
+
+pub fn transcript_status(id: &str) -> TranscriptStatus {
+    let recordings = super::meetings_dir();
+    let mut status = TranscriptStatus::default();
+    for part in local_parts(id) {
+        let folder = recordings.join(part);
+        let Ok(manifest) = read_manifest(&folder) else {
+            continue;
+        };
+        if manifest[LIVE_ONLY] == true {
+            status.live_only = Some(status.live_only.unwrap_or(true) && track_exists(&folder));
+        }
+        status.add_warnings(&manifest);
+    }
+    status
+}
+
+pub fn live_only_audio(id: &str) -> Option<bool> {
+    transcript_status(id).live_only
+}
+
+fn track_exists(folder: &Path) -> bool {
+    ["microphone.wav", "system.wav"]
+        .iter()
+        .any(|track| std::fs::metadata(folder.join(track)).is_ok_and(|file| file.len() > 0))
+}
+
 /// Whether [`run`] can read the meeting: it ended here, and this device still has a recording of
 /// every part. A few metadata reads.
 pub fn has_audio(meeting: &Meeting) -> bool {
     if meeting.device.is_some() {
         return false;
     }
-    let parts = meeting_parts::read(&super::state_dir(), &meeting.id)
-        .ok()
-        .flatten()
-        .map_or_else(
-            || vec![meeting.id.clone()],
-            |session| match session.ended_in_hex() {
-                true => Vec::new(),
-                false => session.parts.into_iter().map(|part| part.id).collect(),
-            },
-        );
+    let parts = local_parts(&meeting.id);
     let recordings = super::meetings_dir();
     !parts.is_empty()
-        && parts.iter().all(|part| {
-            ["microphone.wav", "system.wav"].iter().any(|track| {
-                std::fs::metadata(recordings.join(part).join(track))
-                    .is_ok_and(|file| file.len() > 0)
-            })
-        })
+        && parts
+            .iter()
+            .all(|part| track_exists(&recordings.join(part)))
 }
 
 /// Whether a swap stopped halfway. The meeting's notes and names wait until it is settled.
