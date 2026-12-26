@@ -117,6 +117,7 @@ pub struct ChatsUi {
     rename_error: Option<String>,
     pub scope_picker: bool,
     scope_cursor: usize,
+    scope_query: String,
     pub scope_filter: TextEdit,
     pub retry_model_menu: Option<String>,
     pub running: Option<ChatRun>,
@@ -1635,7 +1636,7 @@ impl ScopeItem {
         .checked(selected)
         .label(label)
         .radius(Radius::ROW)
-        .fill(if index == s.chats.scope_cursor {
+        .fill(if index == scope_cursor(s) {
             p.sel
         } else {
             p.card
@@ -1675,8 +1676,23 @@ fn choose_scope(s: &mut State, tx: &mut Tx, scope: ChatScope) {
     tx.focus("chat-scope-toggle", true);
 }
 
+fn scope_cursor(s: &State) -> usize {
+    if s.chats.scope_query == s.chats.scope_filter.text {
+        s.chats.scope_cursor
+    } else {
+        0
+    }
+}
+
+fn scope_list_key(s: &State) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    s.chats.scope_filter.text.hash(&mut hash);
+    format!("chat-scope-list-{}", hash.finish())
+}
+
 fn submit_scope(s: &mut State, tx: &mut Tx) {
-    if let Some(item) = scope_items(s).get(s.chats.scope_cursor) {
+    if let Some(item) = scope_items(s).get(scope_cursor(s)) {
         let scope = item.scope(s);
         choose_scope(s, tx, scope);
     }
@@ -1690,16 +1706,18 @@ fn scope_key(s: &mut State, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
         }
         rune::Key::Up | rune::Key::Down => {
             let last = scope_items(s).len().saturating_sub(1);
-            let i = &mut s.chats.scope_cursor;
-            *i = if e.key == rune::Key::Up {
-                i.saturating_sub(1)
+            let current = scope_cursor(s);
+            let next = if e.key == rune::Key::Up {
+                current.saturating_sub(1)
             } else {
-                (*i + 1).min(last)
+                (current + 1).min(last)
             };
+            s.chats.scope_cursor = next;
+            s.chats.scope_query.clone_from(&s.chats.scope_filter.text);
             tx.focus("chat-scope-search", true);
             tx.scroll_to_y(
-                "chat-scope-list",
-                i.saturating_sub(SCOPE_VISIBLE - 1) as f32 * SCOPE_HEIGHT,
+                scope_list_key(s),
+                next.saturating_sub(SCOPE_VISIBLE - 1) as f32 * SCOPE_HEIGHT,
             );
         }
         _ => return false,
@@ -1715,17 +1733,23 @@ fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
             .wrap("No matching notes.", p.faint)
             .key("chat-scope-empty")
     } else {
-        let keys = items.clone();
-        let rows = col().w_full().virtual_rows(
-            n,
-            SCOPE_HEIGHT,
-            move |s: &State, i| std::borrow::Cow::Owned(keys[i].key(s)),
-            move |s: &State, i| items[i].row(s, p, i),
-        );
+        let rows = if n <= SCOPE_VISIBLE {
+            col()
+                .w_full()
+                .children(items.iter().enumerate().map(|(i, item)| item.row(s, p, i)))
+        } else {
+            let keys = items.clone();
+            col().w_full().virtual_rows(
+                n,
+                SCOPE_HEIGHT,
+                move |s: &State, i| std::borrow::Cow::Owned(keys[i].key(s)),
+                move |s: &State, i| items[i].row(s, p, i),
+            )
+        };
         col()
             .w_full()
             .h(n.min(SCOPE_VISIBLE) as f32 * SCOPE_HEIGHT)
-            .key("chat-scope-list")
+            .key(scope_list_key(s))
             .role("listbox")
             .label("Chat scope")
             .scroll(rune::ScrollSpec {
@@ -1745,10 +1769,7 @@ fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
                 dialog_field(
                     &s.chats.scope_filter,
                     ("chat-scope-search", "Filter projects or meetings..."),
-                    |s| {
-                        s.chats.scope_cursor = 0;
-                        &mut s.chats.scope_filter
-                    },
+                    |s| &mut s.chats.scope_filter,
                     submit_scope,
                     k,
                     p,
@@ -2466,7 +2487,7 @@ mod tests {
         let items = scope_items(&rt.state);
         assert_eq!(items.len(), 61);
         assert_eq!(items[0].scope(&rt.state), ChatScope::AllMeetings);
-        rt.update(|_, tx| tx.scroll_to_bottom_instant("chat-scope-list"));
+        rt.update(|s, tx| tx.scroll_to_bottom_instant(scope_list_key(s)));
         rt.frame(0.0);
         rt.settle_all();
         rt.frame(0.0);
@@ -2485,7 +2506,7 @@ mod tests {
         rt.update(|s, _| s.chats.scope_filter = TextEdit::new("no such harbour"));
         rt.frame(0.0);
         assert!(rt.find("chat-scope-empty").is_some());
-        assert!(rt.find("chat-scope-list").is_none());
+        assert!(rt.find(&scope_list_key(&rt.state)).is_none());
     }
 
     #[test]
@@ -2765,9 +2786,7 @@ mod tests {
         let label_el = elements
             .iter()
             .find(|e| {
-                !e.exiting
-                    && e.path.starts_with(&button_prefix)
-                    && e.text.as_deref().is_some_and(|t| t.ends_with(title))
+                !e.exiting && e.path.starts_with(&button_prefix) && e.text.as_deref() == Some(title)
             })
             .expect("missing long meeting text");
         assert!(
