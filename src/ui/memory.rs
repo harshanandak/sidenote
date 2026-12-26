@@ -129,7 +129,6 @@ pub struct MemState {
     pub last_decision: Vec<(String, String)>,
     pub bulk_pending_toast: Option<(String, bool)>,
     pub bulk_toast_action: bool,
-    pub browse: bool,
     diary_claim_only: bool,
     pub person: Option<String>,
     pub(super) person_menu: bool,
@@ -221,7 +220,6 @@ impl Default for MemState {
             last_decision: Vec::new(),
             bulk_pending_toast: None,
             bulk_toast_action: false,
-            browse: false,
             diary_claim_only: false,
             person: None,
             person_menu: false,
@@ -982,7 +980,6 @@ impl State {
             self.memory.meeting = prefs.memory_meeting;
             self.memory.filters_loaded = true;
         }
-        self.memory.browse = false;
         self.memory.bulk_ask = None;
         self.memory.diary_claim_only = false;
         self.memory.settle_all = false;
@@ -2116,12 +2113,6 @@ fn proposal_list(s: &State, p: Palette) -> El {
         );
     }
     let mut g = col().w_full().mt(Space::X6).gap(Space::X4);
-    if !m.migrated {
-        g = g.child(roles::SMALL.medium().wrap(
-            "Upgrade your saved memory above before approving suggestions.",
-            p.warn,
-        ));
-    }
     for pp in proposals {
         g = g.child(super::ask::keep_caret(s, proposal_row(s, pp, p)));
     }
