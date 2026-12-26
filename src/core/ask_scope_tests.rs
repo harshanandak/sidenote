@@ -799,7 +799,7 @@ fn provider_keeps_the_end_and_question_context_for_each_hour_count() {
         ..Default::default()
     };
     let summary_only = super::builder::provider_prompt("RULES", &ctx, &[]);
-    assert_ne!(summary_only.coverage.answer("Answer".into()), "Answer");
+    assert_eq!(summary_only.coverage.answer("Answer".into()), "Answer");
     assert_eq!(
         super::builder::prompt("RULES", &ctx, &[])
             .coverage
@@ -862,13 +862,12 @@ fn provider_keeps_the_end_and_question_context_for_each_hour_count() {
                 let after = inline.find("Following").unwrap();
                 assert!(before < hit && hit < after);
             }
-            let answer = built.coverage.answer(format!(
-                "[[{id}@00:00]] [[{id}@{hours_minus_one:02}:25:00]]",
-                hours_minus_one = hours - 1
-            ));
-            assert!(answer.contains(&format!("[[{id}@00:00]]")));
-            assert!(answer.contains(&format!("[[{id}]]")));
-            assert!(answer.contains("full transcript"));
+            assert!(
+                built
+                    .coverage
+                    .answer("Answer".into())
+                    .ends_with(TRANSCRIPT_NOTICE)
+            );
         }
     }
 }
@@ -900,5 +899,55 @@ fn provider_splits_the_remainder_between_long_transcripts() {
         let end = inline.find(&format!("{name} closing")).unwrap();
         assert!(inline[start..end].chars().count() > 29_000);
     }
-    assert!(coverage.answer("Answer".into()).contains("full transcript"));
+    assert!(
+        coverage
+            .answer("Answer".into())
+            .ends_with(TRANSCRIPT_NOTICE)
+    );
+}
+
+const TRANSCRIPT_NOTICE: &str =
+    "Some of the transcript was too long to include, so this answer may miss details.";
+
+#[test]
+fn only_the_finished_answer_adds_a_notice_and_keeps_summary_times() {
+    use crate::core::{AskProgress, ask_options::provider_answer};
+    let id = "1700000000144-1";
+    let mut ctx = all_meetings_context(&[mk_meeting(id, "Northwind", "Summary", "Short")]);
+    ctx.scope = AskScope::Meeting(id.into());
+    ctx.all_context = None;
+    ctx.text = format!(r#"{{"id":"{id}","text":"Contoso approved","at":["25:00"]}}"#);
+    ctx.access = RunnerAccess::Scoped(vec![AuthorizedTranscript {
+        meeting_id: id.into(),
+        transcript: format!(
+            "Opening\n{}[00:25:00] Contoso approved\n{}Closing",
+            "Planning\n".repeat(5000),
+            "Discussion\n".repeat(5000)
+        ),
+    }]);
+    let prompt = super::builder::provider_prompt("RULES", &ctx, &[]);
+    assert!(prompt.stable.contains(&ctx.text));
+    assert!(!prompt.stable.contains("[00:25:00]"));
+    let citation = format!("Contoso approved [[{id}@25:00]]");
+    let streamed = std::cell::RefCell::new(Vec::new());
+    let answer = provider_answer(
+        &prompt,
+        &|event| {
+            if let AskProgress::Text { text } = event {
+                streamed.borrow_mut().push(text);
+            }
+        },
+        |progress| {
+            progress(AskProgress::Text {
+                text: "Contoso".into(),
+            });
+            progress(AskProgress::Text {
+                text: citation.clone(),
+            });
+            Ok(citation.clone())
+        },
+    )
+    .unwrap();
+    assert_eq!(streamed.into_inner(), ["Contoso", citation.as_str()]);
+    assert_eq!(answer, format!("{citation}\n\n{TRANSCRIPT_NOTICE}"));
 }

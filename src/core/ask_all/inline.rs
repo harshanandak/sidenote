@@ -1,50 +1,22 @@
 use super::{Message, excerpts};
-use crate::core::{ask_scope::AuthorizedTranscript, meetings::milliseconds};
-use regex::{Captures, Regex};
-use std::{
-    collections::{HashMap, HashSet},
-    sync::LazyLock,
-};
+use crate::core::ask_scope::AuthorizedTranscript;
 
 const CAP: usize = 60_000;
 const GAP: &str = "[truncated] [part of the transcript omitted for size]\n";
-const NOTICE: &str = "\n\nThis answer used less than the full transcript.";
+const NOTICE: &str =
+    "\n\nSome of the transcript was too long to include, so this answer may miss details.";
 
 #[derive(Clone, Default)]
 pub(in crate::core) struct Coverage {
-    pub(super) partial: bool,
-    pub(super) times: HashMap<String, HashSet<u64>>,
+    partial: bool,
 }
 
 impl Coverage {
-    pub(in crate::core) fn answer(&self, text: String) -> String {
-        if !self.partial || text.trim().is_empty() {
-            return text;
+    pub(in crate::core) fn answer(&self, mut text: String) -> String {
+        if self.partial && !text.trim().is_empty() {
+            text.push_str(NOTICE);
         }
-        static CITE: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(
-                r"\[\[(\d+-\d+)@((?:\d{1,2}:)?\d{1,2}:\d{2})\]\]|\]\(cite:(\d+-\d+)@([^)]+)\)",
-            )
-            .expect("timed citation")
-        });
-        let mut answer = CITE
-            .replace_all(&text, |c: &Captures| {
-                let link = c.get(3).is_some();
-                let i: usize = if link { 3 } else { 1 };
-                let id = &c[i];
-                if milliseconds(&c[i + 1])
-                    .is_some_and(|at| self.times.get(id).is_some_and(|times| times.contains(&at)))
-                {
-                    c[0].to_owned()
-                } else if link {
-                    format!("](cite:{id})")
-                } else {
-                    format!("[[{id}]]")
-                }
-            })
-            .into_owned();
-        answer.push_str(NOTICE);
-        answer
+        text
     }
 }
 
@@ -65,7 +37,7 @@ pub(in crate::core) fn render(
                     .lines()
                     .map(|line| line.chars().count() + 1)
                     .sum::<usize>();
-            Some((size, header, item.meeting_id.as_str(), text))
+            Some((size, header, text))
         })
         .collect();
     entries.sort_by_key(|entry| entry.0);
@@ -73,7 +45,7 @@ pub(in crate::core) fn render(
     let mut coverage = Coverage::default();
     let mut remaining = CAP;
     let count = entries.len();
-    for (index, (size, header, id, text)) in entries.into_iter().enumerate() {
+    for (index, (size, header, text)) in entries.into_iter().enumerate() {
         let share = remaining / (count - index);
         let start = out.len();
         if size <= share {
@@ -95,27 +67,8 @@ pub(in crate::core) fn render(
             select(text, history, budget, &mut out);
         }
         remaining -= out[start..].chars().count();
-        let times = coverage.times.entry(id.to_owned()).or_default();
-        times.extend(out[start..].lines().filter_map(start_ms));
-        if size > share {
-            remove_ambiguous(times, text);
-        }
     }
     (out, coverage)
-}
-
-pub(super) fn start_ms(line: &str) -> Option<u64> {
-    milliseconds(line.trim_start().strip_prefix('[')?.split_once("] ")?.0)
-}
-
-/// A jump to a repeated timestamp can land on a different, omitted line.
-pub(super) fn remove_ambiguous(times: &mut HashSet<u64>, source: &str) {
-    let mut seen = HashSet::new();
-    for at in source.lines().filter_map(start_ms) {
-        if times.contains(&at) && !seen.insert(at) {
-            times.remove(&at);
-        }
-    }
 }
 
 /// Start with one gap. Keeping a line replaces its gap with zero, one or two smaller gaps.

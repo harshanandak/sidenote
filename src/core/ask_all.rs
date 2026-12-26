@@ -655,16 +655,6 @@ fn prompt_parts_with_text(
     )
 }
 
-pub(super) fn summary_coverage(context: &AllContext) -> inline::Coverage {
-    inline::Coverage {
-        partial: context
-            .transcripts
-            .iter()
-            .any(|slot| !slot.resolved.trim().is_empty()),
-        ..Default::default()
-    }
-}
-
 /// The block of lines that match the last question. None when nothing matches, or when the
 /// deleted meetings cannot be read, so a deleted meeting never adds a line.
 fn matching_lines(
@@ -672,35 +662,10 @@ fn matching_lines(
     context: &AllContext,
     messages: &[Message],
     materialize: bool,
-    coverage: &mut inline::Coverage,
 ) -> Option<String> {
-    if !materialize {
-        *coverage = summary_coverage(context);
-    }
     let suppressed = super::meeting_delete::suppressed_ids(state).ok()?;
     let suppressed: HashSet<String> = suppressed.iter().map(|id| safe_id(id)).collect();
     let found = excerpts::select(&context.transcripts, messages, &suppressed);
-    if !materialize {
-        coverage.partial = found.included
-            < context
-                .transcripts
-                .iter()
-                .map(|slot| {
-                    slot.resolved
-                        .lines()
-                        .filter(|line| !line.trim().is_empty())
-                        .count()
-                })
-                .sum::<usize>();
-        coverage.times = found.times;
-        if coverage.partial {
-            for slot in &context.transcripts {
-                if let Some(times) = coverage.times.get_mut(&slot.id) {
-                    inline::remove_ambiguous(times, &slot.resolved);
-                }
-            }
-        }
-    }
     if found.sections.is_empty() {
         return None;
     }
@@ -736,8 +701,7 @@ fn prepare_prompt_in(
     };
     let text = splice(&context.text, edits);
     let mut prompt = prompt_parts_with_text(rules, context.today, &guide, &text, messages);
-    prompt.matching_lines =
-        matching_lines(state, context, messages, materialize, &mut prompt.coverage);
+    prompt.matching_lines = matching_lines(state, context, messages, materialize);
     Ok((prompt, lease))
 }
 

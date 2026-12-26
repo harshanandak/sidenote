@@ -344,10 +344,7 @@ pub(super) fn provider_prompt(
             }
             coverage
         }
-        RunnerAccess::AllMeetings => context
-            .all_context
-            .as_ref()
-            .map_or_else(Default::default, ask_all::summary_coverage),
+        RunnerAccess::AllMeetings => Default::default(),
     };
     let mut built = Prompt::new(
         format!(

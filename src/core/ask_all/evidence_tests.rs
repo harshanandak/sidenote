@@ -585,17 +585,17 @@ fn a_spoken_line_or_title_cannot_close_the_block() {
 }
 
 #[test]
-fn only_partial_connection_answers_disclose_missing_transcript_lines() {
+fn all_meetings_answers_have_no_transcript_notice() {
     let tmp = tempfile::tempdir().unwrap();
     let text = "[00:00:09] Northwind (English): Contoso approved.";
     let context = context_of(&[meeting(at(4), "Northwind", "Plan", text.into())]);
-    for (question, files, partial) in [
-        ("Contoso?", false, false),
-        ("Fabrikam?", false, true),
-        ("Fabrikam?", true, false),
+    for (question, files) in [
+        ("Contoso?", false),
+        ("Fabrikam?", false),
+        ("Fabrikam?", true),
     ] {
         let (prompt, _lease) =
             prepare_prompt_in(tmp.path(), "RULES", &context, &asked(question), files).unwrap();
-        assert_eq!(prompt.coverage.answer("Answer".into()) != "Answer", partial);
+        assert_eq!(prompt.coverage.answer("Answer".into()), "Answer");
     }
 }

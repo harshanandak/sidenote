@@ -38,8 +38,6 @@ pub(super) struct Excerpts {
     pub(super) sections: BTreeMap<usize, String>,
     /// Some matching lines had no time to cite, so they were left out.
     pub(super) untimed: bool,
-    pub(super) included: usize,
-    pub(super) times: std::collections::HashMap<String, HashSet<u64>>,
 }
 
 /// Words with their combining marks, so Hindi and Telugu words stay whole.
@@ -265,7 +263,7 @@ fn plain(text: &str) -> String {
 struct Page<'a> {
     slots: &'a [TranscriptSlot],
     titles: BTreeMap<usize, String>,
-    rows: BTreeMap<(usize, usize), (String, Option<u64>)>,
+    rows: BTreeMap<(usize, usize), String>,
     chars: usize,
     bytes: usize,
 }
@@ -282,7 +280,7 @@ impl Page<'_> {
     }
 
     /// Adds a line with its citation, unless it is there already or does not fit.
-    fn add(&mut self, slot: usize, line: usize, at: u64, passage: Option<&str>) {
+    fn add(&mut self, slot: usize, line: usize, at: u64, text: &str) {
         if self.rows.contains_key(&(slot, line)) {
             return;
         }
@@ -292,13 +290,9 @@ impl Page<'_> {
         } else {
             format!("{hours:02}:{minutes:02}:{secs:02}")
         };
-        let text = passage.unwrap_or("(a matching line at this time is too long to include)");
         let row = format!("[[{}@{stamp}]] {}\n", self.slots[slot].id, plain(text));
         if self.take(&row) {
-            self.rows.insert(
-                (slot, line),
-                (row, passage.and_then(super::inline::start_ms)),
-            );
+            self.rows.insert((slot, line), row);
         }
     }
 
@@ -391,7 +385,12 @@ pub(super) fn select(
         bytes: GUIDE_ROOM,
     };
     for hit in &hits {
-        page.add(hit.slot, hit.line, hit.at, fits(hit.raw).then_some(hit.raw));
+        let text = if fits(hit.raw) {
+            hit.raw
+        } else {
+            "(a matching line at this time is too long to include)"
+        };
+        page.add(hit.slot, hit.line, hit.at, text);
     }
     hits.retain(|hit| page.rows.contains_key(&(hit.slot, hit.line)));
     for hit in &hits {
@@ -407,19 +406,12 @@ pub(super) fn select(
             if let Some((at, _, _)) = parse(raw)
                 && fits(raw)
             {
-                page.add(hit.slot, line, at, Some(raw));
+                page.add(hit.slot, line, at, raw);
             }
         }
     }
     out.sections = page.titles;
-    for ((slot, _), (row, at)) in page.rows {
-        if let Some(at) = at {
-            out.included += 1;
-            out.times
-                .entry(slots[slot].id.clone())
-                .or_default()
-                .insert(at);
-        }
+    for ((slot, _), row) in page.rows {
         out.sections.entry(slot).or_default().push_str(&row);
     }
     out

@@ -81,6 +81,14 @@ fn configured_runner(name: &str, meeting_agent: bool) -> Result<Runner, String> 
     }
 }
 
+pub(super) fn provider_answer<F: Fn(super::AskProgress)>(
+    prompt: &super::ask::Prompt,
+    progress: &F,
+    chat: impl FnOnce(&F) -> Result<String, String>,
+) -> Result<String, String> {
+    chat(progress).map(|text| prompt.coverage.answer(text))
+}
+
 impl Options {
     pub(super) fn run(
         &self,
@@ -138,17 +146,9 @@ impl Options {
                 return Err(super::ask_scope::local_fallback_refused());
             }
             let target = super::ask::Answerer::provider(&settings.model);
-            return super::provider::chat(
-                settings.clone(),
-                prompt.full_for(Some(&target)),
-                &|event| match event {
-                    super::AskProgress::Text { text } => progress(super::AskProgress::Text {
-                        text: prompt.coverage.answer(text),
-                    }),
-                    other => progress(other),
-                },
-            )
-            .map(|text| prompt.coverage.answer(text));
+            return provider_answer(&prompt, progress, |progress| {
+                super::provider::chat(settings.clone(), prompt.full_for(Some(&target)), progress)
+            });
         }
         let execute = |name: &str, options: &Self| {
             let runner = configured_runner(name, options.meeting_agent)?;
