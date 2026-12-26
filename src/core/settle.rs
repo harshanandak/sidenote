@@ -524,6 +524,26 @@ impl Store {
         summary: &Value,
         create_only: bool,
     ) -> io::Result<Option<Publication>> {
+        self.publish_summary_inner(meeting, summary, create_only, None, false)
+    }
+
+    pub(super) fn publish_replaced_summary(
+        &self,
+        meeting: &str,
+        summary: &Value,
+        edit_consent: Option<&str>,
+    ) -> io::Result<Option<Publication>> {
+        self.publish_summary_inner(meeting, summary, false, edit_consent, true)
+    }
+
+    fn publish_summary_inner(
+        &self,
+        meeting: &str,
+        summary: &Value,
+        create_only: bool,
+        edit_consent: Option<&str>,
+        check_edits: bool,
+    ) -> io::Result<Option<Publication>> {
         let _lock = self.lock()?;
         super::DeviceSettings::load_in(&self.root)?;
         self.recover_locked()?;
@@ -535,6 +555,13 @@ impl Store {
         let before = self.read(&path)?;
         if create_only && before.is_some() {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+        }
+        if check_edits && before.is_some() {
+            let folder = path
+                .parent()
+                .ok_or_else(|| invalid("Missing meeting folder"))?;
+            super::summary_edits::Store::new(&self.root, folder, meeting)
+                .check_replace_consent(edit_consent)?;
         }
         let mut entries = vec![];
         for (index, task) in summary

@@ -151,6 +151,13 @@ impl Editor {
 /// The key of the agent choices on Settings > Models and agents.
 pub(super) const AGENT_LIST: &str = "agent-list";
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegeneratePrompt {
+    pub id: String,
+    pub mode: Request,
+    pub revision: String,
+}
+
 pub struct AiNotes {
     pub settings: Option<NotesSettings>,
     pub found: Vec<(Helper, bool)>,
@@ -173,6 +180,7 @@ pub struct AiNotes {
     pub other_model: bool,
     pub(super) helper_save: bool,
     pub retry_after_save: Option<(String, Request)>,
+    pub regenerate_confirm: Option<RegeneratePrompt>,
     pub ask_setup_open: bool,
     pub fallback: Option<Helper>,
     pub switch_confirm: Option<Helper>,
@@ -221,6 +229,7 @@ impl Default for AiNotes {
             other_model: false,
             helper_save: false,
             retry_after_save: None,
+            regenerate_confirm: None,
             ask_setup_open: false,
             fallback: None,
             switch_confirm: None,
@@ -259,6 +268,11 @@ pub enum Completion {
     Conflict(usize, Option<instructions::Entry>, Retry),
     Tested(usize, Result<std::time::Duration, String>),
     Requested(String, notes::Submission),
+    ConfirmRegenerate {
+        id: String,
+        mode: Request,
+        revision: String,
+    },
     MissingTranscript(String, &'static str),
 }
 enum Work {
@@ -271,7 +285,7 @@ enum Work {
     Save(usize, String, Option<String>),
     Reset(usize, Option<String>),
     Test(usize, String),
-    Request(String, Request),
+    Request(String, Request, Option<String>),
 }
 fn agent(index: usize) -> Agent {
     Agent::ALL[index]
@@ -329,8 +343,24 @@ fn run(root: &Path, work: Work) -> Result<Completion, String> {
             index,
             notes::test_helper(HELPERS[index], &model),
         )),
-        Work::Request(id, mode) => {
-            let submission = match notes::submit(&id, mode) {
+        Work::Request(id, mode, consent) => {
+            if consent.is_none() && !matches!(mode, Request::SortAgain | Request::RedoTasks) {
+                match notes::pending_edit_consent(&id, mode) {
+                    Ok(Some(revision)) => {
+                        return Ok(Completion::ConfirmRegenerate { id, mode, revision });
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        if let Some(message) = notes::queue::interruption_error(&error) {
+                            return Ok(Completion::MissingTranscript(id, message));
+                        }
+                        return Err(
+                            "Could not read saved summary edits. Your summary was kept.".into()
+                        );
+                    }
+                }
+            }
+            let submission = match notes::submit_with_consent(&id, mode, consent) {
                 Ok(submission) => submission,
                 Err(error) => {
                     if let Some(message) = notes::queue::interruption_error(&error) {
@@ -572,6 +602,9 @@ impl State {
             Ok(Completion::Requested(id, submission)) => {
                 self.apply_notes_admission(&id, submission);
             }
+            Ok(Completion::ConfirmRegenerate { id, mode, revision }) => {
+                self.ai_notes.regenerate_confirm = Some(RegeneratePrompt { id, mode, revision });
+            }
         }
     }
     pub(super) fn apply_notes_admission(&mut self, id: &str, submission: notes::Submission) {
@@ -731,7 +764,7 @@ impl State {
             self.ai_notes.error = Some(problem);
             return;
         }
-        self.notes_work(Work::Request(id, mode), SUMMARY_REQUEST);
+        self.notes_work(Work::Request(id, mode, None), SUMMARY_REQUEST);
     }
     pub fn notes_request_problem(&self) -> Option<String> {
         if let Some(helper) = self.ai_notes.fallback {
@@ -744,6 +777,65 @@ impl State {
                 .or(self.config.notes.as_ref()),
         )
     }
+}
+fn close_regenerate_confirm(s: &mut State) {
+    s.ai_notes.regenerate_confirm = None;
+}
+fn confirm_regenerate(s: &mut State) {
+    if s.ai_notes.pending.is_some() || s.ai_notes.scene {
+        return;
+    }
+    if let Some(prompt) = s.ai_notes.regenerate_confirm.take() {
+        s.notes_work(
+            Work::Request(prompt.id, prompt.mode, Some(prompt.revision)),
+            SUMMARY_REQUEST,
+        );
+    }
+}
+pub(in crate::ui) fn regenerate_overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
+    let Some(prompt) = &s.ai_notes.regenerate_confirm else {
+        return;
+    };
+    let title = "Write the notes again?";
+    let items = vec![
+        roles::READ.wrap(title, p.ink),
+        roles::READ.wrap(
+            "You edited this summary. Edits to lines that change will no longer show.",
+            p.soft,
+        ),
+        row()
+            .gap(crate::ui::kit::tokens::Space::X8)
+            .child(
+                crate::ui::kit::button::button(
+                    "Keep my summary",
+                    crate::ui::kit::button::ButtonVariant::Ghost,
+                    p,
+                )
+                .key("regenerate-keep")
+                .on_press(close_regenerate_confirm),
+            )
+            .child(
+                crate::ui::kit::button::button(
+                    "Write again",
+                    crate::ui::kit::button::ButtonVariant::Primary,
+                    p,
+                )
+                .key("regenerate-confirm")
+                .on_press(confirm_regenerate),
+            ),
+    ];
+    let trigger = if s.selected.as_deref() == Some(prompt.id.as_str()) {
+        "notes-state-retry".to_owned()
+    } else {
+        format!("notes-list-action-{}", prompt.id)
+    };
+    crate::ui::kit::dialog::dialog(
+        ("regenerate-dialog", title, &trigger),
+        items,
+        close_regenerate_confirm,
+        p,
+        layer,
+    );
 }
 pub(super) fn test_error(message: &str) -> String {
     if message == notes::LINUX_HELPER_UNAVAILABLE {
@@ -1862,5 +1954,49 @@ mod tests {
         .join()
         .unwrap();
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn edited_meeting_asks_before_regenerating_and_keep_changes_nothing() {
+        crate::test_paths::isolate();
+        let mut s = State::new();
+        s.ai_notes.regenerate_confirm = Some(RegeneratePrompt {
+            id: "1793946600000-123".into(),
+            mode: Request::TryAgain,
+            revision: "rev-northwind".into(),
+        });
+        let mut rt = rune::Runtime::new(
+            s,
+            |s, cx| {
+                let p = super::super::theme::palette(cx.system_dark());
+                let mut layer = Vec::new();
+                regenerate_overlay(s, p, &mut layer);
+                rune_kit::root(rune::el(), layer)
+            },
+            (1280.0, 800.0),
+            rune::Env::default(),
+        );
+        rt.frame(0.0);
+        let texts: Vec<_> = rt
+            .elements()
+            .iter()
+            .filter_map(|e| e.text.as_deref())
+            .collect();
+        assert!(texts.contains(&"Write the notes again?"), "{texts:?}");
+        assert!(
+            texts.join(" ").contains(
+                "You edited this summary. Edits to lines that change will no longer show."
+            ),
+            "{texts:?}"
+        );
+        assert!(rt.find("regenerate-confirm").is_some());
+        let (x, y) = rt.find("regenerate-keep").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.settle_all();
+        assert!(rt.state.ai_notes.regenerate_confirm.is_none());
+        assert!(rt.state.ai_notes.pending.is_none());
+        assert!(rt.find("regenerate-dialog").is_none());
     }
 }

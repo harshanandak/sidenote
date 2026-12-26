@@ -52,9 +52,12 @@ pub(super) struct Job {
     pub active_attempt: Option<attempt::Identity>,
     #[serde(default)]
     pub replace_summary: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_consent: Option<String>,
     #[serde(default)]
     pub translation: Option<translation::Disposition>,
 }
+pub const EDITS_NEED_CONFIRM: &str = "summary edits need confirmation";
 fn is_zero(value: &u32) -> bool {
     *value == 0
 }
@@ -205,6 +208,7 @@ impl Job {
             generation: None,
             active_attempt: None,
             replace_summary: false,
+            edit_consent: None,
             translation: None,
         }
     }
@@ -869,9 +873,13 @@ fn write(root: &Path, id: &str, job: &mut Job, state: JobState, message: &str) -
     }
     let sorting_pending = job.sorting_pending;
     let transient_deferrals = job.transient_deferrals;
+    let edit_consent = job.edit_consent.clone();
     if matches!(state, JobState::Done { .. }) {
         job.sorting_pending = false;
         job.transient_deferrals = 0;
+        job.edit_consent = None;
+    } else if message == EDITS_NEED_CONFIRM {
+        job.edit_consent = None;
     }
     job.state = state;
     job.updated_at = now();
@@ -883,6 +891,7 @@ fn write(root: &Path, id: &str, job: &mut Job, state: JobState, message: &str) -
     store_io::write(&job_path(root, id), job).inspect_err(|_| {
         job.sorting_pending = sorting_pending;
         job.transient_deferrals = transient_deferrals;
+        job.edit_consent = edit_consent;
     })?;
     let _ = log(root, id, message);
     Ok(())
@@ -1040,15 +1049,84 @@ pub(crate) fn enqueue_request(
     settings: &NotesSettings,
     confirmed_regeneration: bool,
 ) -> io::Result<Admission> {
-    enqueue_with_override(
+    enqueue_with_consent(
         root,
         meetings,
         id,
         mode,
         settings,
         confirmed_regeneration,
-        false,
+        None,
     )
+}
+
+struct AdmissionOptions {
+    confirmed_regeneration: bool,
+    short_override: bool,
+    edit_consent: Option<String>,
+}
+
+pub(crate) fn enqueue_with_consent(
+    root: &Path,
+    meetings: &Path,
+    id: &str,
+    mode: Option<Request>,
+    settings: &NotesSettings,
+    confirmed_regeneration: bool,
+    edit_consent: Option<String>,
+) -> io::Result<Admission> {
+    enqueue_with_override(
+        root,
+        meetings,
+        id,
+        mode,
+        settings,
+        AdmissionOptions {
+            confirmed_regeneration,
+            short_override: false,
+            edit_consent,
+        },
+    )
+}
+
+pub(super) fn pending_edit_consent(
+    root: &Path,
+    meetings: &Path,
+    id: &str,
+    mode: Request,
+    settings: &NotesSettings,
+) -> io::Result<Option<String>> {
+    if matches!(mode, Request::SortAgain | Request::RedoTasks)
+        || settings.engine() != Engine::App
+        || !valid_id(id)
+    {
+        return Ok(None);
+    }
+    let source = core::meeting_parts::source(root, meetings, id);
+    let folder = source.join(id);
+    if !folder.join("english-summary.json").is_file() {
+        return Ok(None);
+    }
+    let previous = read(root, id)?;
+    let revision = core::recording_source::revision::input(&folder).ok();
+    let multipart = core::meeting_parts::read(root, id)?.is_some();
+    let changed = multipart
+        && revision.as_ref().is_some_and(|rev| {
+            previous
+                .as_ref()
+                .is_some_and(|job| job.input_revision.as_ref() != Some(rev))
+                || (previous.is_none() && core::recording_source::input_changed(root, id, rev))
+        });
+    let would_replace = summary_is_blank(&folder)
+        || multipart
+        || changed
+        || previous
+            .as_ref()
+            .is_some_and(|job| job.replace_summary && !matches!(job.state, JobState::Done { .. }));
+    if !would_replace {
+        return Ok(None);
+    }
+    core::summary_edits::Store::new(root, &folder, id).edit_revision()
 }
 
 pub(crate) fn enqueue_short(
@@ -1062,8 +1140,11 @@ pub(crate) fn enqueue_short(
         id,
         Some(Request::TryAgain),
         settings,
-        false,
-        true,
+        AdmissionOptions {
+            confirmed_regeneration: false,
+            short_override: true,
+            edit_consent: None,
+        },
     )?;
     if matches!(admission, Admission::Existing(_)) {
         core::recording_guard::keep_in(root, id)?;
@@ -1077,9 +1158,13 @@ fn enqueue_with_override(
     id: &str,
     mode: Option<Request>,
     settings: &NotesSettings,
-    confirmed_regeneration: bool,
-    short_override: bool,
+    options: AdmissionOptions,
 ) -> io::Result<Admission> {
+    let AdmissionOptions {
+        confirmed_regeneration,
+        short_override,
+        edit_consent,
+    } = options;
     let Some(_recycle) = core::meeting_delete::claim_write(root, id)? else {
         return Ok(Admission::Skipped);
     };
@@ -1223,7 +1308,9 @@ fn enqueue_with_override(
             .as_ref()
             .is_some_and(|job| job.input_revision.as_ref() != Some(&revision))
             || (previous.is_none() && core::recording_source::input_changed(root, id, &revision)));
+    let edit_consent = if sorting { None } else { edit_consent };
     let replace_summary = confirmed_regeneration
+        || edit_consent.is_some()
         || (mode.is_some() && !sorting && summary_is_blank(&folder))
         || (core::meeting_parts::read(root, id)?.is_some() && mode.is_some())
         || changed
@@ -1235,12 +1322,34 @@ fn enqueue_with_override(
         store_io::write(&job_path(root, id), &preserved)?;
         return Ok(Admission::Existing(preserved.generation));
     }
+    if !sorting && replace_summary && folder.join("english-summary.json").is_file() {
+        let consent = mode.and(edit_consent.as_deref());
+        if let Err(error) =
+            core::summary_edits::Store::new(root, &folder, id).check_replace_consent(consent)
+        {
+            if core::summary_edits::needs_replace_consent(&error) {
+                let mut waiting = Job::new(None, settings);
+                if !changed {
+                    waiting.translation = previous.as_ref().and_then(|job| job.translation.clone());
+                }
+                waiting.input_revision = Some(revision);
+                waiting.replace_summary = true;
+                waiting.generation = previous.and_then(|job| job.generation);
+                waiting.state = JobState::NeedsClick;
+                waiting.message = EDITS_NEED_CONFIRM.into();
+                store_io::write(&job_path(root, id), &waiting)?;
+                return Ok(Admission::Existing(waiting.generation));
+            }
+            return Err(error);
+        }
+    }
     if sorting && !folder.join("english-summary.json").is_file() {
         return Err(store_io::invalid("Make notes before sorting tasks"));
     }
     let mut next = Job::new(mode, settings);
     next.input_revision = Some(revision);
     next.replace_summary = replace_summary;
+    next.edit_consent = mode.and(edit_consent);
     if !changed {
         next.translation = previous.as_ref().and_then(|job| job.translation.clone());
     }
@@ -1612,6 +1721,17 @@ fn process(
             state,
             "notes need setup or an explicit click",
         );
+    }
+    if !sort_only
+        && job.replace_summary
+        && folder.join("english-summary.json").is_file()
+        && let Err(error) = core::summary_edits::Store::new(root, &folder, id)
+            .check_replace_consent(job.edit_consent.as_deref())
+    {
+        if core::summary_edits::needs_replace_consent(&error) {
+            return write(root, id, job, JobState::NeedsClick, EDITS_NEED_CONFIRM);
+        }
+        return Err(error);
     }
     // Global changes can revoke consent, but never select a different agent for this job.
     let Some(helper) = job.helper.filter(|h| h.offered()) else {
@@ -2042,11 +2162,13 @@ fn process(
             return Ok(());
         }
         stage(root, id, job, JobStage::Publish)?;
-        match settle.publish_summary_stamped(
-            id,
-            &serde_json::from_slice(&bytes)?,
-            !job.replace_summary,
-        ) {
+        let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let publish = if job.replace_summary {
+            settle.publish_replaced_summary(id, &value, job.edit_consent.as_deref())
+        } else {
+            settle.publish_summary_stamped(id, &value, true)
+        };
+        match publish {
             Ok(publication) => {
                 if let (Some(publication), Some(revision)) =
                     (publication, source_revision.as_deref())
@@ -2057,6 +2179,9 @@ fn process(
                 if captured.is_some() {
                     stage(root, id, job, JobStage::Tasks)?;
                 }
+            }
+            Err(e) if core::summary_edits::needs_replace_consent(&e) => {
+                return write(root, id, job, JobState::NeedsClick, EDITS_NEED_CONFIRM);
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 return write(

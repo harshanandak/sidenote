@@ -4865,6 +4865,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     meeting::transcribe_again::overlay(s, &k, p, &mut layer);
     annotations::move_note_overlay(s, &k, p, &mut layer);
     meeting::personal::overlay(s, p, &mut layer);
+    ai_notes::regenerate_overlay(s, p, &mut layer);
     memory::close_guard::overlay(s, p, &mut layer);
     companies::close_prompt(s, p, &mut layer);
     tasks::new_task_prompt(s, p, &mut layer);
