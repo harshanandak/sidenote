@@ -2449,6 +2449,7 @@ impl State {
     }
 
     fn native_set_paused(&mut self, paused: bool) {
+        self.finish_progress();
         let Some(snapshot) = self.native_live_snapshot() else {
             self.hex.error = Some("No built-in recording is active.");
             return;
