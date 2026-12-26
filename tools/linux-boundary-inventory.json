@@ -579,7 +579,7 @@
 
   "src/service/speech/events.rs": "b61a26af16d7b2f6d23fab961077baeb7079225098ee236674ed198cf0d3122b",
 
-  "src/service/speech/listener.rs": "111bff4ec8e952cf1faff3a303b21884414935b8428ac97b259547a4a1e66f13",
+  "src/service/speech/listener.rs": "3f4e0c7218a131a396d42fb6da7a4adf1308fe9881ddc5e229fbdce76f192788",
 
   "src/service/speech/listener_tests.rs": "a2c402053a0738161fa7044356b4ac339048227c553a0ca705ba6b70d69c20b9",
 
