@@ -827,6 +827,7 @@ mod rail_tests {
                 PersonName {
                     display_name: "Priya Nair".into(),
                     locked: false,
+                    updated_at: "2026-12-17T00:00:00Z".into(),
                 },
             ),
         );
