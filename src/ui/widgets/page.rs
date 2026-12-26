@@ -49,11 +49,23 @@ pub(in crate::ui) fn home_page_shell(
     body: impl FnOnce(bool) -> El,
     p: Palette,
 ) -> El {
+    home_page_shell_with_outset(narrow, body, p, 0.0)
+}
+
+/// [`home_page_shell`] with a body `outset` points wider on each side, for rows whose fill
+/// reaches past the text column. The body insets everything else by the same amount.
+pub(in crate::ui) fn home_page_shell_with_outset(
+    narrow: bool,
+    body: impl FnOnce(bool) -> El,
+    p: Palette,
+    outset: f32,
+) -> El {
     let wide = rune::memo::layout_with(SHELL_KEY, |rect| rect[2] >= 780.0).unwrap_or(!narrow);
+    let gutter = if wide { Size::PAGE_GUTTER } else { SIDE_GUTTER };
     let frame = col()
         .w_full()
         .max_w(HOME_FRAME_MAX)
-        .px(if wide { Size::PAGE_GUTTER } else { SIDE_GUTTER })
+        .px(gutter - outset)
         .child(body(wide).w_full());
     shell(frame, p)
 }
