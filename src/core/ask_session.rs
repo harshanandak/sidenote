@@ -461,7 +461,7 @@ fn plan_turn(session: &Session, prompt: &Prompt, target: &Answerer) -> TurnPlan 
     };
     let prefix = prompt.history_len() >= carried.history_count
         && prompt.history_hash(carried.history_count) == carried.history_hash;
-    let (mut text, mut fresh_session) = if !prefix || carried.live_notes != prompt.live_notes {
+    let (mut text, mut fresh_session) = if !prefix {
         (full(), true)
     } else if carried.stable_hash != prompt.stable_hash() {
         (full(), false)
@@ -1509,9 +1509,6 @@ mod tests {
         let followup = Prompt::new(stable.into(), &elsewhere);
         let plan = plan_turn(&session, &followup, &target);
         assert!(!plan.fresh_session);
-        let mut with_notes = Prompt::new(stable.into(), &elsewhere);
-        with_notes.live_notes = Some("Northwind draft".into());
-        assert!(plan_turn(&session, &with_notes, &target).fresh_session);
         assert!(plan.text.contains("asked elsewhere"));
         assert!(plan.text.contains("OpenCode: answered elsewhere"));
         assert!(plan.text.contains("back here"));
