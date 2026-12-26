@@ -960,6 +960,9 @@ fn tabs(s: &State, p: Palette, people: &[Person]) -> El {
 fn manage_actions(s: &State, p: Palette) -> El {
     let teams_open = s.people.teams_open || s.people.team_editor.is_some();
     let toggle = move |s: &mut State, tx: &mut rune::Tx| {
+        if s.edit_busy {
+            return;
+        }
         s.more_menu = None;
         if teams_open {
             teams::cancel(s);
@@ -1263,7 +1266,7 @@ fn list(
         .w_full()
         .items_start()
         .child(title)
-        .child(meta.mt(3.0))
+        .child(meta.key("people-meta").mt(3.0))
         .children(
             (!nav::shows_titlebar_new(s))
                 .then(|| super::list::new_note("people-new", p, s.narrow.get())),
@@ -3032,6 +3035,28 @@ mod tests {
     }
 
     #[test]
+    fn people_management_menu_supports_keyboard_and_returns_focus() {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.on_key = Some(crate::ui::on_key);
+        rt.set_tab_visits_controls(true);
+        for open in [true, false] {
+            press(&mut rt, "people-grouping", Key::Enter);
+            step(&mut rt, Key::Home);
+            assert_eq!(visible_focus(&rt).label.as_deref(), Some("Teams"));
+            step(&mut rt, Key::Enter);
+            assert_eq!(rt.find("team-add").is_some(), open);
+            assert!(fixture::focused(&rt, "people-grouping"));
+        }
+        step(&mut rt, Key::Enter);
+        step(&mut rt, Key::Home);
+        step(&mut rt, Key::Down);
+        assert_eq!(visible_focus(&rt).label.as_deref(), Some("All companies"));
+        step(&mut rt, Key::Enter);
+        assert!(rt.state.companies.open);
+        assert!(rt.find("companies-title").is_some());
+    }
+
+    #[test]
     fn people_group_by_resolved_team_with_unassigned_and_stable_keys() {
         for (width, height) in [(1320.0, 900.0), (390.0, 600.0)] {
             let mut rt = fixture(width, height);
@@ -3726,10 +3751,11 @@ mod tests {
     }
 
     #[test]
-    fn people_new_note_shows_once_and_invokes_ctrl_n() {
+    fn people_header_fits_and_the_only_new_note_reports_listener_status() {
         use rune::{Key, KeyEvent, Mods};
         use sidenote::core::ThemeMode;
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let mut desktop = None;
             for width in [1320.0, 1280.0, 390.0, 360.0] {
                 let mut rt = fixture(width, 900.0);
                 rt.update(|s, _| {
@@ -3753,15 +3779,22 @@ mod tests {
                 let btn = rt.presented(nav::TITLEBAR_NEW_MEETING).unwrap().0;
                 assert!(btn[2] > 0.0 && btn[3] > 0.0);
                 assert!(btn[0] + btn[2] <= width + 0.5);
-                for key in [
+                let keys = [
                     "people-title",
+                    "people-meta",
                     "settings-tab-3",
                     "settings-tab-0",
                     "settings-tab-1",
                     "settings-tab-4",
                     "people-grouping",
                     "people-search",
-                ] {
+                ];
+                let sizes = keys.map(|key| {
+                    let [_, _, w, h] = rt.presented(key).unwrap().0;
+                    [w.round(), h.round()]
+                });
+                assert_eq!(*desktop.get_or_insert(sizes), sizes, "header at {width}");
+                for key in keys {
                     let [x, y, w, h] = rt.presented(key).unwrap().0;
                     assert!(
                         x >= 0.0

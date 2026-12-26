@@ -492,7 +492,7 @@ fn opening_and_closing_the_team_pane_moves_nothing_on_the_page() {
             [
                 "team-edit-0",
                 "people-title",
-                ui::nav::TITLEBAR_NEW_MEETING,
+                "people-meta",
                 "settings-tabs",
                 "people-search",
                 "people-grouping",
@@ -553,7 +553,7 @@ fn the_people_header_keeps_its_place_at_medium_widths() {
         let place = |rt: &Runtime<State>| {
             [
                 "people-title",
-                "people-grouping",
+                "people-meta",
                 ui::nav::TITLEBAR_NEW_MEETING,
                 "settings-tab-0",
             ]
@@ -572,8 +572,11 @@ fn the_people_header_keeps_its_place_at_medium_widths() {
         assert_eq!(rt.state.people.covering.get(), !beside, "at {page_w}");
         if beside {
             assert_eq!(place(&rt), before, "open at {page_w}");
-            let new = rt.presented("people-search").unwrap().0;
-            assert!(new[0] + new[2] <= panel[0], "{new:?} under {panel:?}");
+            let search = rt.presented("people-search").unwrap().0;
+            assert!(
+                search[0] + search[2] <= panel[0],
+                "{search:?} under {panel:?}"
+            );
         }
         tap(&mut rt, "people-panel-close");
         settle(&mut rt);
@@ -592,6 +595,15 @@ fn team_editor_advanced_toggle_keeps_name_focus_and_text() {
         tx.focus("team-name", true);
     });
     settle(&mut rt);
+    assert!(focused(&rt, "team-name"));
+    tap(&mut rt, "people-grouping");
+    assert!(rt.find("people-teams").is_some());
+    assert_eq!(rt.state.tasks.team_name.text, "Draft team");
+    rt.key(Key::Escape.into());
+    settle(&mut rt);
+    assert!(rt.find("people-teams").is_none());
+    assert_eq!(rt.state.tasks.team_name.text, "Draft team");
+    tap(&mut rt, "team-name");
     assert!(focused(&rt, "team-name"));
     for advanced in [true, false] {
         rt.update(|s, _| {
