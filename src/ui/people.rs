@@ -640,21 +640,18 @@ pub fn person_row(
             None => {}
         }
     }
-    let avatar = if on_people_page {
-        avatar_sized(
-            person.name.split_whitespace().next().unwrap_or_default(),
-            24.0,
-            p,
-        )
+    let (avatar_name, size) = if on_people_page {
+        let first = person.name.split_whitespace().next();
+        (first.unwrap_or_default(), 24.0)
     } else {
-        avatar_sized(&person.name, 34.0, p)
+        (person.name.as_str(), 34.0)
     };
     let identity = row()
         .min_w(if compact { 190.0 } else { PERSON_MIN })
         .grow(1.0)
         .gap(Space::X12)
         .items_center()
-        .child(avatar)
+        .child(avatar_sized(avatar_name, size, p))
         .child(name);
     let date = person
         .last_seen
