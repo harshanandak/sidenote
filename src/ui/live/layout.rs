@@ -919,7 +919,7 @@ mod tests {
                         .iter()
                         .any(|e| e.text.as_deref() == Some("Notes haven't started"))
                 );
-                let make = element(&rt, "notes-state-make");
+                let make = element(&rt, "meeting-generate");
                 assert_eq!(make.label.as_deref(), Some("Generate notes"));
                 assert!(make.rect[2] < 240.0);
             }
