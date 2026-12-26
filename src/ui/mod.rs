@@ -4445,13 +4445,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .unwrap_or(0)
         == 1;
     s.narrow.set(narrow);
-    if let Some(w) = cx.layout_with("app", |r| r[2].round() as i32) {
-        s.app_w.set(w as f32);
+    if let Some(w) = cx.layout_with("app", |r| r[2]) {
+        s.app_w.set(w);
         if let Some(h) = cx.layout_with("app", |r| r[3].round() as i32) {
             s.app_h.set(h as f32);
         }
         // A window opened this narrow starts with the sidebar folded, whatever was remembered.
-        if !s.sidebar_sized.replace(true) && (w as f32) <= nav::COLLAPSE_AT {
+        if !s.sidebar_sized.replace(true) && w <= nav::COLLAPSE_AT {
             s.sidebar_open.set(false);
         }
     }

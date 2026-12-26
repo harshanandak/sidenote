@@ -2701,7 +2701,18 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         Some(panel) if overlay => body.child(panel.grow(1.0)),
         panel => body
             .child(list_column(s, k, p, narrow, list_w, layer))
-            .children(panel.map(|panel| pane_edge(panel, p).w(panel_w))),
+            .children(panel.map(|panel| {
+                pane_edge(
+                    panel,
+                    p,
+                    if c.report_open {
+                        "check-summary"
+                    } else {
+                        "diary-timeline"
+                    },
+                )
+                .w(panel_w)
+            })),
     };
     pane.child(body).child(super::ask::overlay(s, k, p, layer))
 }
