@@ -753,6 +753,7 @@ impl State {
         );
         self.annotations.status.clear();
         self.annotations.editing.clear();
+        self.annotations.preview_images.clear();
         self.prepare_annotation_preview();
     }
     fn send_annotation(&mut self, retry: bool) {
@@ -1114,6 +1115,16 @@ pub(super) fn review_page(
             .role("img")
             .label("Baked redacted frame with numbered marks")
             .pixels(image.pixels());
+        if s.annotations.pictures.preview.is_some() {
+            for b in &review.masks {
+                canvas = canvas.child(
+                    el().absolute(b[0] * width, b[1] * height)
+                        .w(b[2] * width)
+                        .h(b[3] * height)
+                        .fill(rune::Color::BLACK),
+                );
+            }
+        }
         if let Some((dragging, b)) = s.annotations.dragging
             && dragging == index
         {

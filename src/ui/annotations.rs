@@ -611,7 +611,6 @@ fn thumbnail(s: &State, folder: &std::path::Path, key: String, p: Palette) -> El
 impl State {
     fn begin_annotation_note(&mut self) -> Ticket {
         self.cancel_annotation_note();
-        self.annotations.selection = Arc::new(());
         let ticket = self.annotations.epoch.begin();
         self.annotations.ticket = Some(ticket.clone());
         self.annotations.busy = true;
@@ -3843,6 +3842,18 @@ mod tests {
         s.prepare_annotation_preview();
         let reply = picture_reply(&s);
         s.apply_annotations(reply);
+        let shown = s.annotations.preview_images.len();
+        assert!(shown > 0);
+        s.annotations.review.as_mut().unwrap()[0].masks.pop();
+        s.prepare_annotation_preview();
+        assert!(s.annotations.preview.is_none());
+        assert_eq!(s.annotations.preview_images.len(), shown);
+        s.annotations.review.as_mut().unwrap()[0]
+            .masks
+            .push(media::SYNTHETIC_MASK);
+        s.prepare_annotation_preview();
+        let reply = picture_reply(&s);
+        s.apply_annotations(reply);
         assert_eq!(reads.stats().reads, 0);
         assert_eq!(
             s.annotations.preview.as_ref().unwrap().approval.review[0].masks,
@@ -3881,6 +3892,26 @@ mod tests {
         assert!(s.annotations.note.is_none());
         assert_eq!(s.annotations.editing["/summary"].text, "Keep this");
         assert_eq!(reads.stats().reads, 0);
+    }
+
+    #[test]
+    fn capture_pictures_still_arrive_after_another_note_starts() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = step_action_state(root.path(), false);
+        let (_, _, captures) = annotations::notebook::synthetic(root.path(), 1).unwrap();
+        let folder = captures[0].folder.clone();
+        s.annotations.captures = captures;
+        s.annotations.selected = Some(folder.clone());
+        let images = Msg::Images {
+            selection: s.annotations.selection.clone(),
+            folder,
+            images: vec![Err("Unreadable".into())],
+            fingerprint: Some("current".into()),
+        };
+        s.begin_annotation_note();
+        s.apply_annotations(images);
+        assert_eq!(s.annotations.images.len(), 1);
+        assert_eq!(s.annotations.source_fingerprint.as_deref(), Some("current"));
     }
 
     #[test]

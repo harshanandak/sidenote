@@ -67,9 +67,15 @@ impl State {
                         a.preview_images = images;
                     }
                     Ok(_) => {}
-                    Err(e) => a.status = e,
+                    Err(e) => {
+                        a.preview_images.clear();
+                        a.status = e;
+                    }
                 },
-                Err(e) => a.status = e,
+                Err(e) => {
+                    a.preview_images.clear();
+                    a.status = e;
+                }
                 _ => {}
             }
         }
@@ -97,11 +103,12 @@ impl State {
     pub(super) fn prepare_annotation_preview(&mut self) {
         self.annotations.pictures.preview = None;
         self.annotations.preview = None;
-        self.annotations.preview_images.clear();
         let Some(review) = self.annotations.review.clone() else {
+            self.annotations.preview_images.clear();
             return;
         };
         if !review.iter().any(|f| f.included) {
+            self.annotations.preview_images.clear();
             return;
         }
         let Some(c) = self
