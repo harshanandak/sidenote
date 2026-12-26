@@ -1,5 +1,7 @@
 //! Project merges are one atomic register in the existing device journal. No source is edited.
-use super::{Meeting, Projects, TaskStore, memory::MemoryFile, store_io, sync_state};
+use super::{
+    Meeting, Projects, TaskStore, home_rows::tidy, memory::MemoryFile, store_io, sync_state,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -120,7 +122,7 @@ impl TaskStore {
         }
         let task_items = affected
             .clone()
-            .map(|t| format!("{}: {}", t.meeting_title, t.task))
+            .map(|t| format!("{}: {}", tidy(&t.meeting_title), t.task))
             .collect();
         let meeting_items = meetings
             .iter()
@@ -142,7 +144,7 @@ impl TaskStore {
             })
             .map(|m| {
                 affected_keys.insert(json!(["meeting", m.id]).to_string());
-                m.title.clone()
+                tidy(&m.title)
             })
             .collect();
         for record in &memory.records {
