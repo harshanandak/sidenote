@@ -208,18 +208,16 @@ fn agent_rows(s: &State) -> Vec<AgentRow> {
 }
 
 fn status_badge(item: &AgentRow, p: Palette) -> El {
-    let color = item.status.color(p);
+    let (color, dot, label) = if item.status == AgentStatus::Ready {
+        (p.accent, Space::X7, roles::SMALL.bold())
+    } else {
+        (item.status.color(p), Space::X6, roles::SMALL.medium())
+    };
     row()
         .items_center()
         .gap(Space::X6)
-        .child(
-            col()
-                .w(Space::X6)
-                .h(Space::X6)
-                .radius(Radius::PILL)
-                .fill(color),
-        )
-        .child(roles::SMALL.medium().line(item.status.label(), color))
+        .child(col().w(dot).h(dot).radius(Radius::PILL).fill(color))
+        .child(label.line(item.status.label(), color))
         .key(format!("agent-status-{}", item.id))
 }
 
@@ -330,18 +328,20 @@ fn agents_group(s: &State, p: Palette) -> El {
         let mut title = row()
             .items_center()
             .flex_wrap()
-            .gap(Space::X8)
+            .gap(Space::X6)
             .child(cards::settings_title(item.name, p));
         if item.is_default {
             title = title.child(
-                roles::META
-                    .medium()
-                    .line("Default", p.ink)
-                    .px(Space::X6)
-                    .py(Space::X1)
-                    .radius(Radius::SWITCH)
-                    .fill(p.chip)
-                    .key(format!("agent-default-{}", item.id)),
+                roles::Role {
+                    size: 11.0,
+                    ..roles::SMALL.medium()
+                }
+                .line("Default", p.button_ink)
+                .h(Space::X18)
+                .px(Space::X7)
+                .radius(Space::X9)
+                .fill(p.accent)
+                .key(format!("agent-default-{}", item.id)),
             );
         }
         let copy =
@@ -586,6 +586,63 @@ mod tests {
 
         s.ask_settings.connection.settings.base_url = sidenote::core::provider::LOCAL_URL.into();
         assert_eq!(local_agent_row(&s, None).status, AgentStatus::NotReachable);
+    }
+
+    #[test]
+    fn default_and_status_badges_fit_in_both_themes() {
+        for width in [1320.0, 360.0] {
+            for dark in [false, true] {
+                let p = crate::ui::theme::palette(dark);
+                let mut s = state_with_agents();
+                s.app_w.set(width);
+                s.runner = None;
+                let mut rt = mount(s, width, dark);
+                assert!(!rt.elements().iter().filter(|e| !e.exiting).any(|e| {
+                    e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("agent-default-"))
+                }));
+                rt.state.runner = Some("Claude".into());
+                rt.state
+                    .ai_notes
+                    .test_results
+                    .insert(0, "Worked in 2 s.".into());
+                rt.frame(0.0);
+                rt.settle_all();
+                rt.frame(0.0);
+                let elements: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).collect();
+                let keyed = |key: &str| {
+                    elements
+                        .iter()
+                        .find(|e| e.key.as_deref() == Some(key))
+                        .unwrap()
+                };
+                let badge = keyed("agent-default-claude");
+                assert_eq!(badge.rect[3], 18.0);
+                assert_eq!(badge.radius, 9.0);
+                assert_eq!(badge.fill, p.accent);
+                assert_eq!(badge.text_color, Some(p.button_ink));
+                for (key, label, size, color) in [
+                    ("agent-status-claude", "Ready", 7.0, p.accent),
+                    ("agent-status-codex", "Not installed", 6.0, p.faint),
+                ] {
+                    let status = keyed(key);
+                    let prefix = format!("{}/", status.path);
+                    let mut children = elements.iter().filter(|e| e.path.starts_with(&prefix));
+                    let dot = children.next().unwrap();
+                    let text = children.next().unwrap();
+                    assert_eq!(&dot.rect[2..], &[size, size]);
+                    assert_eq!(dot.fill, color);
+                    assert_eq!(text.text.as_deref(), Some(label));
+                    assert_eq!(text.text_color, Some(color));
+                    assert_eq!(text.rect[0] - dot.rect[0] - size, 6.0);
+                    let [x, y, w, h] = badge.rect;
+                    let [sx, sy, sw, sh] = status.rect;
+                    assert!(sx + sw <= width + 1.0);
+                    assert!(x + w <= sx || sx + sw <= x || y + h <= sy || sy + sh <= y);
+                }
+            }
+        }
     }
 
     #[test]
