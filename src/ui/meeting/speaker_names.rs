@@ -69,11 +69,19 @@ pub(super) fn pressable_name(
         .on_press(move |s: &mut State| s.name_speaker(index, &shown, seconds.clone(), &row))
 }
 
+struct HintMemo {
+    lines: Arc<[core::Line]>,
+    recognition_hash: String,
+    candidates: Vec<(String, String)>,
+    disk_stamp: Option<(String, String)>,
+}
+
 #[derive(Default)]
 pub(in crate::ui) struct Suggestions {
     meeting: String,
     rows: Vec<ScoredSuggestion>,
     hint: Option<Hint>,
+    memo: Option<HintMemo>,
 }
 
 pub(super) struct Hint {
@@ -157,58 +165,109 @@ pub(super) fn suggestion_chip(s: &State, m: &Meeting, p: Palette) -> Option<El> 
 
 impl State {
     pub(in crate::ui) fn refresh_speaker_suggestions(&mut self) {
-        self.meeting_ui.suggestions = self
-            .current()
-            .filter(|m| m.device.is_none())
-            .map(|m| {
-                let mut rows = RecognitionCache::load(&core::state_dir())
-                    .ok()
-                    .and_then(|mut c| c.meetings.remove(&m.id))
-                    .unwrap_or_default();
-                rows.sort_by_key(|r| std::cmp::Reverse(r.score));
-                let hint = self.speaker_hint(m, &rows);
-                Suggestions {
-                    meeting: m.id.clone(),
-                    rows,
-                    hint,
-                }
-            })
-            .unwrap_or_default();
+        let Some(m) = self.current().filter(|m| m.device.is_none()) else {
+            self.meeting_ui.suggestions = Suggestions::default();
+            return;
+        };
+        let (mut rows, recognition_hash) =
+            RecognitionCache::load_meeting(&core::state_dir(), &m.id).unwrap_or_default();
+        rows.sort_by_key(|r| std::cmp::Reverse(r.score));
+        let has_unnamed = m
+            .lines
+            .iter()
+            .any(|line| line.seconds.is_some() && unnamed(&line.who));
+        let candidates: Vec<(String, String)> = if has_unnamed && !rows.is_empty() {
+            first_unbound(&rows, &[])
+                .filter_map(|raw| {
+                    let (_, name, _) = self.ranked_for(&rows, raw).into_iter().next()?;
+                    Some((raw.to_owned(), name))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if candidates.is_empty() {
+            self.meeting_ui.suggestions = Suggestions {
+                meeting: m.id.clone(),
+                rows,
+                hint: None,
+                memo: None,
+            };
+            return;
+        }
+        let cacheable = !speaker_labels::is_joined(m);
+        let disk_stamp = cacheable
+            .then(|| speaker_labels::suggestion_disk_stamp(&m.folder))
+            .flatten();
+        if cacheable
+            && self.meeting_ui.suggestions.meeting == m.id
+            && self.meeting_ui.suggestions.rows == rows
+            && self
+                .meeting_ui
+                .suggestions
+                .memo
+                .as_ref()
+                .is_some_and(|memo| {
+                    Arc::ptr_eq(&memo.lines, &m.lines)
+                        && memo.recognition_hash == recognition_hash
+                        && memo.candidates == candidates
+                        && memo.disk_stamp.is_some()
+                        && memo.disk_stamp == disk_stamp
+                })
+        {
+            return;
+        }
+        let (hint, computed) = match self.speaker_hint(m, &rows, &candidates) {
+            Ok(hint) => (hint, true),
+            Err(()) => (None, false),
+        };
+        let memo = (computed && cacheable && disk_stamp.is_some()).then(|| HintMemo {
+            lines: Arc::clone(&m.lines),
+            recognition_hash,
+            candidates,
+            disk_stamp,
+        });
+        self.meeting_ui.suggestions = Suggestions {
+            meeting: m.id.clone(),
+            rows,
+            hint,
+            memo,
+        };
     }
 
-    fn speaker_hint(&self, m: &Meeting, rows: &[ScoredSuggestion]) -> Option<Hint> {
-        if rows.is_empty() {
-            return None;
+    fn speaker_hint(
+        &self,
+        m: &Meeting,
+        rows: &[ScoredSuggestion],
+        candidates: &[(String, String)],
+    ) -> Result<Option<Hint>, ()> {
+        if rows.is_empty() || candidates.is_empty() {
+            return Ok(None);
         }
         let text = core::file_reads::text(
             &m.folder.join("english-transcript.md"),
             core::live::ROLLING_MAX_BYTES,
         )
-        .ok()?;
-        let lines = core::parse_transcript(&text);
-        let view = speaker_labels::SuggestionView::new(m, text)?;
+        .map_err(|_| ())?;
+        let view = speaker_labels::SuggestionView::new(m, text).ok_or(())?;
         let bound = view.bound();
-        first_unbound(rows, &bound).find_map(|raw| {
-            let (index, second) = lines
-                .iter()
-                .enumerate()
-                .filter(|(_, l)| l.who == raw)
-                .find_map(|(index, _)| {
-                    let line = m.lines.get(index)?;
-                    let second = line.seconds?;
-                    (unnamed(&line.who)
-                        && view.person(second, raw, &line.who).is_none()
-                        && view.target(index)?.raw_speaker.as_deref() == Some(raw))
-                    .then_some((index, second))
-                })?;
-            let (_, name, _) = self.ranked_for(rows, raw).into_iter().next()?;
+        Ok(first_unbound(rows, &bound).find_map(|raw| {
+            let (_, name) = candidates.iter().find(|(candidate, _)| candidate == raw)?;
+            let (index, second) = m.lines.iter().enumerate().find_map(|(index, line)| {
+                let second = line.seconds?;
+                (unnamed(&line.who)
+                    && view.raw_speaker(index) == Some(raw)
+                    && view.person(second, raw, &line.who).is_none()
+                    && view.target(index)?.raw_speaker.as_deref() == Some(raw))
+                .then_some((index, second))
+            })?;
             Some(Hint {
                 index,
                 raw: raw.into(),
-                name,
+                name: name.clone(),
                 second,
             })
-        })
+        }))
     }
 
     fn ranked_for(&self, rows: &[ScoredSuggestion], raw: &str) -> Vec<(String, String, String)> {
@@ -333,6 +392,7 @@ impl State {
         match result {
             Ok(()) => {
                 self.meeting_ui.suggestions.hint = None;
+                self.meeting_ui.suggestions.memo = None;
                 self.meeting_ui.naming = None;
                 self.request_refresh();
                 let done = if reset {
@@ -696,5 +756,153 @@ mod rail_tests {
             ["s2", "s3", "s7"]
         );
         assert!(!eligible(&rows[2], "s3"));
+    }
+
+    #[test]
+    fn refresh_suggestions_skips_redundant_reads_and_invalidates_on_changes() {
+        if crate::ui::isolated_process::run(
+            "SIDENOTE_SPEAKER_SUGGESTIONS_TEST",
+            std::thread::current().name().unwrap(),
+            |_| {},
+        ) {
+            return;
+        }
+        crate::test_paths::isolate();
+        crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+
+        let state_root = core::state_dir();
+        let meetings_root = core::meetings_dir();
+        let target_id = "1793955600000-1";
+        let folder = meetings_root.join(target_id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("manifest.json"), r#"{"status":"complete"}"#).unwrap();
+        std::fs::write(
+            folder.join("english-summary.json"),
+            r#"{"title":"Long roadmap review"}"#,
+        )
+        .unwrap();
+        let mut transcript = String::with_capacity(3000 * 64);
+        for i in 0..3000usize {
+            let sec = i * 2 + 2;
+            let speaker = if i == 1500 { "s2" } else { "You" };
+            transcript.push_str(&format!(
+                "[{:02}:{:02}:{:02}.000] {speaker} (English): Synthetic line {i} covering quarterly milestones.\n",
+                sec / 3600,
+                (sec / 60) % 60,
+                sec % 60
+            ));
+        }
+        std::fs::write(folder.join("english-transcript.md"), &transcript).unwrap();
+
+        let mut cache = RecognitionCache::default();
+        for i in 0..177usize {
+            let id = format!("179395560{i:04}-1");
+            cache.meetings.insert(
+                id,
+                vec![ScoredSuggestion {
+                    decision: DecisionKind::SpeakerTurn,
+                    target_speaker: Some("s2".into()),
+                    candidate_key: format!("person-{i}"),
+                    candidate_person_id: Some(format!("p-{i}")),
+                    candidate_name: Some(format!("Person {i}")),
+                    candidate_email: Some(format!("person{i}@example.com")),
+                    candidate_org: Some("Example".into()),
+                    score: 90,
+                    band: ActionBand::Suggest,
+                    sources: vec!["calendar".into()],
+                    evidence: vec!["Calendar attendee".into()],
+                }],
+            );
+        }
+        cache.save_if_changed(&state_root).unwrap();
+
+        let meeting = Meeting::load(&folder).unwrap();
+        let mut s = State::new();
+        s.meetings = vec![meeting];
+        s.selected = Some(target_id.into());
+        Arc::make_mut(&mut s.graph).person_names.insert(
+            "p-0".into(),
+            meetings_domain::entity::Register::new(
+                meetings_domain::PERSONAL_WORKSPACE_ID,
+                PersonName {
+                    display_name: "Priya Nair".into(),
+                    locked: false,
+                },
+            ),
+        );
+
+        let before_alloc = crate::bench_alloc::allocated_bytes();
+        let before_start = std::time::Instant::now();
+        for _ in 0..40 {
+            let m = s.current().unwrap();
+            let mut rows = RecognitionCache::load(&state_root)
+                .ok()
+                .and_then(|mut c| c.meetings.remove(&m.id))
+                .unwrap_or_default();
+            rows.sort_by_key(|r| std::cmp::Reverse(r.score));
+            let text = core::file_reads::text(
+                &m.folder.join("english-transcript.md"),
+                core::live::ROLLING_MAX_BYTES,
+            )
+            .unwrap();
+            let lines = core::parse_transcript(&text);
+            let view = speaker_labels::SuggestionView::new(m, text).unwrap();
+            let bound = view.bound();
+            let found = first_unbound(&rows, &bound).find_map(|raw| {
+                lines
+                    .iter()
+                    .enumerate()
+                    .find(|(_, l)| l.who == raw)
+                    .map(|(idx, _)| idx)
+            });
+            assert_eq!(found, Some(1500));
+        }
+        let before_ms = before_start.elapsed().as_secs_f64() * 1000.0;
+        let before_kb = (crate::bench_alloc::allocated_bytes() - before_alloc) as f64 / 1024.0;
+
+        s.refresh_speaker_suggestions();
+        let first_hint = hint(&s, s.current().unwrap()).unwrap();
+        assert_eq!(first_hint.index, 1500);
+        assert_eq!(first_hint.raw, "s2");
+        assert_eq!(first_hint.name, "Priya Nair");
+        assert_eq!(first_hint.second, 3002);
+
+        let after_alloc = crate::bench_alloc::allocated_bytes();
+        let after_start = std::time::Instant::now();
+        let scope = core::file_reads::Scope::begin();
+        for _ in 0..40 {
+            s.refresh_speaker_suggestions();
+        }
+        let after_reads = scope.stats().reads;
+        drop(scope);
+        let after_ms = after_start.elapsed().as_secs_f64() * 1000.0;
+        let after_kb = (crate::bench_alloc::allocated_bytes() - after_alloc) as f64 / 1024.0;
+        eprintln!(
+            "10WH speaker_suggestions 40x (177 meetings, 3000 lines): before={before_ms:.2}ms ({before_kb:.0} KB) after={after_ms:.2}ms ({after_kb:.0} KB, reads={after_reads})"
+        );
+        assert_eq!(after_reads, 0);
+        assert!(
+            after_kb * 10.0 <= before_kb,
+            "expected >=10x allocation reduction: before={before_kb:.0}KB after={after_kb:.0}KB"
+        );
+
+        Arc::make_mut(&mut s.graph)
+            .person_names
+            .get_mut("p-0")
+            .unwrap()
+            .data
+            .display_name = "Priya Rao".into();
+        s.refresh_speaker_suggestions();
+        assert_eq!(hint(&s, s.current().unwrap()).unwrap().name, "Priya Rao");
+
+        std::fs::write(
+            folder.join("speaker-labels.json"),
+            r#"{"schema":2,"names":{"s2":"Priya Rao"},"people":{"s2":"p-0"}}"#,
+        )
+        .unwrap();
+        s.refresh_speaker_suggestions();
+        assert!(hint(&s, s.current().unwrap()).is_none());
+
+        crate::ui::isolated_process::acknowledge_pass();
     }
 }
