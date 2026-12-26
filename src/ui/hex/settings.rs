@@ -4052,12 +4052,8 @@ pub fn pane(
                     .pb(if dock_padding { 84.0 } else { 16.0 }),
             )
         } else {
-            super::super::ask::page_scroll(
-                s,
-                col().w_full().items_center().child(doc),
-                "hex-scroll",
-            )
-            .scroll_margin(Space::X16)
+            super::super::widgets::scroll(col().w_full().items_center().child(doc), "hex-scroll")
+                .scroll_margin(Space::X16)
         })
         .children((!notices.is_empty()).then(|| {
             col()

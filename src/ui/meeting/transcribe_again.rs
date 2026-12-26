@@ -47,6 +47,7 @@ struct Run {
 #[derive(Default)]
 pub(in crate::ui) struct TranscribeUi {
     pub(super) picker: Option<Picker>,
+    pub(in crate::ui) live_only: Option<(String, bool)>,
     run: Option<Run>,
     restoring: bool,
     finished: VecDeque<String>,
@@ -59,6 +60,13 @@ pub enum Msg {
 }
 
 impl State {
+    pub(in crate::ui) fn refresh_live_only(&mut self) {
+        self.transcribe.live_only = self
+            .current()
+            .filter(|m| m.device.is_none())
+            .and_then(|m| retranscribe::live_only_audio(&m.id).map(|audio| (m.id.clone(), audio)));
+    }
+
     fn transcribe_work(&self, work: impl FnOnce() -> Msg + Send + 'static) -> bool {
         let (events, waker) = (self.events_tx.clone(), self.waker.clone());
         thread::Builder::new()
