@@ -438,34 +438,32 @@ fn parse_aliases(text: &str) -> Vec<String> {
 }
 
 impl CompanyUi {
-    fn can_split_alias(&self, line: &str) -> bool {
-        line.contains(',')
-            && !self
-                .saved_aliases
-                .as_ref()
-                .is_some_and(|(_, stored)| stored.iter().any(|alias| alias.trim() == line.trim()))
+    /// The alias line holding the caret, when it is new and has a comma to split at.
+    fn splittable_alias_line(&self) -> Option<std::ops::Range<usize>> {
+        let text = &self.aliases.text;
+        let at = self.aliases.range().1;
+        let start = text[..at].rfind(line_break).map_or(0, |i| i + 1);
+        let end = text[at..].find(line_break).map_or(text.len(), |i| at + i);
+        let line = text[start..end].trim();
+        let stored = self
+            .saved_aliases
+            .as_ref()
+            .is_some_and(|(_, stored)| stored.iter().any(|alias| alias.trim() == line));
+        (line.contains(',') && !stored).then_some(start..end)
     }
 
-    fn split_aliases(&mut self) {
-        let text = self
-            .aliases
-            .text
-            .split(line_break)
-            .map(|line| {
-                if self.can_split_alias(line) {
-                    line.split(',')
-                        .map(str::trim)
-                        .filter(|piece| !piece.is_empty())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                } else {
-                    line.to_owned()
-                }
-            })
+    fn split_alias_line(&mut self) {
+        let Some(line) = self.splittable_alias_line() else {
+            return;
+        };
+        let pieces = self.aliases.text[line.clone()]
+            .split(',')
+            .map(str::trim)
+            .filter(|piece| !piece.is_empty())
             .collect::<Vec<_>>()
             .join("\n");
-        self.aliases.set_selection(0, self.aliases.text.len());
-        self.aliases.paste(&text);
+        self.aliases.set_selection(line.start, line.end);
+        self.aliases.paste(&pieces);
     }
 }
 
@@ -1272,24 +1270,17 @@ fn editor(s: &State, k: &Kit, p: Palette) -> El {
                 p,
             ))
             .child(roles::META.wrap("One alias per line.", p.faint))
-            .children(
-                s.companies
-                    .aliases
-                    .text
-                    .split(line_break)
-                    .any(|line| s.companies.can_split_alias(line))
-                    .then(|| {
-                        row().child(
-                            kit_button("Split at commas", ButtonVariant::Ghost, p)
-                                .key("company-split-aliases")
-                                .button_disabled(s.edit_busy || s.updates.applying)
-                                .on_press(|s: &mut State, tx: &mut Tx| {
-                                    s.companies.split_aliases();
-                                    tx.focus("company-aliases", true);
-                                }),
-                        )
-                    }),
-            )
+            .children(s.companies.splittable_alias_line().is_some().then(|| {
+                row().child(
+                    kit_button("Split at commas", ButtonVariant::Ghost, p)
+                        .key("company-split-aliases")
+                        .button_disabled(s.edit_busy || s.updates.applying)
+                        .on_press(|s: &mut State, tx: &mut Tx| {
+                            s.companies.split_alias_line();
+                            tx.focus("company-aliases", true);
+                        }),
+                )
+            }))
             .child(
                 row()
                     .pt(Space::X4)
@@ -4627,7 +4618,7 @@ mod tests {
     }
 
     #[test]
-    fn split_only_new_alias_lines_and_undo_in_one_step_at_both_widths() {
+    fn split_only_the_new_alias_line_at_the_caret_and_undo_in_one_step() {
         for width in [360.0, 1320.0] {
             let root = tempfile::tempdir().unwrap();
             let store = core::TaskStore::new(root.path().to_path_buf());
@@ -4668,10 +4659,19 @@ mod tests {
             rt.frame(0.0);
             let original = "Contoso Jakarta, P.T.\nBali, West\nEast, South";
             assert_eq!(rt.state.companies.aliases.text, original);
+            for (at, offered) in [(3, false), ("Contoso Jakarta, P.T.\nBali".len(), true)] {
+                rt.update(|s, _| s.companies.aliases.set_caret(at));
+                rt.settle_all();
+                rt.frame(0.0);
+                assert_eq!(rt.find("company-split-aliases").is_some(), offered, "{at}");
+            }
+            rt.update(|s, _| s.companies.aliases.set_caret(original.len()));
+            rt.settle_all();
+            rt.frame(0.0);
             tap(&mut rt, "company-split-aliases");
             assert_eq!(
                 rt.state.companies.aliases.text,
-                "Contoso Jakarta, P.T.\nBali\nWest\nEast\nSouth"
+                "Contoso Jakarta, P.T.\nBali, West\nEast\nSouth"
             );
             assert!(rt.find("company-split-aliases").is_none());
             let mods = rune::Mods {
