@@ -24,7 +24,6 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    net::TcpStream,
     time::{Instant, Sleep},
 };
 #[derive(Clone)]
@@ -144,11 +143,11 @@ pub(super) async fn events(
     response.into_response()
 }
 // Reset only on actual writes, so a blocked SSE peer loses its connection after 60 seconds.
-struct Socket {
-    stream: TcpStream,
+struct Socket<S> {
+    stream: S,
     idle: Option<Pin<Box<Sleep>>>,
 }
-impl AsyncRead for Socket {
+impl<S: AsyncRead + Unpin> AsyncRead for Socket<S> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -157,7 +156,7 @@ impl AsyncRead for Socket {
         Pin::new(&mut self.stream).poll_read(cx, buf)
     }
 }
-impl AsyncWrite for Socket {
+impl<S: AsyncWrite + Unpin> AsyncWrite for Socket<S> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -187,6 +186,25 @@ impl AsyncWrite for Socket {
         Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
+async fn converse<S: AsyncRead + AsyncWrite + Unpin>(stream: S, router: Router) {
+    let limit = Connection(Arc::default());
+    let router = router.layer(Extension(limit.clone()));
+    let socket = Socket { stream, idle: None };
+    let mut builder = hyper::server::conn::http1::Builder::new();
+    builder
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(Duration::from_secs(2))
+        .keep_alive(false)
+        .max_buf_size(16 * 1024);
+    let connection = builder.serve_connection(
+        hyper_util::rt::TokioIo::new(socket),
+        hyper_util::service::TowerToHyperService::new(router),
+    );
+    tokio::select! {
+        _ = connection => {},
+        _ = limit.deadline() => {},
+    }
+}
 pub(super) async fn serve(
     listener: tokio::net::TcpListener,
     router: Router,
@@ -201,18 +219,10 @@ pub(super) async fn serve(
             accepted = listener.accept() => {
                 let (stream,_) = accepted?;
                 let Ok(slot) = slots.clone().try_acquire_owned() else { continue };
-                let limit = Connection(Arc::default());
-                let router = router.clone().layer(Extension(limit.clone()));
+                let router = router.clone();
                 tasks.spawn(async move {
                     let _slot = slot;
-                    let socket = Socket {stream,idle:None};
-                    let mut builder=hyper::server::conn::http1::Builder::new();
-                    builder.timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(Duration::from_secs(2)).keep_alive(false).max_buf_size(16*1024);
-                    let connection=builder.serve_connection(hyper_util::rt::TokioIo::new(socket),hyper_util::service::TowerToHyperService::new(router));
-                    tokio::select! {
-                        _ = connection => {},
-                        _ = limit.deadline() => {},
-                    }
+                    converse(stream, router).await;
                 });
             },
             _ = tasks.join_next(), if !tasks.is_empty() => {},
@@ -260,7 +270,7 @@ pub(super) fn host_status(last: &mut (serde_json::Value, Instant)) -> io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::AsyncWriteExt;
+    use tokio::{io::AsyncWriteExt, net::TcpStream};
     #[tokio::test]
     async fn expired_stream_write_deadline_refuses_a_slow_socket() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
