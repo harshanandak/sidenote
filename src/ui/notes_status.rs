@@ -1419,6 +1419,7 @@ mod tests {
             };
             let p = super::super::theme::palette(false);
             col()
+                .items_start()
                 .child(multipart_banner(s, &session, p).unwrap().element)
                 .children(super::super::live::generate_pill(s, p))
         }
@@ -1426,6 +1427,7 @@ mod tests {
             let m = s.meetings.iter().find(|m| m.id == ID).unwrap();
             let p = super::super::theme::palette(false);
             col()
+                .items_start()
                 .child(meeting_banner(s, m, p).unwrap().element)
                 .children(super::super::live::generate_pill(s, p))
         }
