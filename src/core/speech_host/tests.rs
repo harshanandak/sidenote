@@ -134,6 +134,35 @@ fn needs_download_runtime_is_unavailable() {
 }
 
 #[test]
+fn ready_status_says_only_what_the_host_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = consented(&dir.path().join("host.dpapi"));
+    for (state, extra, expected) in [
+        ("ready", "", Status::Ready),
+        ("ready", r#","loaded":false"#, Status::Ready),
+        ("ready", r#","loaded":true"#, Status::Loaded),
+        (
+            "ready",
+            r#","loaded":true,"language_detection_model":true"#,
+            Status::Loaded,
+        ),
+        (
+            "ready",
+            r#","loaded":false,"language_detection_model":false"#,
+            Status::NoLanguageModel,
+        ),
+        (
+            "unavailable",
+            r#","language_detection_model":false"#,
+            Status::Unavailable,
+        ),
+    ] {
+        let reply = format!(r#"{{"api":1,"role":"server","asr":{{"state":"{state}"{extra}}}}}"#);
+        assert_eq!(fake_probe(&host, 200, &reply), Some(expected), "{reply}");
+    }
+}
+
+#[test]
 fn rejects_unknown_runtime_state() {
     let dir = tempfile::tempdir().unwrap();
     let host = consented(&dir.path().join("host.dpapi"));

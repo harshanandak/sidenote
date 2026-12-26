@@ -723,7 +723,7 @@ pub fn notebook_stream_preview(text: &str) -> String {
 /// Explicitly authorized proof entry point. Its input can only be the invented fixture.
 pub fn live_proof(model: &str, root: &Path) -> Result<(), String> {
     let started = Instant::now();
-    let capture = super::read_capture(
+    let capture = super::read_capture_for_source(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/annotations/synthetic.scrawl"),
     )
     .map_err(|e| e.to_string())?;
@@ -786,7 +786,7 @@ pub fn benchmark(variant: &str, root: &Path) -> Result<(), String> {
     use super::media::{self, ReviewFrame};
     let base =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/annotations/synthetic.scrawl");
-    let mut capture = super::read_capture(&base).map_err(|e| e.to_string())?;
+    let mut capture = super::read_capture_for_source(&base).map_err(|e| e.to_string())?;
     if variant == "parallel3" {
         let folder = root.join("synthetic-three.scrawl");
         std::fs::create_dir_all(folder.join("frames")).map_err(|e| e.to_string())?;
@@ -820,7 +820,7 @@ pub fn benchmark(variant: &str, root: &Path) -> Result<(), String> {
             &serde_json::to_vec_pretty(&capture.data).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
-        capture = super::read_capture(&folder).map_err(|e| e.to_string())?;
+        capture = super::read_capture_for_source(&folder).map_err(|e| e.to_string())?;
         let after_boxes: Vec<Option<[f32; 4]>> =
             capture.data.marks.iter().map(|m| m.box_norm).collect();
         assert_eq!(before_boxes.len(), after_boxes.len());

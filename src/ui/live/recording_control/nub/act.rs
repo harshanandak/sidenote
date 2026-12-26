@@ -30,10 +30,10 @@ pub(super) fn current(s: &State) -> Option<&str> {
 
 /// The app's own words for why the last request for this meeting was refused.
 fn trouble(s: &State, meeting: &str) -> Option<String> {
-    let notes = s.hex.notes_error.as_ref().filter(|(id, _)| id == meeting);
+    let notes = s.hex.notes_error.get(meeting);
     let parts = s.hex.parts_notice.as_ref().filter(|(id, _)| id == meeting);
     notes
-        .map(|(_, text)| (*text).to_owned())
+        .map(|text| (*text).to_owned())
         .or_else(|| s.hex.error.map(str::to_owned))
         .or_else(|| parts.map(|(_, text)| text.clone()))
 }
@@ -43,6 +43,7 @@ impl State {
     pub(in crate::ui) fn shortcut_stop(&mut self, tx: &mut rune::Tx) {
         if let Some(face) = super::running(self) {
             if let Some(reason) = face.off {
+                hex::StopSource::Shortcut.reject("refused reason=disabled");
                 self.show_toast_for(reason, std::time::Duration::from_secs(4), tx);
                 return;
             }
@@ -50,10 +51,11 @@ impl State {
                 && !face.stopping
                 && let Some(id) = face.meeting
             {
-                super::send(self, Act::Stop, &id);
+                super::send_from(self, Act::Stop, &id, hex::StopSource::Shortcut);
                 return;
             }
         }
+        hex::StopSource::Shortcut.reject("refused reason=unavailable");
         self.show_toast_for(
             "The meeting cannot be stopped yet.",
             std::time::Duration::from_secs(4),
@@ -101,7 +103,17 @@ impl Act {
     }
 
     /// Runs this act for `meeting`, the one its button was drawn for.
+    #[cfg(test)]
     pub(super) fn perform(self, s: &mut State, meeting: &str) -> Answer {
+        self.perform_from(s, meeting, hex::StopSource::Pill)
+    }
+
+    pub(super) fn perform_from(
+        self,
+        s: &mut State,
+        meeting: &str,
+        source: hex::StopSource,
+    ) -> Answer {
         if current(s) != Some(meeting) {
             return None;
         }
@@ -123,7 +135,7 @@ impl Act {
                 }
                 s.live_meeting_resume(meeting);
             }
-            Self::Stop => s.meeting_generate_for(meeting),
+            Self::Stop => s.meeting_generate_from(meeting, source),
             _ => return None,
         }
         let after = meeting_state::derive(s, Some(meeting));

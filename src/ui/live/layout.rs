@@ -100,6 +100,8 @@ mod tests {
             Ok(sidenote_recorder::StopReport {
                 id: id.clone(),
                 duration_ms: Some(754_000),
+                capture_interrupted: false,
+                capture_unclosed: false,
                 no_speech: false,
             })
         }
@@ -415,6 +417,17 @@ mod tests {
         settle(rt);
     }
 
+    facts_fixture!(a_page_strip_leaves_a_gap_above_the_live_page, |rt| {
+        let top = element(&rt, "live-pane").rect[1];
+        assert_eq!(element(&rt, "live-scroll").rect[1], top);
+        rt.update(|s, _| s.notice = Some("The example was not saved.".into()));
+        settle(&mut rt);
+        let [_, strip, _, height] = crate::ui::widgets::notice_bounds(&rt);
+        assert_eq!(strip, top);
+        let page = element(&rt, "live-scroll").rect[1];
+        assert!((page - strip - height - 12.0).abs() < 0.1);
+    });
+
     facts_fixture!(live_status_shows_only_in_the_pill_without_banner, |rt| {
         rt.update(|s, _| layout_status(s, Some(754)));
         settle(&mut rt);
@@ -422,6 +435,12 @@ mod tests {
         assert_eq!(
             element(&rt, "recording-pill-time").text.as_deref(),
             Some("12:34")
+        );
+        assert!(rt.find("live-status-text").is_none());
+        assert!(element(&rt, "live-status").rect[3] > 0.0);
+        assert_eq!(
+            element(&rt, "recording-pill-time").label.as_deref(),
+            Some("Recording · 12:34")
         );
         assert_pill_absent(&rt);
         assert_recorder_banner_gone(&rt);
@@ -906,7 +925,7 @@ mod tests {
                         .iter()
                         .any(|e| e.text.as_deref() == Some("Notes haven't started"))
                 );
-                let make = element(&rt, "notes-state-make");
+                let make = element(&rt, "meeting-generate");
                 assert_eq!(make.label.as_deref(), Some("Generate notes"));
                 assert!(make.rect[2] < 240.0);
             }
@@ -1392,7 +1411,11 @@ mod tests {
                             !e.exiting && e.key.as_deref().is_some_and(|k| status_keys.contains(&k))
                         })
                         .count();
-                    assert_eq!(status_count, 1, "{scene} at {size:?}");
+                    assert_eq!(
+                        status_count,
+                        usize::from(scene != "recording"),
+                        "{scene} at {size:?}"
+                    );
                     if scene == "failed" {
                         let generating = [
                             "meeting-generate",
@@ -1478,4 +1501,87 @@ mod tests {
             }
         }
     );
+
+    #[test]
+    fn live_save_failed_alert_keeps_notes_scroll_position() {
+        if isolated_process::run(
+            "SIDENOTE_LIVE_LAYOUT_TEST",
+            "ui::live::layout::tests::live_save_failed_alert_keeps_notes_scroll_position",
+            |_| {},
+        ) {
+            return;
+        }
+        let mut rt = fixture();
+        rt.set_viewport((1320.0, 900.0), 1.0);
+        let settle_notice = |rt: &mut Runtime<State>| {
+            for _ in 0..4 {
+                rt.frame(0.2);
+            }
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        rt.update(|s, _| {
+            s.live_notes = TextEdit::new(
+                (0..80)
+                    .map(|line| format!("Synthetic long-draft line {line}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+            let live = s.live.as_mut().unwrap();
+            live.tab = LiveTab::Notes;
+            live.saving = Saving::Saved;
+        });
+        settle_notice(&mut rt);
+
+        let notes = element(&rt, "live-notes").rect;
+        let click_x = notes[0] + notes[2] * 0.5;
+        let click_y = notes[1] + 24.0;
+        rt.pointer_move(click_x, click_y);
+        rt.pointer_down(click_x, click_y);
+        rt.pointer_up(click_x, click_y);
+        settle_notice(&mut rt);
+        assert!(rt.state.live_notes.focused);
+
+        rt.update(|s, _| {
+            s.live.as_mut().unwrap().phase = Phase::Making;
+        });
+        settle_notice(&mut rt);
+
+        rt.update(|_, tx| tx.scroll_to_instant("live-notes", 0.0, 160.0));
+        settle_notice(&mut rt);
+        let scrolled = rt.scroll_offset_f64("live-notes").unwrap().1;
+        assert!(scrolled > 0.0, "live notes did not scroll");
+
+        rt.update(|s, _| {
+            s.live.as_mut().unwrap().saving =
+                Saving::Failed("Synthetic notes save failure.".into());
+        });
+        settle_notice(&mut rt);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("live-save-failed"))
+        );
+        assert_eq!(
+            rt.scroll_offset_f64("live-notes").unwrap().1,
+            scrolled,
+            "showing save failure alert reset live notes scroll"
+        );
+
+        rt.update(|s, _| {
+            s.live.as_mut().unwrap().saving = Saving::Saved;
+        });
+        settle_notice(&mut rt);
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("live-save-failed"))
+        );
+        assert_eq!(
+            rt.scroll_offset_f64("live-notes").unwrap().1,
+            scrolled,
+            "clearing save failure alert reset live notes scroll"
+        );
+        isolated_process::acknowledge_pass();
+    }
 }

@@ -1,5 +1,7 @@
 //! Project merges are one atomic register in the existing device journal. No source is edited.
-use super::{Meeting, Projects, TaskStore, memory::MemoryFile, store_io, sync_state};
+use super::{
+    Meeting, Projects, TaskStore, home_rows::tidy, memory::MemoryFile, store_io, sync_state,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -120,7 +122,7 @@ impl TaskStore {
         }
         let task_items = affected
             .clone()
-            .map(|t| format!("{}: {}", t.meeting_title, t.task))
+            .map(|t| format!("{}: {}", tidy(&t.meeting_title), t.task))
             .collect();
         let meeting_items = meetings
             .iter()
@@ -142,7 +144,7 @@ impl TaskStore {
             })
             .map(|m| {
                 affected_keys.insert(json!(["meeting", m.id]).to_string());
-                m.title.clone()
+                tidy(&m.title)
             })
             .collect();
         for record in &memory.records {
@@ -209,6 +211,7 @@ impl TaskStore {
             &self.root,
             "projects.json",
             |p: &mut Projects| {
+                p.repair_unsorted_project();
                 let (current, assignments) =
                     self.merge_snapshot(p, &preview.from, &preview.into)?;
                 if current != *preview {
@@ -278,7 +281,9 @@ impl TaskStore {
                 Ok(())
             },
             |before| {
-                if self.merge_inventory(before, &preview.from, &preview.into)? != *preview {
+                let mut repaired = before.clone();
+                repaired.repair_unsorted_project();
+                if self.merge_inventory(&repaired, &preview.from, &preview.into)? != *preview {
                     return Err(invalid(
                         "Items changed before publication; review a fresh preview",
                     ));
@@ -334,6 +339,7 @@ impl TaskStore {
             &self.root,
             "projects.json",
             |p: &mut Projects| {
+                p.repair_unsorted_project();
                 let merge = p
                     .merges
                     .get(from)
@@ -394,11 +400,13 @@ impl TaskStore {
                 Ok(())
             },
             |before| {
-                let (current, assignments) = self.undo_state(before)?;
+                let mut repaired = before.clone();
+                repaired.repair_unsorted_project();
+                let (current, assignments) = self.undo_state(&repaired)?;
                 if current != dependencies {
                     return Err(invalid("Items changed before undo; reload and try again"));
                 }
-                verify_assignments(&before.merges[from], &assignments)
+                verify_assignments(&repaired.merges[from], &assignments)
             },
         )
     }

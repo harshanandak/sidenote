@@ -44,7 +44,11 @@ fn latest_quiet_deadline_is_independent_per_consumer() {
         assert!(matches!(next(&mut lanes, at(ms - 1)), Err(Some(_))));
         let request = next(&mut lanes, at(ms)).unwrap();
         assert_eq!(
-            (request.token, request.text.as_str(), request.hits().len()),
+            (
+                request.token,
+                request.text.as_str(),
+                request.hits().hits.len()
+            ),
             (token, text, count)
         );
     }
@@ -115,4 +119,53 @@ fn active_queries_cannot_publish_after_replacement_cancellation_or_delete() {
     release.send(()).unwrap();
     worker.join().unwrap();
     assert_eq!(woken.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+}
+
+#[test]
+fn finder_caps_each_source_independently() {
+    use crate::core::{Todo, build_tasks};
+    let catalog: Vec<_> = (0..8)
+        .map(|i| {
+            let mut m = super::super::index_tests::meeting(
+                &i.to_string(),
+                "Northwind",
+                "",
+                "Northwind",
+                "Northwind",
+                "Northwind",
+            );
+            m.summary.todo.push(Todo {
+                task: "Northwind".into(),
+                id: i.to_string(),
+                ..Default::default()
+            });
+            m
+        })
+        .collect();
+    let tasks = build_tasks(
+        &catalog,
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+    );
+    let (tx, rx) = mpsc::channel();
+    let (worker, thread) = SearchWorker::spawn(move || tx.send(()).unwrap(), || 1, Request::hits);
+    let version = SearchIndexVersion {
+        catalog_epoch: 1,
+        mutation_generation: 1,
+        visibility_generation: 0,
+    };
+    let index = Arc::new(SearchIndex::from_meetings(Arc::new(catalog), version));
+    worker.finder(index.clone(), Default::default(), "missing".into());
+    let token = worker.finder(index, Arc::new(tasks), "Northwind".into());
+    rx.recv_timeout(WAIT).unwrap();
+    let result = worker.take_current(Finder, || 1).unwrap();
+    assert_eq!(result.token, token);
+    assert_eq!(result.hits.len(), 6);
+    assert_eq!(result.groups.transcript.len(), 4);
+    assert_eq!(result.groups.notes.len(), 4);
+    assert_eq!(result.groups.tasks.len(), 4);
+    drop(worker);
+    thread.join().unwrap();
 }

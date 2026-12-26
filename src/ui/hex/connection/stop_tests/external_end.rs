@@ -27,10 +27,16 @@ fn fixture() -> (Fixture, State) {
 
 fn deliver(state: &mut State, event: Event) {
     state.events_tx.send(event).unwrap();
+    poll(state);
+}
+/// Polls, then waits for the progress save it may queue, so tests can use the record's files.
+fn poll(state: &mut State) {
     ui::poll(state, 0.0, &mut Tx::default());
+    state.finish_progress();
 }
 fn observe(state: &mut State, sample: StatusSample) {
-    deliver(state, Event::Hex(Msg::ObservedStatus(sample)));
+    state.hex_observed_event(sample);
+    poll(state);
 }
 fn read_status(state: &State) -> StatusSample {
     sample_status(|| state.hex.engine.status_for_command())
@@ -86,6 +92,24 @@ fn assert_ended(id: &str) -> Meeting {
     assert_eq!(record.requested_parts, 0);
     assert_eq!(core::notes::status(id), None);
     record
+}
+
+#[test]
+fn confirm_saves_the_record_with_a_full_poll_queue() {
+    if is_parent() {
+        return;
+    }
+    let (api, mut state) = fixture();
+    manifest(FIRST, 100);
+    report(&api, &mut state, "recording", Some(FIRST));
+    for _ in 0..8 {
+        state
+            .events_tx
+            .send(Event::SummaryWorkerProbed(false))
+            .unwrap();
+    }
+    report(&api, &mut state, "recording", Some(FIRST));
+    assert_recording(&state, FIRST);
 }
 
 #[test]
@@ -173,7 +197,7 @@ fn inconclusive_samples_keep_the_confirmed_recording() {
         ("recording", Some(FIRST)),
     ] {
         report(&api, &mut state, phase, id);
-        ui::poll(&mut state, 0.0, &mut Tx::default());
+        poll(&mut state);
         assert_recording(&state, FIRST);
     }
     for reply in [None, Some(json!({"version": 5, "status": "status"}))] {
@@ -274,10 +298,11 @@ fn failed_save_retains_ownership_and_retries_only_a_matching_record() {
         let root = core::state_dir();
         let path = root.join("local/meeting-parts").join(format!("{id}.json"));
         let lock = path.with_extension("lock");
+        state.finish_progress();
         fs::remove_file(&lock).unwrap();
         fs::create_dir(&lock).unwrap();
         report(&api, &mut state, "idle", None);
-        ui::poll(&mut state, 0.0, &mut Tx::default());
+        poll(&mut state);
         assert_recording(&state, id);
         let error = "Could not save that the recording ended.";
         assert_eq!(state.hex.error, Some(error));

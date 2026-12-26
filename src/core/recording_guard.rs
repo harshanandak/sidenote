@@ -663,7 +663,6 @@ pub fn short_recordings(root: &Path, meetings: &Path) -> io::Result<Vec<ShortRec
             continue;
         }
         let rev = revision::input(&folder).ok();
-        let unknown_key = rev.clone().zip(revision::file(&path).ok());
         let raw = if rev.is_some() && state.input_revision == rev {
             if !state.short {
                 continue;
@@ -677,6 +676,7 @@ pub fn short_recordings(root: &Path, meetings: &Path) -> io::Result<Vec<ShortRec
             };
             bytes.to_vec()
         } else {
+            let unknown_key = rev.clone().zip(revision::file(&path).ok());
             if !state.short && is_cached_unknown(&path, &unknown_key) {
                 continue;
             }

@@ -196,20 +196,23 @@ pub fn validate_identity(
     }
 }
 
-/// Lists available targets for the current platform without capturing pixels or sound.
-pub fn list(app_pid: u32) -> Result<Vec<Target>, String> {
+/// Captures displays and windows in physical pixels on Windows.
+pub fn snapshot() -> Result<(Vec<DisplayInfo>, Vec<WindowInfo>), String> {
     #[cfg(windows)]
     {
         let _physical = PhysicalPixels::enter()?;
-        let displays = enumerate_displays()?;
-        let windows = enumerate_windows()?;
-        Ok(Catalog::from_snapshots(displays, windows, app_pid).targets())
+        Ok((enumerate_displays()?, enumerate_windows()?))
     }
     #[cfg(not(windows))]
     {
-        let _ = app_pid;
         Err(crate::NOT_HERE.into())
     }
+}
+
+/// Lists available targets for the current platform without capturing pixels or sound.
+pub fn list(app_pid: u32) -> Result<Vec<Target>, String> {
+    let (displays, windows) = snapshot()?;
+    Ok(Catalog::from_snapshots(displays, windows, app_pid).targets())
 }
 
 /// Makes Windows report real pixels on this thread. Without it, a process that hasn't
@@ -605,7 +608,8 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_enumeration_runs_without_panicking() {
-        let _ = list(std::process::id());
+    fn windows_enumeration_succeeds() {
+        let targets = list(std::process::id()).expect("target listing should succeed on Windows");
+        assert!(targets.len() <= MAX_TARGETS);
     }
 }

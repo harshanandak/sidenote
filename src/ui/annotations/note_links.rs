@@ -498,6 +498,7 @@ mod tests {
         capture_errors: bool,
     ) -> crate::ui::refresh::Result {
         crate::ui::refresh::Result {
+            transcript: None,
             generation: crate::ui::mutation_generation(),
             options: s.refresh_options(),
             data: Some(Box::new(crate::ui::refresh::Data {
@@ -507,9 +508,11 @@ mod tests {
                     capture_errors,
                     s.annotations.capture_roots.clone(),
                 )),
+                text_stamps: Default::default(),
                 search_index: None,
                 short_recordings: None,
                 recent_meeting: None,
+                pending_sessions: None,
                 notes_jobs: Default::default(),
                 retained: Vec::new(),
                 temporary: false,

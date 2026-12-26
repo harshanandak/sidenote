@@ -1,10 +1,15 @@
 use super::kit::card;
 use super::kit::tokens::{Radius, Size, Space, corner, row_height};
 use super::{
-    State, ask, icons, roles,
+    State, ask, icons,
+    list::flat,
+    roles,
     tasks::View,
     theme::Palette,
-    widgets::{home_page_shell, home_screen_header, notice_bar, pressable, state::empty_state},
+    widgets::{
+        home_page_shell, home_screen_header, notice_bar, page_notices, pressable,
+        state::empty_state,
+    },
 };
 use chrono::{DateTime, Datelike, Local, NaiveDate, Timelike, Utc};
 use rune::{Color, El, col, el, row, text};
@@ -12,7 +17,7 @@ use rune_kit::Kit;
 #[cfg(test)]
 use sidenote::core::people;
 use sidenote::core::{
-    Meeting, TaskItem, TaskStatus, UNSORTED, home_rows, is_cleared,
+    Meeting, TaskItem, TaskStatus, UNSORTED, home_rows, is_cleared, is_project,
     memory::{MemoryRecord, PendingProposal, ProposalOp, ProposalStatus, RecordStatus, RecordType},
 };
 use std::collections::HashSet;
@@ -167,7 +172,6 @@ fn quiet_link(label: String, key: &str, p: Palette) -> El {
     )
     .key(key)
     .hover(p.chip)
-    .press_on_return()
     .focus_ring(1.0, 0.0, p.accent)
 }
 
@@ -185,15 +189,16 @@ fn section(key: &str, title: &str, action: Option<El>, p: Palette) -> El {
 }
 
 /// The one row every Home list uses: an optional mark, a name, a detail that takes the room
-/// left over, and a fact at the right edge. The detail starts from zero width, so a long one never
-/// cuts the name.
+/// left over, and a fact at the right edge. The detail starts from `detail_min`, so a long one cuts
+/// the name only to keep that much of itself.
 struct HomeRow {
     key: String,
     label: Option<String>,
     lead: Option<El>,
     name: Option<El>,
     detail: Option<(String, Color)>,
-    meta: Option<(String, Color)>,
+    detail_min: f32,
+    meta: Option<El>,
 }
 
 impl HomeRow {
@@ -214,11 +219,8 @@ impl HomeRow {
             .focus_ring(1.0, 0.0, p.accent)
             .children(self.lead)
             .children(self.name)
-            .child(detail.w(0.0).min_w(0.0).grow(1.0))
-            .children(
-                self.meta
-                    .map(|(label, ink)| fixed(roles::CONTROL, label, ink)),
-            );
+            .child(detail.w(0.0).min_w(self.detail_min).grow(1.0))
+            .children(self.meta);
         match self.label {
             Some(label) => r.label(label),
             None => r,
@@ -268,7 +270,7 @@ fn next_meeting(
     let copy = col()
         .grow(1.0)
         .min_w(0.0)
-        .child(NEXT_TITLE.line(&m.title, p.ink))
+        .child(NEXT_TITLE.line(flat(&m.title), p.ink))
         .child(roles::SMALL.line(detail, p.soft));
     pressable(row())
         .key(key)
@@ -284,19 +286,32 @@ fn next_meeting(
         .child(copy)
 }
 
-fn today_section(meetings: &[Meeting], now: DateTime<Local>, p: Palette) -> Option<El> {
+fn meeting_section(
+    meetings: &[Meeting],
+    now: DateTime<Local>,
+    has_today: bool,
+    p: Palette,
+) -> Option<El> {
+    let today = now.date_naive();
+    let (date, prefix, heading) = if has_today {
+        (today, "home-today", "Today")
+    } else {
+        (today.succ_opt()?, "home-tomorrow", "Tomorrow")
+    };
     let mut entries: Vec<_> = meetings
         .iter()
         .filter_map(|m| m.started.map(|start| (start, m)))
-        .filter(|(start, _)| start.date_naive() == now.date_naive())
+        .filter(|(start, _)| start.date_naive() == date)
         .collect();
     if entries.is_empty() {
         return None;
     }
     entries.sort_by_key(|(start, _)| *start);
-    let next = entries.iter().position(|(start, _)| *start > now);
+    let next = entries
+        .iter()
+        .position(|(start, _)| has_today && *start > now);
     let rows = entries.into_iter().enumerate().map(|(index, (start, m))| {
-        let key = format!("home-today-{}", m.id);
+        let key = format!("{prefix}-{}", m.id);
         let (id, origin) = (m.id.clone(), key.clone());
         let open = move |s: &mut State, tx: &mut rune::Tx| {
             s.open_check_citation(&id, origin.clone(), tx);
@@ -309,23 +324,38 @@ fn today_section(meetings: &[Meeting], now: DateTime<Local>, p: Palette) -> Opti
         }
         let past = start <= now;
         let people = meeting_people(m);
+        let title = flat(&m.title);
         HomeRow {
             key,
             label: None,
             lead: Some(meeting_time(ROW_TIME, start, p.soft)),
             name: Some(if past {
-                ROW.line(&m.title, p.soft)
+                ROW.line(title, p.soft)
             } else {
-                row_name(&m.title, p)
+                row_name(title, p)
             }),
             detail: (!past && !people.is_empty()).then_some((people, p.soft)),
+            detail_min: 0.0,
             meta: (past && m.has_summary())
-                .then(|| ("Notes ready".to_string(), p.link.unwrap_or(p.ink))),
+                .then(|| fixed(roles::CONTROL, "Notes ready", p.link.unwrap_or(p.ink))),
         }
         .el(p)
         .on_press(open)
     });
-    Some(section("home-today", "Today", None, p).children(rows))
+    Some(section(prefix, heading, None, p).children(rows))
+}
+
+/// Only free-form due text can be arbitrarily wide. Keep its full wording on the button.
+fn task_meta(task: &TaskItem, due: Option<(String, Color)>, label: &mut String) -> Option<El> {
+    let (due, ink) = due?;
+    let due = flat(&due);
+    let dated = task.due_date.is_some();
+    label.push_str(if dated { ", " } else { ", due " });
+    label.push_str(&due);
+    if dated {
+        return Some(fixed(roles::CONTROL, due, ink));
+    }
+    Some(roles::CONTROL.line(due, ink).max_w(112.0))
 }
 
 fn task_row(index: usize, task: &TaskItem, projects: bool, today: NaiveDate, p: Palette) -> El {
@@ -333,6 +363,9 @@ fn task_row(index: usize, task: &TaskItem, projects: bool, today: NaiveDate, p: 
         Some((_, true)) => Some((days_late(task.due_date, today), p.warn)),
         due => due.map(|(label, _)| (label, p.faint)),
     };
+    let title = flat(&task.title);
+    let mut label = format!("Open Tasks: {title}");
+    let meta = task_meta(task, due, &mut label);
     let project = task.project.trim();
     let circle = el()
         .size(14.0, 14.0)
@@ -342,12 +375,13 @@ fn task_row(index: usize, task: &TaskItem, projects: bool, today: NaiveDate, p: 
         .a11y_hidden();
     HomeRow {
         key: format!("home-task-{index}"),
-        label: Some(format!("Open Tasks: {}", task.title)),
+        label: Some(label),
         lead: Some(circle),
-        name: Some(row_name(&task.title, p)),
+        name: Some(row_name(title, p)),
         detail: (projects && !project.is_empty() && project != UNSORTED)
             .then(|| (project.to_string(), p.soft)),
-        meta: due,
+        detail_min: 0.0,
+        meta,
     }
     .el(p)
     .on_press(open_tasks)
@@ -430,6 +464,7 @@ fn memory_needs_row(pp: &PendingProposal, p: Palette) -> El {
         lead: Some(icons::draw(&icons::MEMORY, 16.0, p.soft).a11y_hidden()),
         name: what.map(|what| row_name(what, p)),
         detail: Some((question, if what.is_some() { p.soft } else { p.body })),
+        detail_min: 0.0,
         meta: None,
     }
     .el(p)
@@ -582,11 +617,11 @@ fn project_update(
         .filter(|t| {
             t.is_overdue(today)
                 && task_in_right_column(s, t, today, future)
-                && t.project.eq_ignore_ascii_case(project_name)
+                && is_project(&t.project, project_name)
         })
         .min_by_key(|t| t.due_date)
     {
-        return Some((0, task.title.trim().to_string()));
+        return Some((0, flat(&task.title)));
     }
     if s.config.features.memory
         && let Some(rec) = s
@@ -598,7 +633,7 @@ fn project_update(
                     && r.record_type == RecordType::Question
                     && r.project
                         .as_deref()
-                        .is_some_and(|proj| proj.eq_ignore_ascii_case(project_name))
+                        .is_some_and(|proj| is_project(proj, project_name))
                     && r.text.as_deref().is_some_and(|t| !t.trim().is_empty())
             })
             .max_by(|a, b| compare_memory_recency(a, b))
@@ -616,7 +651,7 @@ fn project_update(
                     && r.record_type == RecordType::Decision
                     && r.project
                         .as_deref()
-                        .is_some_and(|proj| proj.eq_ignore_ascii_case(project_name))
+                        .is_some_and(|proj| is_project(proj, project_name))
                     && r.text.as_deref().is_some_and(|t| !t.trim().is_empty())
                     && memory_record_date(&r.updated_at)
                         .is_some_and(|d| d >= yesterday && d <= today)
@@ -631,12 +666,11 @@ fn project_update(
         .all
         .iter()
         .filter(|t| {
-            task_in_right_column(s, t, today, future)
-                && t.project.eq_ignore_ascii_case(project_name)
+            task_in_right_column(s, t, today, future) && is_project(&t.project, project_name)
         })
         .min_by_key(|t| t.due_date)
     {
-        return Some((3, task.title.trim().to_string()));
+        return Some((3, flat(&task.title)));
     }
     if let Some(meeting) = s
         .meetings
@@ -648,11 +682,11 @@ fn project_update(
                 && s.nav
                     .meeting_project
                     .get(&m.id)
-                    .is_some_and(|proj| proj.eq_ignore_ascii_case(project_name))
+                    .is_some_and(|proj| is_project(proj, project_name))
         })
         .max_by_key(|m| m.started)
     {
-        return Some((4, meeting.title.trim().to_string()));
+        return Some((4, flat(&meeting.title)));
     }
     None
 }
@@ -706,13 +740,14 @@ fn active_projects(
     );
     for (e, _, detail) in rows {
         let id = e.id;
-        let dot = project_dot_color(e.color_token.as_deref(), true, p);
+        let dot = project_dot_color(e.color_token.as_deref(), &id, p);
         let row_el = HomeRow {
             key: format!("home-project-{id}"),
             label: None,
             lead: Some(super::widgets::dot(8.0, dot).mx(4.0).a11y_hidden()),
             name: Some(row_name(e.name, p)),
             detail: Some((detail, p.soft)),
+            detail_min: 0.0,
             meta: None,
         }
         .el(p)
@@ -774,25 +809,33 @@ fn teams_section(s: &State, today: NaiveDate, future: &HashSet<&str>, p: Palette
     );
     for (team, task) in rows {
         let key_id = if team.id.is_empty() {
-            team.name.clone()
+            &team.name
         } else {
-            team.id.clone()
+            &team.id
         };
-        let meta = short_due_label(task, today)
-            .map(|(label, is_late)| (label, if is_late { p.warn } else { p.faint }));
-        let row_el = HomeRow {
-            key: format!("home-team-{key_id}"),
-            label: None,
-            lead: Some(icons::draw(&icons::PEOPLE, 16.0, p.soft).a11y_hidden()),
-            name: Some(row_name(&team.name, p)),
-            detail: Some((task.title.trim().to_string(), p.soft)),
-            meta,
-        }
-        .el(p)
-        .on_press(open_teams);
+        let row_el = team_row(key_id, &team.name, task, today, p);
         section = section.child(row_el);
     }
     Some(section)
+}
+
+fn team_row(key_id: &str, team: &str, task: &TaskItem, today: NaiveDate, p: Palette) -> El {
+    let due = short_due_label(task, today)
+        .map(|(label, is_late)| (label, if is_late { p.warn } else { p.faint }));
+    let title = flat(&task.title);
+    let mut label = format!("Open Teams: {team}, {title}");
+    let meta = task_meta(task, due, &mut label);
+    HomeRow {
+        key: format!("home-team-{key_id}"),
+        label: Some(label),
+        lead: Some(icons::draw(&icons::PEOPLE, 16.0, p.soft).a11y_hidden()),
+        name: Some(row_name(team, p)),
+        detail: Some((title, p.soft)),
+        detail_min: 100.0,
+        meta,
+    }
+    .el(p)
+    .on_press(open_teams)
 }
 
 fn recent_memory(s: &State, today: NaiveDate) -> Vec<&MemoryRecord> {
@@ -842,6 +885,7 @@ fn memory_section(s: &State, today: NaiveDate, p: Palette) -> Option<El> {
             lead: None,
             name: None,
             detail: Some((text.to_string(), p.body)),
+            detail_min: 0.0,
             meta: None,
         }
         .el(p)
@@ -1166,7 +1210,7 @@ fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
                 };
                 let projects = s.config.features.projects && s.areas.has_projects_snapshot();
                 col().child(top).child(overview(
-                    today_section(&s.meetings, now, p),
+                    meeting_section(&s.meetings, now, meetings_today.0 > 0, p),
                     (on || !proposals.is_empty())
                         .then(|| needs_section(&needs, proposals, projects, today, p)),
                     right_sections,
@@ -1188,15 +1232,15 @@ pub(super) fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec
         .grow(1.0)
         .min_h(0.0)
         .min_w(0.0)
-        .children(
+        .children(page_notices(
             s.check
                 .notice
                 .as_deref()
                 .or(s.notice.as_deref())
                 .map(|note| notice_bar(note, p)),
-        )
-        .child(ask::page_scroll(s, body, "home-scroll"))
-        .child(ask::overlay(s, k, p, "home-scroll", layer))
+        ))
+        .child(super::widgets::scroll(body, "home-scroll"))
+        .child(ask::overlay(s, k, p, layer))
 }
 
 #[cfg(test)]
@@ -1240,6 +1284,64 @@ mod tests {
             let time = TODAY.and_hms_opt(18, 0, 0).unwrap();
             time.and_local_timezone(Local).unwrap()
         })
+    }
+
+    struct Presses {
+        meeting: Meeting,
+        pressed: u32,
+        window_enter: u32,
+    }
+
+    fn home_buttons(s: &Presses, _: &mut rune::Cx<Presses>) -> El {
+        let p = theme::palette(false);
+        let press = |s: &mut Presses| s.pressed += 1;
+        let row = HomeRow {
+            key: "home-row".into(),
+            label: None,
+            lead: None,
+            name: Some(row_name("Northwind review", p)),
+            detail: None,
+            detail_min: 0.0,
+            meta: None,
+        };
+        col()
+            .child(row.el(p).on_press(press))
+            .child(next_meeting(&s.meeting, "home-next-row", now(), now(), p).on_press(press))
+            .child(quiet_link("All tasks".into(), "home-link", p).on_press(press))
+    }
+
+    #[test]
+    fn enter_presses_every_focused_home_button_once() {
+        crate::test_paths::isolate();
+        let root = tempfile::tempdir().unwrap();
+        let next = meeting(root.path(), TODAY, r#"{"title":"Northwind review"}"#);
+        for key in ["home-row", "home-next-row", "home-link"] {
+            let state = Presses {
+                meeting: next.clone(),
+                pressed: 0,
+                window_enter: 0,
+            };
+            let mut rt =
+                rune::Runtime::new(state, home_buttons, (600.0, 300.0), rune::Env::default());
+            rt.on_key = Some(|s, event, _| {
+                let enter = event.key == rune::Key::Enter;
+                s.window_enter += u32::from(enter);
+                enter
+            });
+            rt.frame(0.0);
+            rt.update(|_, tx| tx.focus(key, true));
+            rt.frame(0.0);
+            rt.repeat_key(rune::Key::Enter.into());
+            rt.frame(0.0);
+            assert_eq!(rt.state.pressed, 0, "{key} pressed on key repeat");
+            rt.key(rune::Key::Enter.into());
+            rt.frame(0.0);
+            assert_eq!(rt.state.pressed, 1, "{key} on Enter");
+            rt.key(rune::Key::Text(" ".into()).into());
+            rt.frame(0.0);
+            assert_eq!(rt.state.pressed, 2, "{key} on Space");
+            assert_eq!(rt.state.window_enter, 0, "{key} let Enter reach the window");
+        }
     }
 
     #[test]
@@ -1387,7 +1489,13 @@ mod tests {
             rt.settle_all();
             rt.frame(0.0);
             if width > 360.0 {
-                assert_eq!(rt.presented("people-title").unwrap().0[2], 640.0);
+                let rect = |key| rt.presented(key).unwrap().0;
+                let (title, page) = (rect("people-title"), rect("people-page"));
+                assert!(title[0] >= page[0] && title[0] < page[0] + page[2]);
+                assert!(
+                    title[0] + title[2] <= page[0] + page[2]
+                        && title[1] + title[3] <= rect("people-grouping")[1]
+                );
                 let (x, y) = rt.find("nav-home").unwrap();
                 rt.pointer_move(x, y);
                 rt.pointer_down(x, y);
@@ -2032,6 +2140,106 @@ mod tests {
     }
 
     #[test]
+    fn quiet_home_orders_and_opens_tomorrows_meetings() {
+        if in_parent("quiet_home_orders_and_opens_tomorrows_meetings") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut early = meeting(
+            root.path(),
+            TODAY.succ_opt().unwrap(),
+            r#"{"title":"Planning"}"#,
+        );
+        let mut late = early.clone();
+        late.id = "late".into();
+        late.started = early
+            .started
+            .map(|start| start + chrono::Duration::hours(1));
+        early.title = "Clinic kickoff planning ".repeat(20);
+        early.summary.people = vec!["Priya, Hana".into(); 30];
+        let key = format!("home-tomorrow-{}", early.id);
+        let mut s = State::new();
+        s.meetings = vec![late, early];
+        let mut rt = enter_overview(s);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("Tomorrow"))
+        );
+        assert!(rt.find("home-today").is_none());
+        assert!(rt.find("home-next").is_none());
+        let y = |k: &str| rt.presented(k).unwrap().0[1];
+        assert!(y(&key) < y("home-tomorrow-late"));
+        assert!(y("home-tomorrow-late") < y("home-needs-you"));
+        rt.update(|s, _| {
+            s.sidebar_open.set(false);
+        });
+        for width in [360.0, 1320.0] {
+            rt.set_viewport((width, 900.0), 1.0);
+            settle(&mut rt);
+            let row = rt.presented(&key).unwrap().0;
+            assert_eq!(row[3], 36.0);
+            let elements = rt.elements();
+            let path = &elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
+                .unwrap()
+                .path;
+            let mut count = 0;
+            for e in elements
+                .iter()
+                .filter(|e| !e.exiting && e.path.starts_with(path) && e.text.is_some())
+            {
+                count += 1;
+                assert!(
+                    e.rect[0] >= row[0] - 1.0 && e.rect[0] + e.rect[2] <= row[0] + row[2] + 1.0
+                );
+            }
+            assert_eq!(count, 3);
+        }
+        click(&mut rt, &key);
+        assert_eq!(
+            rt.state.selected.as_deref(),
+            Some(rt.state.meetings[1].id.as_str())
+        );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn home_meeting_section_follows_local_midnight_and_stops_at_tomorrow() {
+        if in_parent("home_meeting_section_follows_local_midnight_and_stops_at_tomorrow") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let tomorrow = TODAY.succ_opt().unwrap();
+        let summary = r#"{"title":"Planning"}"#;
+        let mut s = State::new();
+        s.meetings = vec![meeting(root.path(), tomorrow.succ_opt().unwrap(), summary)];
+        let mut rt = enter_overview(s);
+        assert!(rt.find("home-today").is_none());
+        assert!(rt.find("home-tomorrow").is_none());
+        let mut planning = meeting(root.path(), tomorrow, summary);
+        planning.id = "planning".into();
+        rt.update(|s, _| s.meetings.push(planning));
+        settle(&mut rt);
+        assert!(rt.find("home-tomorrow-planning").is_some());
+        let midnight = tomorrow
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_local_timezone(Local)
+            .unwrap();
+        for hour in [0, 18] {
+            NOW_OVERRIDE.set(Some(midnight + chrono::Duration::hours(hour)));
+            rt.update(|_, _| {});
+            settle(&mut rt);
+            assert!(rt.find("home-today-planning").is_some());
+            assert!(rt.find("home-tomorrow").is_none());
+        }
+        NOW_OVERRIDE.set(None);
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
     fn today_replaces_brief_and_diary_and_opens_notes() {
         let _scoped = crate::test_paths::scoped();
         if in_parent("today_replaces_brief_and_diary_and_opens_notes") {
@@ -2134,6 +2342,9 @@ mod tests {
             theme::sidebar_palette(false, theme::palette(false)).sel
         );
         assert!(rt.find("notice-dismiss").is_some());
+        let [_, strip, _, height] = super::super::widgets::notice_bounds(&rt);
+        let page = rt.presented("home-scroll").unwrap().0[1];
+        assert!((page - strip - height - 12.0).abs() < 0.1);
         for key in ["home-greeting", "home-today", "home-needs-you"] {
             assert!(rt.find(key).is_some(), "missing {key}");
         }
@@ -2553,6 +2764,7 @@ mod tests {
         }
         let mut rt = projects_home(false, false);
         settle_areas(&mut rt);
+        settle_memory(&mut rt);
         let path = sidenote::core::state_dir().join("projects.json");
         std::fs::remove_file(&path).unwrap();
         rt.update(|s, _| s.refresh_areas());
@@ -2863,6 +3075,139 @@ mod tests {
         ));
         assert!(!shown(&rt, "One meeting left today, and nothing is late."));
         NOW_OVERRIDE.set(None);
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn home_due_text_leaves_room_for_task_titles() {
+        if in_parent("home_due_text_leaves_room_for_task_titles") {
+            return;
+        }
+        const TITLE: &str = "Send the contract";
+        const TEAM: &str = "Customer Success";
+        const LONG: &str = "as soon as the client's legal team has signed off the revised data processing terms and sent them back to us";
+        let mut s = State::new();
+        let mut task = open_task("sync", TITLE, "", "Operations", None);
+        task.due = Some(LONG.into());
+        s.tasks.all = vec![task];
+        let mut rt = rune::Runtime::with_text(
+            s,
+            |s, _| {
+                let p = theme::palette(false);
+                let task = &s.tasks.all[0];
+                col()
+                    .w_full()
+                    .max_w(660.0)
+                    .px(16.0)
+                    .child(task_row(0, task, false, TODAY, p))
+                    .child(team_row("ops", TEAM, task, TODAY, p))
+            },
+            (480.0, 800.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        for (due, shown, cut) in [
+            (LONG, LONG, true),
+            ("3 days late", "3 days late", false),
+            ("by\nFriday\nnoon", "by Friday noon", false),
+            ("by\r\nFriday\r\nnoon", "by Friday noon", false),
+        ] {
+            rt.update(|s, _| s.tasks.all[0].due = Some(due.into()));
+            for width in [480.0, 900.0] {
+                rt.set_viewport((width, 800.0), 1.0);
+                settle(&mut rt);
+                let warnings = rt.overflow_warnings();
+                assert!(warnings.is_empty(), "{width}: {warnings:?}");
+                let elements = rt.elements();
+                let team = elements.iter().find(|e| e.text.as_deref() == Some(TEAM));
+                assert!(!team.unwrap().text_cut, "team name at {width}");
+                for (key, action) in [
+                    ("home-task-0", "Open Tasks"),
+                    ("home-team-ops", "Open Teams"),
+                ] {
+                    let row = elements
+                        .iter()
+                        .find(|e| e.key.as_deref() == Some(key))
+                        .unwrap();
+                    assert_eq!(row.rect[3], row_height(Size::ROW), "{key} at {width}");
+                    let child = |value: &str| {
+                        elements
+                            .iter()
+                            .find(|e| {
+                                e.path.starts_with(&row.path) && e.text.as_deref() == Some(value)
+                            })
+                            .unwrap()
+                    };
+                    let title = child(TITLE);
+                    let meta = child(shown);
+                    assert!(title.rect[2] >= 100.0, "{key} at {width}: {:?}", title.rect);
+                    assert!(title.rect[0] + title.rect[2] <= meta.rect[0] + 1.0);
+                    assert!(meta.rect[0] + meta.rect[2] <= row.rect[0] + row.rect[2] + 1.0);
+                    assert!(meta.rect[2] > 0.0);
+                    assert_eq!(meta.text_cut, cut, "{key} at {width}");
+                    if !cut {
+                        assert!(meta.rect[2] + 1.0 >= meta.text_size.unwrap()[0]);
+                    }
+                    let name = row.accessible_name.as_deref().unwrap();
+                    assert!(
+                        name.starts_with(action) && name.contains(TITLE) && name.contains(shown)
+                    );
+                }
+            }
+            assert_eq!(rt.state.tasks.all[0].due.as_deref(), Some(due));
+        }
+        for raw_title in ["Send\nthe\ncontract", "Send\r\nthe\r\ncontract"] {
+            rt.update(|s, _| {
+                s.tasks.all[0].title = raw_title.into();
+                s.tasks.all[0].due = Some("by\nFriday\nnoon".into());
+            });
+            rt.set_viewport((480.0, 800.0), 1.0);
+            settle(&mut rt);
+            let elements = rt.elements();
+            for key in ["home-task-0", "home-team-ops"] {
+                let row = elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap();
+                assert_eq!(row.rect[3], row_height(Size::ROW), "{key}");
+                assert!(
+                    elements
+                        .iter()
+                        .any(|e| e.path.starts_with(&row.path) && e.text.as_deref() == Some(TITLE)),
+                    "{key}"
+                );
+            }
+            assert_eq!(rt.state.tasks.all[0].title, raw_title);
+        }
+        rt.update(|s, _| {
+            s.tasks.all[0].title = TITLE.into();
+            s.tasks.all[0].due_date = Some(TODAY);
+        });
+        for width in [320.0, 480.0, 900.0] {
+            rt.set_viewport((width, 800.0), 1.0);
+            settle(&mut rt);
+            let warnings = rt.overflow_warnings();
+            assert!(warnings.is_empty(), "{width}: {warnings:?}");
+            let elements = rt.elements();
+            for (key, name) in [
+                ("home-task-0", format!("Open Tasks: {TITLE}, Today")),
+                (
+                    "home-team-ops",
+                    format!("Open Teams: {TEAM}, {TITLE}, Today"),
+                ),
+            ] {
+                let row = elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap();
+                assert_eq!(row.accessible_name.as_deref(), Some(name.as_str()));
+                let meta = elements
+                    .iter()
+                    .find(|e| e.path.starts_with(&row.path) && e.text.as_deref() == Some("Today"))
+                    .unwrap();
+                assert!(!meta.text_cut, "{key} at {width}");
+            }
+        }
         isolated_process::acknowledge_pass();
     }
 
@@ -3956,6 +4301,76 @@ mod tests {
         assert!(has_in("home-active-projects", "decision-later-instant"));
         assert!(!has_in("home-active-projects", "decision-earlier-instant"));
         assert!(has_in("home-active-projects", "only-bad-date-question"));
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn today_meeting_titles_flatten_line_breaks_without_changing_saved_text() {
+        let _scoped = crate::test_paths::scoped();
+        if in_parent("today_meeting_titles_flatten_line_breaks_without_changing_saved_text") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let base = meeting(
+            root.path(),
+            TODAY,
+            r#"{"title":"Base","topics":[{"title":"Plan","points":[{"type":"decided","text":"Keep one line"}]}]}"#,
+        );
+        for raw in ["Supplier\ncatch up", "Supplier\r\ncatch up"] {
+            let mut s = State::new();
+            let mut past = base.clone();
+            past.id = "past".into();
+            past.title = raw.into();
+            past.started = Some(now() - chrono::Duration::hours(2));
+            let mut next = base.clone();
+            next.id = "next".into();
+            next.title = raw.into();
+            next.started = Some(now() + chrono::Duration::minutes(25));
+            next.summary.people = vec!["Sam".into()];
+            let mut later = base.clone();
+            later.id = "later".into();
+            later.title = raw.into();
+            later.started = Some(now() + chrono::Duration::hours(2));
+            s.meetings = vec![later, next, past];
+
+            let rt = enter_overview(s);
+            let elements = rt.elements();
+            for key in ["home-today-past", "home-today-next", "home-today-later"] {
+                let row = elements
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("missing {key} for {raw:?}"));
+                let shown = elements
+                    .iter()
+                    .find(|e| {
+                        !e.exiting
+                            && e.path.starts_with(&row.path)
+                            && e.text.as_deref() == Some("Supplier catch up")
+                    })
+                    .unwrap_or_else(|| panic!("missing flattened title in {key} for {raw:?}"));
+                assert!(
+                    !shown.text_cut && shown.rect[3] <= NEXT_TITLE.lh + 1.0,
+                    "{key} ({raw:?}): {:?}",
+                    shown.rect
+                );
+                assert!(
+                    !elements.iter().any(|e| {
+                        !e.exiting
+                            && e.path.starts_with(&row.path)
+                            && e.text.as_deref().is_some_and(|t| t.contains(['\n', '\r']))
+                    }),
+                    "{key} ({raw:?}): raw line break remained"
+                );
+                let accessible = row.accessible_name.as_deref().unwrap_or_default();
+                assert!(
+                    accessible.contains("Supplier catch up") && !accessible.contains(['\n', '\r']),
+                    "{key} ({raw:?}): {accessible:?}"
+                );
+            }
+            for saved in &rt.state.meetings {
+                assert_eq!(saved.title, raw);
+            }
+        }
         isolated_process::acknowledge_pass();
     }
 }
