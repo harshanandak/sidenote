@@ -323,9 +323,13 @@ impl Collector {
             return false;
         };
         let host = Host::load(&settings).ok().flatten();
-        if !WorkMode::load(&settings).is_ok_and(|(mode, _)| {
-            mode == WorkMode::ThisDevice || host.as_ref().is_some_and(Host::upload_enabled)
-        }) {
+        let Ok((mode, _)) = WorkMode::load(&settings) else {
+            return false;
+        };
+        let uploading =
+            mode == WorkMode::ThisDevice || host.as_ref().is_some_and(Host::upload_enabled);
+        let cleanup = !uploading && mode != WorkMode::ThisDevice && host.is_some();
+        if !uploading && !cleanup {
             return false;
         }
         if self
@@ -333,13 +337,10 @@ impl Collector {
             .as_ref()
             .is_some_and(|worker| !worker.is_finished())
         {
-            return true;
+            return uploading;
         }
         if let Some(worker) = self.uploader.take() {
             let _ = worker.join();
-        }
-        if folders(&self.root).is_empty() {
-            return true;
         }
         let evidence = self.root.clone();
         let data = evidence
@@ -347,6 +348,28 @@ impl Collector {
             .and_then(Path::parent)
             .expect("collector data root")
             .to_owned();
+        if cleanup {
+            let uploads = data.join("local/speech-uploads");
+            if uploads.is_dir() {
+                self.uploader = std::thread::Builder::new()
+                    .name("speech-host-upload".into())
+                    .spawn(move || {
+                        if let Some(host) = host {
+                            let _ = speech_host::upload::Upload::retire_finished(
+                                host,
+                                &settings,
+                                uploads,
+                                &speech_host::monotonic_ms,
+                            );
+                        }
+                    })
+                    .ok();
+            }
+            return false;
+        }
+        if folders(&self.root).is_empty() {
+            return true;
+        }
         self.uploader = std::thread::Builder::new()
             .name("speech-host-upload".into())
             .spawn(move || {
@@ -400,6 +423,18 @@ fn upload_windows(
         deadline_now,
         wall_now,
     } = clocks;
+    let mode = WorkMode::load(settings)?.0;
+    let host = match host {
+        Some(host) if mode != WorkMode::ThisDevice && !host.upload_enabled() => {
+            return Upload::retire_finished(
+                host,
+                settings,
+                data.join("local/speech-uploads"),
+                &deadline_now,
+            );
+        }
+        other => other,
+    };
     let mut config = super::Config::load_in(data)?;
     let mut routes = config
         .pipeline
@@ -410,8 +445,7 @@ fn upload_windows(
         .chain(&routes.supporting)
         .cloned()
         .collect();
-    if (config.pipeline.language_mode != "auto"
-        && WorkMode::load(settings)?.0 != WorkMode::ThisDevice)
+    if (config.pipeline.language_mode != "auto" && mode != WorkMode::ThisDevice)
         || languages
             .iter()
             .any(|l| !matches!(l.as_str(), "en" | "hi" | "te"))

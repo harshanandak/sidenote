@@ -59,6 +59,8 @@ struct Log {
     changes: Vec<Change>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     metrics: Option<PieceMetrics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_host: Option<String>,
 }
 
 /// A private, flushed sequence of receipts. The collector owns the WAV throughout.
@@ -102,6 +104,7 @@ impl Journal {
                 cut: piece,
                 changes: Vec::new(),
                 metrics: None,
+                session_host: None,
             },
             started: None,
         };
@@ -127,6 +130,22 @@ impl Journal {
         let written = self.persist();
         if written.is_err() {
             self.log.changes.truncate(before);
+        }
+        written
+    }
+
+    pub(super) fn record_session(
+        &mut self,
+        changes: Vec<Change>,
+        host: Option<String>,
+    ) -> io::Result<()> {
+        let before_changes = self.log.changes.len();
+        let before_host = std::mem::replace(&mut self.log.session_host, host);
+        self.log.changes.extend(changes);
+        let written = self.persist();
+        if written.is_err() {
+            self.log.changes.truncate(before_changes);
+            self.log.session_host = before_host;
         }
         written
     }
@@ -209,6 +228,10 @@ impl Journal {
                 _ => None,
             })
             .flatten()
+    }
+
+    pub fn session_host(&self) -> Option<&str> {
+        self.log.session_host.as_deref()
     }
 
     fn state(&self) -> Option<&Change> {

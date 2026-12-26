@@ -33,6 +33,63 @@ pub(in crate::core) fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
+fn host_binding(host: &Host) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(host.recipient().as_bytes());
+    hasher.update(b"\n");
+    hasher.update(host.token.as_slice());
+    hex::encode(hasher.finalize())
+}
+
+fn is_journal_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|name| name.strip_suffix(".dpapi"))
+        .and_then(|stem| stem.split_once('-'))
+        .is_some_and(|(track, index)| {
+            matches!(track, "microphone" | "system")
+                && !index.is_empty()
+                && index.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
+fn journal_paths(root: &Path) -> Vec<PathBuf> {
+    let dirs = |path: &Path| {
+        let mut paths: Vec<_> = std::fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().ok().is_some_and(|t| t.is_dir()))
+            .map(|e| e.path())
+            .collect();
+        paths.sort();
+        paths
+    };
+    let mut found = Vec::new();
+    for meeting in dirs(root) {
+        for config in dirs(&meeting) {
+            if !config.file_name().and_then(|n| n.to_str()).is_some_and(key) {
+                continue;
+            }
+            for since in dirs(&config) {
+                let mut entries: Vec<_> = std::fs::read_dir(&since)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter_map(|e| {
+                        let path = e.path();
+                        (e.file_type().ok().is_some_and(|t| t.is_file()) && is_journal_file(&path))
+                            .then_some(path)
+                    })
+                    .collect();
+                entries.sort();
+                found.extend(entries);
+            }
+        }
+    }
+    found
+}
+
 fn remote_error() -> io::Error {
     io::ErrorKind::ConnectionAborted.into()
 }
@@ -106,7 +163,49 @@ impl<'a> Upload<'a> {
         self.host.as_ref().ok_or_else(remote_error)
     }
 
-    fn still_allowed(&self) -> bool {
+    pub(in crate::core) fn retire_finished(
+        host: Host,
+        settings: &'a Path,
+        root: PathBuf,
+        clock: &'a dyn Fn() -> i64,
+    ) -> io::Result<()> {
+        if !root.is_dir() {
+            return Ok(());
+        }
+        let (mode, _) = WorkMode::load(settings)?;
+        if mode == WorkMode::ThisDevice {
+            return Ok(());
+        }
+        let uploader = Self {
+            host: Some(host),
+            settings,
+            root,
+            languages: Vec::new(),
+            online: None,
+            offline: String::new(),
+            mode,
+            since: 0,
+            blocked: false,
+            clock,
+            ready_at: clock(),
+        };
+        let mut failure = None;
+        let _lock = store_io::lock(&uploader.root.join("upload.lock"))?;
+        for path in journal_paths(&uploader.root) {
+            let Ok(Some(mut journal)) = Journal::load(path) else {
+                continue;
+            };
+            if !(journal.done() || journal.lost()) || journal.session().is_none() {
+                continue;
+            }
+            if let Err(error) = uploader.retire(&mut journal) {
+                failure.get_or_insert(error);
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
+    fn host_matches(&self, check_consent: bool) -> bool {
         let elapsed = (self.clock)().saturating_sub(self.ready_at);
         if elapsed >= super::INTERVAL.as_millis() as i64 || crate::updates::listener_stopping() {
             return false;
@@ -120,9 +219,22 @@ impl<'a> Upload<'a> {
             .flatten()
             .is_some_and(|loaded| {
                 host.recipient() == loaded.recipient()
-                    && host.upload_since == loaded.upload_since
+                    && (!check_consent || host.upload_since == loaded.upload_since)
                     && host.token.as_slice() == loaded.token.as_slice()
             })
+    }
+
+    fn still_allowed(&self) -> bool {
+        self.host_matches(true)
+    }
+
+    /// Cleanup DELETE skips upload consent only when the journal proves the same host created it.
+    fn retire_allowed(&self, journal: &Journal) -> bool {
+        let Some(host) = &self.host else { return false };
+        match journal.session_host() {
+            Some(owner) => self.host_matches(false) && owner == host_binding(host),
+            None => self.still_allowed(),
+        }
     }
 
     fn send(
@@ -136,6 +248,17 @@ impl<'a> Upload<'a> {
         if !self.still_allowed() {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
+        self.send_checked(path, method, headers, body, deadline)
+    }
+
+    fn send_checked(
+        &self,
+        path: &str,
+        method: &str,
+        headers: &str,
+        body: &[u8],
+        deadline: Option<Deadline>,
+    ) -> io::Result<(u32, Value)> {
         let (status, data) = self
             .host()?
             .bytes(
@@ -372,7 +495,11 @@ impl<'a> Upload<'a> {
             }
             changes.extend([Change::Ack(false), Change::Cursor(0)]);
         }
-        journal.record(changes)?;
+        if journal.session_host().is_none() {
+            journal.record_session(changes, Some(host_binding(self.host()?)))?;
+        } else {
+            journal.record(changes)?;
+        }
         if !journal.acknowledged() {
             let headers = format!(
                 "Content-Type: audio/wav\r\nX-Piece: {}\r\n",
@@ -405,7 +532,14 @@ impl<'a> Upload<'a> {
         if (journal.done() || journal.lost())
             && let Some(id) = journal.session()
         {
-            match self.send(&format!("/v1/sessions/{id}"), "DELETE", "", &[], None) {
+            if !self.retire_allowed(journal) {
+                return if journal.host_failed() {
+                    Ok(())
+                } else {
+                    Err(io::ErrorKind::PermissionDenied.into())
+                };
+            }
+            match self.send_checked(&format!("/v1/sessions/{id}"), "DELETE", "", &[], None) {
                 Ok((204, _)) => {}
                 // Keep the session receipt for cleanup on a later poll.
                 _ if journal.host_failed() => return Ok(()),
@@ -416,7 +550,7 @@ impl<'a> Upload<'a> {
             if journal.lost() {
                 changes.extend([Change::Ack(false), Change::Cursor(0), Change::NewSession]);
             }
-            journal.record(changes)?;
+            journal.record_session(changes, None)?;
         }
         Ok(())
     }
