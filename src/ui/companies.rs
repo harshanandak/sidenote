@@ -130,6 +130,10 @@ impl CompanyUi {
         self.editing && self.form_text() != self.opened_with
     }
 
+    fn archived_draft_open(&self) -> bool {
+        self.selected.is_none() && self.edit_org.is_some() && self.form_edited()
+    }
+
     fn show_form(&mut self, form: FormText) {
         self.name = TextEdit::new(form.name);
         self.domains = TextEdit::new(form.domains);
@@ -734,7 +738,7 @@ impl State {
         }
     }
     pub fn open_company(&mut self, id: Option<String>) {
-        if !self.config.features.people {
+        if !self.config.features.people || self.companies.archived_draft_open() {
             return;
         }
         self.go_home();
@@ -785,6 +789,7 @@ impl State {
             }
         }
         if let Some(id) = &self.companies.selected
+            && self.orgs.problems.is_empty()
             && !self.orgs.orgs.contains_key(&self.orgs.resolve_org_id(id).0)
         {
             self.show_company(None);
@@ -876,16 +881,28 @@ impl State {
         self.nav_done();
     }
     pub(super) fn resolve_selected_org(&mut self) {
-        let resolved = self
-            .companies
-            .selected
-            .as_deref()
-            .map(|id| self.orgs.resolve_org_id(id).0);
-        if let Some(id) = resolved
-            && self.orgs.orgs.contains_key(&id)
-        {
-            self.companies.selected = Some(id);
+        let Some(selected) = self.companies.selected.as_deref() else {
+            return;
+        };
+        let id = self.orgs.resolve_org_id(selected).0;
+        let Some(org) = self.orgs.orgs.get(&id) else {
+            return;
+        };
+        if !org.data.archived && id == selected {
+            return;
         }
+        let from = self.question_owner();
+        self.companies.selected = (!org.data.archived).then_some(id);
+        if self.companies.selected.is_none() {
+            self.companies.merging = false;
+            self.companies.merge_into = None;
+            if self.companies.form_edited() {
+                self.companies.notice = Some("This company was archived while you were editing. Copy your changes before closing the editor.".into());
+            } else {
+                self.companies.editing = false;
+            }
+        }
+        self.switch_question_draft(from, self.question_owner());
     }
     pub fn edit_company(&mut self) {
         self.resolve_selected_org();
@@ -913,7 +930,7 @@ impl State {
     fn resume_company_form(&mut self) -> bool {
         self.resolve_selected_org();
         let c = &mut self.companies;
-        (c.edit_org == c.selected && c.form_edited()) || c.restore_form()
+        c.form_edited() || c.restore_form()
     }
     /// The unsaved form to ask about before closing: the one on screen, else one kept for a
     /// company that can still be opened. Leaves out a form that is being saved.
@@ -1817,7 +1834,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             None,
             vec![
                 button("Add company", "company-add", p)
-                    .button_disabled(s.org_save_blocked())
+                    .button_disabled(s.org_save_blocked() || s.companies.archived_draft_open())
                     .on_press(State::press_add_company),
             ],
             p,
@@ -1894,7 +1911,10 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                         cards::row_shell()
                             .child(cards::icon_tile(&icons::BUILDING_2, p))
                             .child(cards::copy(
-                                roles::NAME.wrap(&org.name, p.ink).max_lines(2),
+                                roles::NAME
+                                    .wrap(&org.name, p.ink)
+                                    .max_lines(2)
+                                    .help_when_truncated(&org.name),
                                 &sub,
                                 p,
                             )),
@@ -1925,7 +1945,10 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     ));
     let data = org_query(s, cid, &s.meetings, &s.tasks.all);
     doc = doc.child(screen_header(
-        rune::text(&c.name).key("company-title").max_lines(2),
+        rune::text(&c.name)
+            .key("company-title")
+            .max_lines(2)
+            .help_when_truncated(&c.name),
         Some(roles::META.wrap(
             format!(
                     "{} people \u{b7} {} meetings \u{b7} Last seen {} \u{b7} {} open",
@@ -3028,6 +3051,54 @@ mod tests {
     }
 
     #[test]
+    fn reload_drops_archived_selection_but_keeps_an_unsaved_editor() {
+        for editing in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let store = core::TaskStore::new(root.path().to_path_buf());
+            store.update_org("elm", |o| o.name = "Elm".into()).unwrap();
+            store
+                .update_org("contoso", |o| o.name = "Contoso".into())
+                .unwrap();
+            let mut rt = directory(root.path());
+            rt.update(|s, _| {
+                s.show_company(Some("elm".into()));
+                assert_eq!(s.companies.selected.as_deref(), Some("elm"));
+                if editing {
+                    s.edit_company();
+                    s.companies.notes = TextEdit::new("Unsent notes");
+                }
+            });
+            store.update_org("elm", |o| o.archived = true).unwrap();
+            rt.update(|s, _| s.reload_orgs());
+            rt.frame(0.0);
+            assert!(rt.state.companies.selected.is_none());
+            assert!(rt.find("company-title").is_none());
+            assert_eq!(rt.state.companies.editing, editing);
+            if editing {
+                assert_eq!(rt.state.companies.notes.text, "Unsent notes");
+                assert!(
+                    rt.state
+                        .companies
+                        .notice
+                        .as_deref()
+                        .unwrap()
+                        .contains("archived")
+                );
+                tap(&mut rt, "company-add");
+                assert!(rt.state.companies.editing);
+                assert_eq!(rt.state.companies.notes.text, "Unsent notes");
+                rt.update(|s, _| s.open_company(Some("contoso".into())));
+                assert!(rt.state.companies.editing);
+                assert_eq!(rt.state.companies.edit_org.as_deref(), Some("elm"));
+                assert_eq!(rt.state.companies.notes.text, "Unsent notes");
+                rt.update(|s, _| s.save_org());
+                assert_eq!(rt.state.companies.notice.as_deref(), Some(COMPANY_CHANGED));
+                assert_eq!(rt.state.companies.notes.text, "Unsent notes");
+            }
+        }
+    }
+
+    #[test]
     fn a_merged_company_keeps_its_stray_legal_form_free() {
         let mut gone = org("PT Contoso", &[]);
         gone.aliases = vec!["P.T.".into(), "Contoso Asia".into()];
@@ -3083,6 +3154,27 @@ mod tests {
     }
 
     #[test]
+    fn retry_after_failed_catalog_read_preserves_open_drafts() {
+        let root = tempfile::tempdir().unwrap();
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        store.update_org("elm", |o| o.name = "Elm".into()).unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            s.show_company(Some("elm".into()));
+            s.edit_company();
+            s.companies.notes = TextEdit::new("Unsent notes");
+            s.question = TextEdit::new("Unsent question");
+        });
+        refresh_catalog(&mut rt, None);
+        tap(&mut rt, "company-read-retry");
+        deliver_company_read(&mut rt, root.path());
+        assert!(!rt.state.companies.read_error);
+        assert!(rt.state.companies.editing);
+        assert_eq!(rt.state.companies.notes.text, "Unsent notes");
+        assert_eq!(rt.state.question.text, "Unsent question");
+    }
+
+    #[test]
     fn retry_company_read_reconciles_selected_company_after_on_disk_merge() {
         let root = tempfile::tempdir().unwrap();
         let store = core::TaskStore::new(root.path().to_path_buf());
@@ -3099,7 +3191,10 @@ mod tests {
         rt.update(|s, _| {
             s.orgs = store.orgs_snapshot().unwrap();
             s.companies.open = true;
-            s.companies.selected = Some("gone".into());
+            s.show_company(Some("keep".into()));
+            s.question = TextEdit::new("Keep question");
+            s.show_company(Some("gone".into()));
+            s.question = TextEdit::new("Gone question");
         });
         store.merge_orgs("gone", "keep").unwrap();
         rt.update(|s, _| s.retry_company_read());
@@ -3112,6 +3207,7 @@ mod tests {
             });
             assert_eq!(s.companies.selected.as_deref(), Some("keep"));
             assert_eq!(s.ask_key(), core::company_ask_key("keep"));
+            assert_eq!(s.question.text, "Keep question");
             s.companies.merging = true;
         });
         rt.frame(0.0);
