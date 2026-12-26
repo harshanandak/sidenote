@@ -721,6 +721,10 @@ jobs:
         run: |
           cargo clippy --workspace --locked --all-targets --features asr-runtime -- -D warnings
           cargo clippy --workspace --locked --all-targets --features dev,asr-runtime -- -D warnings
+      - name: Compile the Windows recorder readiness proof
+        if: "!cancelled() && steps.cargo-cache.outcome == 'success' && contains(matrix.entry.parts, 'checks')"
+        shell: bash
+        run: cargo clippy --locked -p sidenote --all-targets --features recorder-ready-proof -- -D warnings
       - name: Clippy and test the native recorder on Windows GNU
         if: "!cancelled() && steps.cargo-cache.outcome == 'success' && contains(matrix.entry.parts, 'checks')"
         shell: bash

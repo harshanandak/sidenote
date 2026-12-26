@@ -163,9 +163,10 @@ pub(super) fn run() {
         "lock_missing",
         "lock_check_failed",
     ] {
-        assert!(log.contains(&format!(
+        let entry = format!(
             "listener readiness reason={reason} role=ui pid={}",
             std::process::id()
-        )));
+        );
+        assert!(log.contains(&entry));
     }
 }
