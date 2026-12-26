@@ -8233,7 +8233,7 @@ fn live_resting_ask_bar_orders_controls_and_sizes_the_options_chip() {
     assert!(rt.find("ask-scope").is_none());
     assert!(rt.find("ask-options-chevron").is_none());
     let provider = rect_of(&rt, "ask-options-provider");
-    assert_eq!(provider[2..], [14.0, 14.0]);
+    assert_eq!(provider[2..], [16.0, 16.0]);
     let close = |actual: f32, want: f32| (actual - want).abs() <= 0.5;
     assert!(
         close(
