@@ -1,7 +1,7 @@
 //! A meeting's project, shown as a chip on its home row and under its title. The pipeline's
 //! guess (from `tasks.json`) shows as a suggestion until the owner accepts or changes it.
 //! Both write the same per-task overrides the Tasks view writes, in one file write.
-use super::{State, icons, roles, theme::Palette, widgets::pressable};
+use super::{State, roles, theme::Palette, widgets::pressable};
 use crate::ui::kit::line_input::LineInput;
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row};
 use rune_kit::{Kit, Menu, MenuItem, Placement, TextInput};
@@ -346,14 +346,12 @@ fn chip_with(
     };
     let trigger_row = row()
         .gap(4.0)
-        .children(quiet.then(|| icons::draw(&icons::FOLDER, 13.0, p.soft).a11y_hidden()))
+
         .items_center()
         .child(
-            roles::META
-                .medium()
-                .line(
+            (if quiet {roles::COMPACT_SECTION.regular()} else {roles::META.medium()}).line(
                     display_name.unwrap_or_else(|| "Add to project".into()),
-                    if mp.name.is_some() { name_ink } else { p.faint },
+                    if quiet {p.body} else if mp.name.is_some() { name_ink } else { p.faint },
                 )
                 .max_w(190.0),
         )
@@ -375,11 +373,10 @@ fn chip_with(
         trigger
             .key(format!("meeting-project-{id}"))
             .h(20.0)
-            .px(6.0)
+            .px(0.0)
             .py(0.0)
             .radius(crate::ui::kit::tokens::corner(6.0))
-            .fill(p.chip)
-            .hover(p.sel)
+            .hover(p.chip)
             .focus_ring(2.0, 1.0, p.accent)
     } else {
         trigger
@@ -440,9 +437,9 @@ fn chip_with(
             12.0
         }))
         .child(menu.shrink());
-    if guessed {
+    if guessed && !quiet {
         wrap = wrap
-            .border(1.0, if quiet { p.mark } else { p.line })
+            .border(1.0, p.line)
             .border_dash(4.0, 3.0);
     } else if !quiet {
         wrap = wrap.border(1.0, p.line);
