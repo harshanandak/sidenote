@@ -98,6 +98,9 @@ pub(crate) struct Collector {
     worker: Option<std::thread::JoinHandle<()>>,
     #[cfg(windows)]
     uploader: Option<std::thread::JoinHandle<()>>,
+    /// With uploads off, finished sessions are looked for only now and then.
+    #[cfg(windows)]
+    next_cleanup: Option<std::time::Instant>,
 }
 impl Collector {
     pub(crate) fn new(state: &Path) -> Self {
@@ -119,6 +122,8 @@ impl Collector {
             worker: None,
             #[cfg(windows)]
             uploader: None,
+            #[cfg(windows)]
+            next_cleanup: None,
         }
     }
     pub(crate) fn tick(&mut self, status: &Value, enabled: bool) -> io::Result<()> {
@@ -349,6 +354,11 @@ impl Collector {
             .expect("collector data root")
             .to_owned();
         if cleanup {
+            let now = std::time::Instant::now();
+            if self.next_cleanup.is_some_and(|at| now < at) {
+                return false;
+            }
+            self.next_cleanup = Some(now + std::time::Duration::from_secs(300));
             let uploads = data.join("local/speech-uploads");
             if uploads.is_dir() {
                 self.uploader = std::thread::Builder::new()
@@ -367,6 +377,7 @@ impl Collector {
             }
             return false;
         }
+        self.next_cleanup = None;
         if folders(&self.root).is_empty() {
             return true;
         }
