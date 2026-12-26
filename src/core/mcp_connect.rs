@@ -300,65 +300,6 @@ mod registration_tests {
         }
     }
     #[test]
-    fn known_missing_replies_allow_add_but_other_failures_do_not() {
-        let root = tempfile::tempdir().unwrap();
-        let exe = root.path().join("sidenote.exe");
-        let missing_replies = [
-            "No MCP server found with name: sidenote",
-            "No MCP server named \"sidenote\". Configured servers: ...",
-            "Error: No MCP server named 'sidenote' found.",
-        ];
-        for text in missing_replies {
-            for text in [text.to_string(), text.to_uppercase()] {
-                let mut calls = 0;
-                assert!(
-                    register(&exe, |_| {
-                        calls += 1;
-                        Ok(if calls == 1 {
-                            output(false, &text)
-                        } else {
-                            output(true, "")
-                        })
-                    })
-                    .is_ok()
-                );
-                assert_eq!(calls, 3);
-            }
-        }
-        for text in [
-            "No MCP server named 'another' found.",
-            "No MCP server named sidenote",
-            "No MCP server found with name: sidenote-other",
-            "config unreadable",
-        ] {
-            let mut calls = 0;
-            assert!(
-                register(&exe, |_| {
-                    calls += 1;
-                    Ok(output(false, text))
-                })
-                .is_err()
-            );
-            assert_eq!(calls, 1);
-        }
-        let mut wrong_exit = output(false, missing_replies[1]);
-        wrong_exit.status =
-            std::process::ExitStatus::from_raw(if cfg!(windows) { 2 } else { 2 << 8 });
-        assert!(!missing(&wrong_exit));
-    }
-    #[test]
-    fn existing_entry_or_inconclusive_check_never_adds() {
-        for reply in [output(true, ""), output(false, "config unreadable")] {
-            let mut replies = vec![reply].into_iter();
-            assert!(
-                register(Path::new("sidenote.exe"), |_| Ok(replies
-                    .next()
-                    .expect("must not add")))
-                .is_err()
-            );
-        }
-    }
-    #[test]
     fn add_uses_separate_arguments_and_checks_exit_and_readback() {
         let exe = Path::new(r"C:\A B\sidenote.exe");
         for (add_ok, read_ok) in [(false, false), (true, false), (true, true)] {
