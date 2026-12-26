@@ -433,6 +433,16 @@ fn failed_resume_keeps_the_recorded_part_paused() {
     assert_eq!(record.parts.len(), 1);
 }
 
+pub(super) fn log_messages() -> Vec<String> {
+    let log = std::fs::read_to_string(sidenote::core::log_path()).unwrap_or_default();
+    log.lines()
+        .filter_map(|line| {
+            line.split_once(" listener: ")
+                .map(|(_, message)| message.to_owned())
+        })
+        .collect()
+}
+
 #[test]
 fn refused_close_save_failure_log_contains_only_route_and_kind() {
     if isolated_api_test("refused_close_save_failure_log_contains_only_route_and_kind") {
@@ -454,11 +464,7 @@ fn refused_close_save_failure_log_contains_only_route_and_kind() {
         )
         .is_err()
     );
-    let log = std::fs::read_to_string(sidenote::core::log_path()).unwrap_or_default();
-    let messages: Vec<_> = log
-        .lines()
-        .filter_map(|line| line.split_once(" listener: ").map(|(_, message)| message))
-        .collect();
+    let messages = log_messages();
     assert_eq!(
         messages,
         [

@@ -31,6 +31,7 @@ fn failed_start_waiting_for_reply(state: &mut State) -> u64 {
     let (recording, meeting) = pending_start(state);
     let sequence = u64::MAX;
     state.hex.start_command = Some(StartCommand {
+        resume: false,
         sequence,
         action: None,
         recording: Some(recording),
@@ -88,6 +89,7 @@ fn accepted_start_does_not_count_in_flight_idle_as_terminal() {
         resolved: None,
     });
     state.hex.start_command = Some(StartCommand {
+        resume: false,
         sequence: 1,
         action: None,
         recording: Some(recording),

@@ -234,6 +234,7 @@ fn local_pause_and_in_flight_resume_keep_their_own_outcomes() {
     });
     state.hex.record_busy = true;
     state.hex.start_command = Some(StartCommand {
+        resume: false,
         sequence: 1,
         action: None,
         meeting: Some(FIRST.into()),

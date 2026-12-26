@@ -71,11 +71,22 @@ fn setup(
 }
 
 #[test]
+fn default_test_state_starts_no_installation_check() {
+    let mut state = State::new();
+    assert_eq!(state.hex.installation, Installation::Incomplete);
+    assert!(!state.hex.install_check_pending);
+    state.hex_refresh_installation();
+    assert!(!state.hex.install_check_pending);
+}
+
+#[test]
 fn startup_verifier_does_not_block_construction_and_publishes_to_ui() {
     use crate::ui::Event::Hex;
     use Installation::Missing;
     use std::sync::mpsc::{self, TryRecvError::Empty};
 
+    let root = tempfile::tempdir().unwrap();
+    let previous = hex::SKIP_INSTALL_DETECT.replace(false);
     let mut state = State::new();
     state.hex.settings_status_pending = true;
     let wait = Duration::from_secs(2);
@@ -92,10 +103,12 @@ fn startup_verifier_does_not_block_construction_and_publishes_to_ui() {
     state.hex_check_installation(move || {
         entered.send(()).unwrap();
         wait_for_release.recv_timeout(wait).unwrap();
+        assert!(!root.path().join("current-version").exists());
         (Installation::Missing, None)
     });
     wait_for_entry.recv_timeout(wait).unwrap();
     assert_eq!(HexState::default().installation, Installation::Checking);
+    hex::SKIP_INSTALL_DETECT.set(previous);
     assert_eq!(state.hex.installation, Installation::Checking);
     assert!(state.hex.install_busy());
     assert!(!state.hex_needs_install());
@@ -721,6 +734,7 @@ fn native_confirmed_start_binds_without_the_hex_cap() {
     let recording = live.recording_id;
     state.live = Some(live);
     let command = super::super::StartCommand {
+        resume: false,
         sequence: 1,
         action: None,
         recording: Some(recording),
@@ -1035,6 +1049,7 @@ fn native_recording_confirms_the_live_start_without_hex_status() {
 /// A native backend stub whose pause and resume are scoped to the active id,
 /// recording every call so the UI wiring can prove the id it sent.
 struct NativeControlStub {
+    resume_error: Mutex<Option<sidenote_recorder::RecorderError>>,
     status: std::sync::Mutex<sidenote_recorder::RecorderStatus>,
     paused: std::sync::Mutex<bool>,
     calls: std::sync::Mutex<Vec<(bool, String)>>,
@@ -1129,6 +1144,9 @@ impl sidenote_recorder::RecorderBackend for NativeControlStub {
         if self.active_id().as_deref() != Some(id.as_str()) {
             return Err(sidenote_recorder::RecorderError::NotRecording);
         }
+        if let Some(error) = self.resume_error.lock().unwrap().take() {
+            return Err(error);
+        }
         self.calls
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -1172,6 +1190,7 @@ fn native_control_stub(
     status: sidenote_recorder::RecorderStatus,
 ) -> std::sync::Arc<NativeControlStub> {
     std::sync::Arc::new(NativeControlStub {
+        resume_error: Mutex::new(None),
         status: std::sync::Mutex::new(status),
         paused: std::sync::Mutex::new(false),
         calls: std::sync::Mutex::new(Vec::new()),
@@ -1290,6 +1309,108 @@ fn native_watcher_publishes_live_status_without_hex() {
     );
 }
 
+fn resume_stages() -> Vec<String> {
+    super::stop_tests::log_messages()
+        .iter()
+        .filter_map(|line| line.strip_prefix("recorder resume stage="))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn resume_logs_one_content_free_result_per_command() {
+    use super::super::{RecordCommand, StartCommand, StartFailure, StartOutcome};
+    let _scoped = crate::test_paths::scoped();
+    let (mut state, _) = setup([], false);
+    let private = "/private/Maple/Linden notes";
+    let mut expected = Vec::new();
+    for (outcome, stage) in [
+        (Some(StartOutcome::Accepted), "command_accepted"),
+        (
+            Some(StartOutcome::AcceptedConfirmed(private.into())),
+            "command_accepted",
+        ),
+        (Some(StartOutcome::Unchanged), "command_unchanged"),
+        (
+            Some(StartOutcome::Failed {
+                kind: StartFailure::Busy,
+                error: HexError::Failed {
+                    code: Some(private.into()),
+                    stderr_summary: private,
+                },
+            }),
+            "command_refused:busy",
+        ),
+        (
+            Some(StartOutcome::Failed {
+                kind: StartFailure::Timeout,
+                error: HexError::Timeout,
+            }),
+            "command_failed:timeout",
+        ),
+        (None, "command_failed:dispatch"),
+    ] {
+        let sequence = expected.len() as u64 + 1;
+        state.hex.start_command = Some(StartCommand {
+            resume: true,
+            sequence,
+            action: None,
+            recording: Some(7),
+            meeting: Some(private.into()),
+            retired: false,
+        });
+        state.hex_apply(match outcome {
+            Some(outcome) => Msg::StartDone(sequence, outcome),
+            None => Msg::RecordDispatchFailed(RecordCommand::Start(sequence)),
+        });
+        state.hex_apply(Msg::StartDone(sequence, StartOutcome::Accepted));
+        expected.push(stage);
+        assert_eq!(resume_stages(), expected);
+    }
+    let live = crate::ui::live::Live::scene(crate::ui::live::Phase::Starting, None);
+    state.hex.start_command = Some(StartCommand {
+        resume: true,
+        sequence: 10,
+        action: None,
+        recording: Some(live.recording_id),
+        meeting: Some(private.into()),
+        retired: false,
+    });
+    state.live = Some(live);
+    state.hex_detach_start_command();
+    state.hex_apply(Msg::StartDone(10, StartOutcome::Accepted));
+    expected.push("command_failed:no_reply");
+    assert_eq!(resume_stages(), expected);
+    assert!(
+        super::stop_tests::log_messages()
+            .iter()
+            .all(|line| !line.contains(private))
+    );
+}
+
+#[test]
+fn native_resume_logs_only_the_failure_category() {
+    use sidenote_recorder::RecorderError;
+    let _scoped = crate::test_paths::scoped();
+    let stub = native_control_stub(sidenote_recorder::RecorderStatus::Recording {
+        id: native_id(),
+        started_at_ms: 1_765_262_400_000,
+    });
+    let (mut state, _) = setup([], false);
+    state.hex.native_recorder = Some(stub.clone());
+    state.native_pause_recording();
+    *stub.resume_error.lock().unwrap() = Some(RecorderError::Unsupported);
+    state.native_resume_recording();
+    *stub.resume_error.lock().unwrap() =
+        Some(RecorderError::Device("/private/Maple/Linden notes".into()));
+    state.native_resume_recording();
+    assert_eq!(
+        resume_stages(),
+        ["command_refused:unsupported", "command_failed:device"]
+    );
+    assert!(state.native_paused());
+}
+
 #[test]
 fn native_pause_and_resume_are_scoped_to_the_recording_id() {
     crate::test_paths::isolate();
@@ -1323,6 +1444,7 @@ fn native_pause_and_resume_are_scoped_to_the_recording_id() {
     assert_eq!(stub.calls().len(), 1, "the wrong id reached no pause");
 
     state.meeting_resume();
+    assert_eq!(resume_stages(), ["command_accepted"]);
     assert_eq!(
         stub.calls(),
         vec![
@@ -1657,6 +1779,7 @@ fn resume_starts_built_in_recording_with_hex_absent() {
         let event = state.events_rx.recv_timeout(left).unwrap();
         state.apply_event(event);
     }
+    assert_eq!(resume_stages(), ["command_accepted"]);
     assert_eq!(
         stub.starts
             .lock()
