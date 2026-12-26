@@ -3700,7 +3700,11 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
         let person = matches!(event, Event::Refreshed(_))
             .then(|| s.people.detail.clone())
             .flatten();
+        let annotations = matches!(event, Event::Annotations(_));
         s.apply_event(event);
+        if annotations {
+            annotations::leave_removed_row(s, tx);
+        }
         if let Some(id) = person
             && s.people.detail.is_none()
         {
