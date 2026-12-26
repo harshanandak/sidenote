@@ -616,6 +616,7 @@ pub fn scan_v2_pins(root: &Path) -> io::Result<BTreeMap<String, String>> {
 /// Opts this installation into a new unique workspace UUID with a signed roster and protected key.
 pub fn enroll(root: &Path) -> io::Result<Id<Workspace>> {
     let settings = DeviceSettings::load_in(root)?;
+    super::sync_state::recover_legacy_imports(root, &settings.id)?;
     let _lock = trust_lock(root)?;
     if is_enrolled(root)? {
         return Err(invalid("Workspace trust is already enrolled"));
@@ -784,12 +785,13 @@ fn reject_incompatible_local_state(
 
 /// Verifies an incoming pairing invite and produces a signed join request for this device.
 pub fn prepare_join_request(root: &Path, invite: &PairingInvite) -> io::Result<JoinRequest> {
+    let roster = verify_invite(invite)?;
+    let settings = DeviceSettings::load_in(root)?;
+    super::sync_state::recover_legacy_imports(root, &settings.id)?;
     let _lock = trust_lock(root)?;
     if is_enrolled(root)? {
         return Err(invalid("Already enrolled in a workspace"));
     }
-    let roster = verify_invite(invite)?;
-    let settings = DeviceSettings::load_in(root)?;
     reject_incompatible_local_state(root, &settings.id, &roster)?;
     let pending = root.join(PENDING_IDENTITY);
     let identity = if pending.try_exists()? {
@@ -891,12 +893,13 @@ pub fn accept_pairing_grant(
     invite: &PairingInvite,
     grant: &PairingGrant,
 ) -> io::Result<Id<Workspace>> {
+    let _ = verify_invite(invite)?;
+    let settings = DeviceSettings::load_in(root)?;
+    super::sync_state::recover_legacy_imports(root, &settings.id)?;
     let _lock = trust_lock(root)?;
     if is_enrolled(root)? {
         return Err(invalid("Already enrolled in a workspace"));
     }
-    let _ = verify_invite(invite)?;
-    let settings = DeviceSettings::load_in(root)?;
     let pending = root.join(PENDING_IDENTITY);
     let protected = store_io::read_bounded(&pending, MAX_IDENTITY_BYTES)
         .map_err(|_| invalid("Pending pairing identity is missing"))?;
