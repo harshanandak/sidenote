@@ -52,12 +52,13 @@ pub(in crate::ui) fn new_button(s: &State, p: Palette, narrow: bool) -> El {
     if s.can_start_annotation() {
         b.help("Record your screen while you draw and talk in Hex")
             .on_press(|s: &mut State| s.start_annotation())
-    } else if s.mark_screen().is_some() {
-        b.dim(0.5)
-            .help("Hex is already recording or saving the screen.")
-            .disabled(true)
     } else {
-        b.dim(0.5).help("Hex is not answering or Annotate is unavailable. Open Hex and refresh Annotations.").disabled(true)
+        let reason = if s.mark_screen().is_some() {
+            "Hex is already recording or saving the screen."
+        } else {
+            "Hex is not answering or Annotate is unavailable. Open Hex and refresh Annotations."
+        };
+        b.help(reason).button_disabled(true)
     }
 }
 const CAPTURE_POLL: Duration = Duration::from_secs(1);
