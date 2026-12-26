@@ -58,7 +58,7 @@ pub(super) fn configure(app: rune::App<State>) -> rune::App<State> {
     .on_ready(|_| note_shown())
 }
 
-fn note_shown() {
+pub(super) fn note_shown() {
     if cfg!(not(windows)) || super::hex::window_shown() {
         super::startup::observe(super::startup::WINDOW_SHOWN, std::time::Instant::now());
     }

@@ -5,6 +5,14 @@ use std::io;
 pub mod startup;
 use startup::probe;
 
+pub fn start_interactive(process_started: std::time::Instant, headless: bool) -> bool {
+    if headless || probe::active() {
+        return false;
+    }
+    startup::start(process_started);
+    true
+}
+
 pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     if crate::service::role() != crate::service::DeviceRole::Full {
         eprintln!("UNAVAILABLE_ON_PLATFORM");
@@ -73,8 +81,7 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
         }
     };
     probe::mark(probe::Stage::LocksAcquired, std::time::Instant::now);
-    if !headless && !probe::active() {
-        startup::start(process_started);
+    if start_interactive(process_started, headless) {
         let pass = crate::recorder::RecoveryPass::begin();
         let _ = std::thread::Builder::new()
             .name("meeting-recovery".into())
@@ -105,6 +112,7 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     crate::recorder::cancel_speaker_passes(std::time::Duration::from_secs(3));
     // Stop Ask and Memory helpers before exiting so their processes and scratch folders go with them.
     crate::core::ask::cancel_all(std::time::Duration::from_secs(3));
+    startup::flush();
     std::process::exit(0);
 }
 

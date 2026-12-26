@@ -2,6 +2,7 @@ use std::{
     io,
     sync::{
         Mutex,
+        atomic::{AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     thread::{self, JoinHandle},
@@ -43,16 +44,47 @@ const STAGE_COUNT: usize = 26;
 static LOG: Mutex<Option<Log>> = Mutex::new(None);
 static INPUT_AFTER: Mutex<Option<Instant>> = Mutex::new(None);
 
+const DIAGNOSTIC_CAPACITY: usize = 64;
+static PENDING: AtomicUsize = AtomicUsize::new(0);
+
+enum Entry {
+    Stage(String),
+    Flush(mpsc::Sender<()>),
+    Diagnostic(Option<std::path::PathBuf>, String),
+}
+
+thread_local! {
+    static WINDOW_WRITER: std::cell::OnceCell<SyncSender<Entry>> = const { std::cell::OnceCell::new() };
+}
+
+pub(crate) fn on_window_thread() -> bool {
+    WINDOW_WRITER.with(|writer| writer.get().is_some())
+}
+
+pub(crate) fn enqueue(path: Option<std::path::PathBuf>, line: String) -> io::Result<()> {
+    WINDOW_WRITER.with(|writer| {
+        let writer = writer.get().ok_or(io::ErrorKind::NotConnected)?;
+        if PENDING.fetch_add(1, Ordering::Relaxed) >= DIAGNOSTIC_CAPACITY
+            || writer.try_send(Entry::Diagnostic(path, line)).is_err()
+        {
+            PENDING.fetch_sub(1, Ordering::Relaxed);
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
+    })
+}
+
 struct Log {
     started: Instant,
     seen: u64,
-    lines: SyncSender<String>,
+    lines: SyncSender<Entry>,
 }
 
 pub fn start(started: Instant) {
     let mut log = LOG.lock().unwrap();
     log.get_or_insert_with(|| {
         let (log, lines) = Log::new(started);
+        let _ = WINDOW_WRITER.with(|writer| writer.set(log.lines.clone()));
         let _ = spawn_writer(lines, crate::listener::log_process);
         log
     })
@@ -87,8 +119,8 @@ pub fn input(at: Instant) {
 }
 
 impl Log {
-    fn new(started: Instant) -> (Self, Receiver<String>) {
-        let (lines, receiver) = mpsc::sync_channel(STAGE_COUNT);
+    fn new(started: Instant) -> (Self, Receiver<Entry>) {
+        let (lines, receiver) = mpsc::sync_channel(STAGE_COUNT + DIAGNOSTIC_CAPACITY + 1);
         (
             Self {
                 started,
@@ -111,22 +143,49 @@ impl Log {
         if self.seen & bit == 0 {
             self.seen |= bit;
             let elapsed = at.saturating_duration_since(self.started).as_millis();
-            let _ = self
-                .lines
-                .try_send(format!("startup stage={name} elapsed_ms={elapsed}{suffix}"));
+            let _ = self.lines.try_send(Entry::Stage(format!(
+                "startup stage={name} elapsed_ms={elapsed}{suffix}"
+            )));
         }
     }
 }
 
+pub(crate) fn flush() {
+    let lines = LOG.lock().unwrap().as_ref().map(|log| log.lines.clone());
+    if let Some(lines) = lines {
+        flush_with(&lines, std::time::Duration::from_secs(1));
+    }
+}
+
+fn flush_with(lines: &SyncSender<Entry>, timeout: std::time::Duration) {
+    let (done, wait) = mpsc::channel();
+    if lines.try_send(Entry::Flush(done)).is_ok() {
+        let _ = wait.recv_timeout(timeout);
+    }
+}
+
 fn spawn_writer(
-    lines: Receiver<String>,
+    lines: Receiver<Entry>,
     mut append: impl FnMut(&str) + Send + 'static,
 ) -> io::Result<JoinHandle<()>> {
     thread::Builder::new()
         .name("startup-log".into())
         .spawn(move || {
             for line in lines {
-                append(&line);
+                match line {
+                    Entry::Stage(line) => append(&line),
+                    Entry::Flush(done) => {
+                        let _ = done.send(());
+                    }
+                    Entry::Diagnostic(path, line) => {
+                        PENDING.fetch_sub(1, Ordering::Relaxed);
+                        if let Some(path) = path {
+                            let _ = crate::core::app_log::append(&path, line.as_bytes());
+                        } else {
+                            crate::listener::log(&line);
+                        }
+                    }
+                }
             }
         })
 }
@@ -135,6 +194,43 @@ fn spawn_writer(
 mod tests {
     use super::*;
     use std::{fs, time::Duration};
+
+    #[test]
+    fn flush_waits_for_queued_diagnostic() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("sidenote.log");
+        let (log, lines) = Log::new(Instant::now());
+        let writer = spawn_writer(lines, |_| unreachable!()).unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                assert!(WINDOW_WRITER.with(|w| w.set(log.lines.clone())).is_ok());
+                enqueue(Some(path.clone()), "queued\n".into()).unwrap();
+                flush_with(&log.lines, Duration::from_secs(1));
+                assert_eq!(fs::read_to_string(&path).unwrap(), "queued\n");
+            });
+        });
+        drop(log);
+        writer.join().unwrap();
+    }
+
+    #[test]
+    fn flush_times_out_when_writer_is_stuck() {
+        let (mut log, lines) = Log::new(Instant::now());
+        let (release, blocked) = mpsc::channel();
+        let writer = spawn_writer(lines, move |_| {
+            let _ = blocked.recv_timeout(Duration::from_secs(5));
+        })
+        .unwrap();
+        log.submit(PROCESS_START, Instant::now());
+        let started = Instant::now();
+        let timeout = Duration::from_millis(50);
+        flush_with(&log.lines, timeout);
+        let elapsed = started.elapsed();
+        release.send(()).unwrap();
+        drop(log);
+        writer.join().unwrap();
+        assert!(elapsed >= timeout && elapsed < Duration::from_secs(1));
+    }
 
     #[test]
     fn startup_log_writes_each_stage_once_in_order() {
