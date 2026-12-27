@@ -281,8 +281,28 @@ impl Store {
     ) -> io::Result<Vec<(Vec<String>, String)>> {
         Ok(sync_state::settle_versions(&self.root, store)?
             .into_iter()
-            .filter(|(key, _)| prefixes.iter().any(|prefix| key.starts_with(prefix)))
+            .filter(|(key, _)| {
+                prefixes.iter().any(|prefix| {
+                    if store == super::summary_edits::FILE {
+                        super::summary_edits::key_in_scope(key, prefix)
+                    } else {
+                        key.starts_with(prefix)
+                    }
+                })
+            })
             .collect())
+    }
+    /// The summary edits a replacement was agreed against, so recovery refuses if they change.
+    /// Read it before checking consent, so an edit arriving in between is refused too.
+    /// Undo ignores it: a later summary edit says nothing about the task being undone.
+    fn edit_guard(&self, meeting: &str) -> io::Result<Guard> {
+        let store = super::summary_edits::FILE.to_string();
+        let prefixes = vec![super::summary_edits::key_scope(meeting)];
+        Ok(Guard {
+            versions: self.versions(&store, &prefixes)?,
+            store,
+            prefixes,
+        })
     }
     fn project_source(&self, meeting: &str) -> io::Result<Option<Value>> {
         Ok(self
@@ -524,6 +544,26 @@ impl Store {
         summary: &Value,
         create_only: bool,
     ) -> io::Result<Option<Publication>> {
+        self.publish_summary_inner(meeting, summary, create_only, None, false)
+    }
+
+    pub(super) fn publish_replaced_summary(
+        &self,
+        meeting: &str,
+        summary: &Value,
+        edit_consent: Option<&str>,
+    ) -> io::Result<Option<Publication>> {
+        self.publish_summary_inner(meeting, summary, false, edit_consent, true)
+    }
+
+    fn publish_summary_inner(
+        &self,
+        meeting: &str,
+        summary: &Value,
+        create_only: bool,
+        edit_consent: Option<&str>,
+        check_edits: bool,
+    ) -> io::Result<Option<Publication>> {
         let _lock = self.lock()?;
         super::DeviceSettings::load_in(&self.root)?;
         self.recover_locked()?;
@@ -535,6 +575,15 @@ impl Store {
         let before = self.read(&path)?;
         if create_only && before.is_some() {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+        }
+        let mut edit_guard = None;
+        if check_edits && before.is_some() {
+            edit_guard = Some(self.edit_guard(meeting)?);
+            let folder = path
+                .parent()
+                .ok_or_else(|| invalid("Missing meeting folder"))?;
+            super::summary_edits::Store::new(&self.root, folder, meeting)
+                .check_replace_consent(edit_consent)?;
         }
         let mut entries = vec![];
         for (index, task) in summary
@@ -617,6 +666,9 @@ impl Store {
                     guards: self.guards(meeting, Some((index, task)))?,
                 },
             });
+        }
+        if let Some(entry) = entries.first_mut() {
+            entry.target.guards.extend(edit_guard);
         }
         self.commit(
             Mutation {
@@ -749,11 +801,16 @@ impl Store {
         if !active[&entry.id] {
             return Err(invalid("This change has already been undone."));
         }
+        let mut entry = entry.clone();
+        entry
+            .target
+            .guards
+            .retain(|guard| guard.store != super::summary_edits::FILE);
         let path = self.source(&entry.source_meeting_id, &entry.target.file)?;
         let current = self
             .read(&path)?
             .ok_or_else(|| invalid("This item was deleted. Nothing was changed."))?;
-        if !self.guards_match(entry)? {
+        if !self.guards_match(&entry)? {
             return Err(invalid(
                 "You changed this item since Sidenote settled it. Nothing was changed.",
             ));

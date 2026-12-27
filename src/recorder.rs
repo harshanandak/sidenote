@@ -1518,6 +1518,30 @@ mod tests {
                 .is_none_or(|(path, _)| path.file_name().is_some_and(|name| name != file.name)),
             "the VAD file was selected as the speech model"
         );
+
+        let speech = crate::core::model_catalog::model("parakeet_v2").unwrap();
+        let dir = root.path().join("models").join(speech.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let receipt: Vec<_> = speech
+            .files
+            .iter()
+            .map(|f| {
+                std::fs::File::create(dir.join(f.name))
+                    .unwrap()
+                    .set_len(f.bytes)
+                    .unwrap();
+                (f.name, f.sha256, f.bytes)
+            })
+            .collect();
+        std::fs::write(
+            dir.join("installed.json"),
+            serde_json::to_vec(&receipt).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            own_gguf_model(&store),
+            Some((dir.join(speech.files[0].name), ModelKind::Parakeet))
+        );
     }
 
     #[test]

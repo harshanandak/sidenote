@@ -758,7 +758,7 @@ impl State {
                             self.question = Default::default();
                             self.switch_question_draft(from, self.question_owner());
                         }
-                        self.load_saved();
+                        self.reload_saved();
                     }
                     self.companies.editing = false;
                     self.companies.merging = false;

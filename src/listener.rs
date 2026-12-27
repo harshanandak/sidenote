@@ -192,17 +192,21 @@ fn pipeline_ids(ids: &BTreeSet<String>) -> io::Result<()> {
     }
 }
 /// App submissions carry a queue receipt. Successful script dispatch returns None.
-pub fn generate_meeting(id: &str) -> io::Result<Option<crate::core::notes::Submission>> {
-    generate_meeting_with_override(id, false)
+pub fn generate_meeting(
+    id: &str,
+    edit_consent: Option<String>,
+) -> io::Result<Option<crate::core::notes::Submission>> {
+    generate_meeting_with_override(id, false, edit_consent)
 }
 
 pub fn generate_short_meeting(id: &str) -> io::Result<Option<crate::core::notes::Submission>> {
-    generate_meeting_with_override(id, true)
+    generate_meeting_with_override(id, true, None)
 }
 
 fn generate_meeting_with_override(
     id: &str,
     short: bool,
+    edit_consent: Option<String>,
 ) -> io::Result<Option<crate::core::notes::Submission>> {
     if crate::core::notes::settings()?.engine() == crate::core::notes::Engine::App {
         if crate::core::meeting_router::jobs::notes_enabled(&crate::core::state_dir())?
@@ -233,7 +237,12 @@ fn generate_meeting_with_override(
                 wake: crate::core::notes::queue::start_worker(),
             }));
         }
-        crate::core::notes::submit(id, crate::core::notes::Request::TryAgain).map(Some)
+        crate::core::notes::submit_with_consent(
+            id,
+            crate::core::notes::Request::TryAgain,
+            edit_consent,
+        )
+        .map(Some)
     } else if crate::core::notes::settings()?.engine() == crate::core::notes::Engine::Off {
         Err(io::Error::other("Notes are off"))
     } else {
@@ -1323,7 +1332,7 @@ mod pipeline_tests {
                 recording_guard::eligibility(root, &meeting_parts::inputs(root), id).unwrap(),
                 recording_guard::Eligibility::Short
             );
-            assert!(matches!(generate_meeting(id), Ok(None)));
+            assert!(matches!(generate_meeting(id, None), Ok(None)));
             assert_eq!(
                 meeting_parts::read(root, id).unwrap().unwrap().phase,
                 meeting_parts::Phase::Ended
