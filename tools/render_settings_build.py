@@ -128,10 +128,6 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_
     manifest.write_text(json.dumps(dict(json.loads(manifest.read_text(encoding='utf-8')),notes_requested_at_ms=1)),encoding='utf-8')
     (prepared/'transcript.ndjson').write_bytes(b'{"start_ms":1000,"text":"Synthetic capture"}\n')
     (prepared/'sidenote-part-baselines.bin').write_bytes(b'invalid frames')
-  if '-tabs-' in name:
-   # The older tabbed meeting layout (off by default) is a saved preference.
-   (meetings/'local').mkdir(parents=True,exist_ok=True)
-   (meetings/'local'/'ui.json').write_text(json.dumps({'meeting_tabs':True}),encoding='utf-8')
   if name.startswith(('meeting-lift-', 'meeting-refine-')):
    jobs=state/'local/notes-jobs'
    jobs.mkdir(parents=True)
@@ -806,8 +802,6 @@ def refine_p8_pages(output, exe):
   EXE = exe.resolve()
  with tempfile.TemporaryDirectory(prefix='sidenote-pages-render-') as state:
   STATE = Path(state)
-  # Pages that share the type roles and the switch the meeting page work changed, and the older
-  # tabbed meeting layout, which has its own header.
   for width in (1280, 390):
    for name, scene in (('people-team', 'people-our-team'), ('people-external', 'people-external'), ('companies', 'company-overview'), ('board', 'tasks-v2-board')):
     render((f'refine-p8-{name}', scene, width, 'dark', 900, None))
