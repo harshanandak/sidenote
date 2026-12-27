@@ -1,6 +1,6 @@
 use super::*;
 use crate::ui::kit::dialog::field_frame;
-use crate::ui::kit::line_input::LineInput;
+use crate::ui::kit::line_input::{LineInput, starts_new_line};
 use crate::ui::widgets::menu_row;
 use serde_json::Value;
 use sidenote::core::summary_edits::{Field, Line, PARAGRAPH, STALE, Save, Store, SummaryVersion};
@@ -173,6 +173,11 @@ impl Draft {
                                 .on_line_edit(move |s: &mut State| {
                                     &mut s.personal.summary.as_mut().unwrap().entries[i].inputs[j]
                                 })
+                                .on_key_preview(
+                                    |_: &mut State, ev: &rune::KeyEvent, _: &mut rune::Tx| {
+                                        starts_new_line(ev)
+                                    },
+                                )
                                 .read_only(locked),
                         ),
                         input,
@@ -255,4 +260,24 @@ pub(super) fn save(s: &mut State) {
             }
         }))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_context_paragraphs_saved_from_their_boxes_reopen_as_two() {
+        let boxes = [
+            TextEdit::new("First paragraph."),
+            TextEdit::new("Second paragraph."),
+        ];
+        let text = boxes
+            .iter()
+            .map(|v| v.text.as_str())
+            .collect::<Vec<_>>()
+            .join(PARAGRAPH);
+        let reopened: Vec<&str> = text.split(PARAGRAPH).collect();
+        assert_eq!(reopened, ["First paragraph.", "Second paragraph."]);
+    }
 }
