@@ -72,7 +72,7 @@ fn running_message_at(started_at: i64, now: i64) -> String {
         "Still writing the summary. Your transcript is saved.".into()
     }
 }
-fn edits_need_confirm(job: &Job) -> bool {
+pub(in crate::ui) fn edits_need_confirm(job: &Job) -> bool {
     job.state == JobState::NeedsClick && job.message == core::notes::queue::EDITS_NEED_CONFIRM
 }
 
@@ -372,7 +372,7 @@ fn phase_banner(s: &State, id: &str, phase: Phase, p: Palette) -> Option<Meeting
     if phase == Phase::Preparing {
         return Some(MeetingBanner {
             element: progress(label, p),
-            error: false,
+            above_summary: false,
             generates: false,
             progress: true,
         });
@@ -423,7 +423,7 @@ fn phase_banner(s: &State, id: &str, phase: Phase, p: Palette) -> Option<Meeting
                     .map(|error| roles::SMALL.wrap(error, p.warn).role("alert")),
             ),
         generates: override_short || failed,
-        error: false,
+        above_summary: false,
         progress: false,
     })
 }
@@ -441,11 +441,11 @@ pub(super) fn multipart_banner(
     let phase = phase_for(s, id, Some(session), meeting);
     if phase == Phase::Job {
         let job = s.ai_notes.jobs.get(id)?;
-        let error = is_failure(&job.state);
+        let above_summary = is_failure(&job.state) || edits_need_confirm(job);
         let progress = matches!(job.state, JobState::Queued | JobState::Running);
         return banner_with(s, id, job, p, true).map(|element| MeetingBanner {
             element,
-            error,
+            above_summary,
             generates: job_banner_generates(job),
             progress,
         });
@@ -470,7 +470,8 @@ pub(in crate::ui) fn job_running(s: &State, m: &Meeting) -> bool {
 
 pub(in crate::ui) struct MeetingBanner {
     pub element: El,
-    pub error: bool,
+    /// Whether the banner belongs above the summary: a failure, or edits waiting for a confirmation.
+    pub above_summary: bool,
     /// Whether the banner has a button that writes this meeting's summary.
     pub generates: bool,
     /// Whether the banner is the one-line progress row.
@@ -502,10 +503,10 @@ pub(in crate::ui) fn meeting_banner(s: &State, m: &Meeting, p: Palette) -> Optio
     match meeting_phase(s, m) {
         Phase::Job | Phase::Idle => {
             let job = local_job(s, m)?;
-            let error = is_failure(&job.state);
+            let above_summary = is_failure(&job.state) || edits_need_confirm(&job);
             banner_with(s, &m.id, &job, p, false).map(|element| MeetingBanner {
                 element,
-                error,
+                above_summary,
                 generates: job_banner_generates(&job),
                 progress: matches!(job.state, JobState::Queued | JobState::Running),
             })
