@@ -226,3 +226,35 @@ fn nub_refused_marking_shows_as_failed() {
         assert_eq!(message(&drawn(nub)).as_deref(), Some(words));
     }
 }
+
+#[test]
+fn nub_draws_and_clears_computer_silence_with_microphone_first() {
+    let recorder = Arc::new(Recorder::default());
+    let mut s = recording(false);
+    s.hex.native_recorder = Some(recorder.clone());
+    let mut look = |mic: bool, computer: bool| {
+        recorder.silent.store(mic, Ordering::SeqCst);
+        recorder.computer_silent.store(computer, Ordering::SeqCst);
+        s.hex.native_live = s.native_live_snapshot();
+        face(&s, false).unwrap()
+    };
+    let (mut nub, _dir) = nub(RecordingStatus::Recording);
+    nub.turn(Some(look(true, true)));
+    let mut rt = drawn(nub);
+    assert_eq!(message(&rt).as_deref(), Some("Mic is silent"));
+    let computer = look(false, true);
+    rt.update(|nub, _| nub.turn(Some(computer)));
+    rt.frame(0.1);
+    assert_eq!(
+        message(&rt).as_deref(),
+        Some("No computer sound for 5 minutes")
+    );
+    assert_eq!(
+        element(&rt, "meeting-nub-message").text_color,
+        Some(shade("#e3aa55"))
+    );
+    let clear = look(false, false);
+    rt.update(|nub, _| nub.turn(Some(clear)));
+    rt.frame(0.2);
+    assert_eq!(message(&rt), None);
+}

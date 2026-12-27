@@ -165,6 +165,7 @@ struct Face {
     in_captures: bool,
     /// The recorder hears nothing from the microphone.
     silent: bool,
+    computer_silent: bool,
     saving_failed: bool,
     busy: bool,
     stopping: bool,
@@ -193,6 +194,7 @@ impl Face {
             movement: s.movement_mode,
             in_captures: s.config.meeting_icon_in_captures,
             silent: false,
+            computer_silent: false,
             saving_failed: false,
             busy: false,
             stopping: false,
@@ -270,6 +272,7 @@ fn running(s: &State) -> Option<Face> {
             .native_live_snapshot()
             .is_some_and(|live| live.saving_failed),
         silent: status != RecordingStatus::Paused && s.microphone_silent(),
+        computer_silent: status != RecordingStatus::Paused && s.computer_silent(),
         status,
         time: elapsed_text(&view),
         movement: s.movement_mode,

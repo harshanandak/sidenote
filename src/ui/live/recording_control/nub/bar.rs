@@ -56,6 +56,9 @@ fn message(nub: &Nub, p: Palette) -> Option<(&'static str, Color)> {
     if nub.face.silent {
         return Some((SILENT, p.warn));
     }
+    if nub.face.computer_silent {
+        return Some((super::super::COMPUTER_SILENT, p.warn));
+    }
     match nub.face.mark {
         Some(MarkScreen::Finishing) => Some((SAVING, p.soft)),
         Some(MarkScreen::Recording(_)) => None,
@@ -321,6 +324,7 @@ fn panel(nub: &Nub, p: Palette) -> Option<El> {
             format!("{SILENT}. Check that it is connected and not muted."),
             p.warn,
         ),
+        _ if nub.face.computer_silent => (super::super::COMPUTER_SILENT.into(), p.warn),
         (good, reason) => {
             let saving = nub.face.mark == Some(MarkScreen::Finishing);
             let saving = saving.then_some("Saving the pictures\u{2026}");

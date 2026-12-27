@@ -22,6 +22,7 @@ struct Recorder {
     finishing: AtomicBool,
     stops: std::sync::atomic::AtomicUsize,
     silent: AtomicBool,
+    computer_silent: AtomicBool,
     saving: Option<(u64, bool)>,
     paused: AtomicBool,
     stopped: AtomicBool,
@@ -130,6 +131,10 @@ impl RecorderBackend for Recorder {
         Ok(None)
     }
 
+    fn computer_silent(&self, _: &RecordingId) -> bool {
+        self.computer_silent.load(Ordering::SeqCst)
+    }
+
     fn warning(&self) -> Option<TrackWarning> {
         let silent = self.silent.load(Ordering::SeqCst);
         silent.then_some(TrackWarning::DigitalSilence)
@@ -177,6 +182,7 @@ fn sample(status: RecordingStatus) -> Face {
         in_captures: false,
         meeting: Some("nub-meeting".into()),
         silent: false,
+        computer_silent: false,
         saving_failed: false,
         busy: false,
         stopping: false,
