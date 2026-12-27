@@ -1,6 +1,15 @@
+use super::*;
 use super::{
+    helper::{Failure as HelperFailure, Run},
     long_meetings::{self, Failure, WINDOW_BYTES},
     prompt, schema, transcript,
+};
+use std::{
+    collections::VecDeque,
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
 };
 
 const MINUTE_MS: u64 = 60_000;
@@ -479,5 +488,176 @@ fn unread_input_malformed_output_and_context_refusal_never_complete() {
                 assert_eq!(calls, stop + 1);
             }
         }
+    }
+}
+
+static QUEUE_NEXT: AtomicU64 = AtomicU64::new(0);
+const LONG_ID: &str = "1793946600000-456";
+const SORTED: &str =
+    r#"{"meeting_project":null,"tasks":[{"i":0,"project":"Delivery","new":true}]}"#;
+
+struct QueueTemp(PathBuf);
+impl QueueTemp {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "sidenote-long-queue-{}-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap(),
+            QUEUE_NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+impl Drop for QueueTemp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct QueueFake {
+    replies: VecDeque<Result<String, HelperFailure>>,
+    prompts: Vec<String>,
+}
+impl Run for QueueFake {
+    fn glossary(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn installed(&self, _: Helper) -> bool {
+        true
+    }
+    fn run(
+        &mut self,
+        _: Helper,
+        _: &str,
+        prompt: String,
+        _: Duration,
+    ) -> Result<String, HelperFailure> {
+        self.prompts.push(prompt);
+        self.replies.pop_front().expect("unexpected helper call")
+    }
+}
+
+fn long_settings() -> NotesSettings {
+    NotesSettings {
+        helper: Some(Helper::Claude),
+        enabled_at_ms: Some(1),
+        ..NotesSettings::default()
+    }
+}
+fn long_meeting(root: &Path, fixture: &Fixture) -> PathBuf {
+    let folder = root.join("meetings").join(LONG_ID);
+    fs::create_dir_all(&folder).unwrap();
+    let manifest = serde_json::json!({
+        "status": "complete",
+        "title": "Long synthetic planning",
+        "created_at_ms": 1793946600000_i64,
+        "duration_ms": fixture.duration_ms,
+    });
+    fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+    fs::write(folder.join("transcript.ndjson"), &fixture.ndjson).unwrap();
+    fs::write(
+        folder.join("quick-title.json"),
+        r#"{"title":"Long synthetic planning"}"#,
+    )
+    .unwrap();
+    folder
+}
+fn enqueue_long(root: &Path, settings: &NotesSettings, mode: Option<Request>) {
+    queue::enqueue_in(root, &root.join("meetings"), LONG_ID, mode, settings).unwrap();
+}
+fn drain_long(root: &Path, settings: &NotesSettings, fake: &mut QueueFake) {
+    queue::drain(root, &root.join("meetings"), fake, || Ok(settings.clone())).unwrap();
+}
+fn long_state(root: &Path) -> JobState {
+    queue::read(root, LONG_ID).unwrap().unwrap().state
+}
+fn marker_reply(fact: &Fact) -> String {
+    let at = stamp(fact.at_ms)[..8].to_string();
+    serde_json::json!({
+        "title": "Long synthetic planning",
+        "context": [],
+        "topics": [],
+        "todo": [{
+            "ref": "t1",
+            "title": "Confirm the marker",
+            "description": fact.text,
+            "owner": "You",
+            "at": [at],
+        }],
+        "to_settle": [],
+    })
+    .to_string()
+}
+
+#[test]
+fn under_cap_long_meetings_send_the_final_marker_and_keep_it_in_the_summary() {
+    for hours in [1, 2, 3] {
+        let fixture = generate(hours, Density::Sparse);
+        let root = QueueTemp::new();
+        let folder = long_meeting(&root.0, &fixture);
+        let settings = long_settings();
+        enqueue_long(&root.0, &settings, None);
+        let mut fake = QueueFake {
+            replies: VecDeque::from([Ok(marker_reply(&fixture.facts.tail)), Ok(SORTED.into())]),
+            prompts: Vec::new(),
+        };
+        drain_long(&root.0, &settings, &mut fake);
+        assert!(
+            matches!(long_state(&root.0), JobState::Done { .. }),
+            "{hours}h"
+        );
+        assert!(
+            fake.prompts[0].contains(&fixture.facts.tail.text),
+            "{hours}h"
+        );
+        let summary = fs::read_to_string(folder.join("english-summary.json")).unwrap();
+        assert!(summary.contains(&fixture.facts.tail.text), "{hours}h");
+    }
+}
+
+#[test]
+fn over_cap_long_meetings_need_first_part_consent_and_keep_the_source_intact() {
+    for hours in [2, 3] {
+        let fixture = generate(hours, Density::Dense);
+        let root = QueueTemp::new();
+        let folder = long_meeting(&root.0, &fixture);
+        let settings = long_settings();
+        enqueue_long(&root.0, &settings, None);
+        let mut refused = QueueFake {
+            replies: VecDeque::new(),
+            prompts: Vec::new(),
+        };
+        drain_long(&root.0, &settings, &mut refused);
+        assert_eq!(
+            long_state(&root.0),
+            JobState::TooLong {
+                minutes: u64::from(hours) * 60
+            },
+            "{hours}h"
+        );
+        assert!(refused.prompts.is_empty(), "{hours}h");
+
+        enqueue_long(&root.0, &settings, Some(Request::FirstPart));
+        let mut fake = QueueFake {
+            replies: VecDeque::from([Ok(marker_reply(&fixture.facts.start)), Ok(SORTED.into())]),
+            prompts: Vec::new(),
+        };
+        drain_long(&root.0, &settings, &mut fake);
+        assert!(
+            matches!(long_state(&root.0), JobState::Done { .. }),
+            "{hours}h"
+        );
+        assert!(
+            fake.prompts[0].contains(&fixture.facts.start.text),
+            "{hours}h"
+        );
+        assert_eq!(
+            fs::read(folder.join("transcript.ndjson")).unwrap(),
+            fixture.ndjson.as_bytes(),
+            "{hours}h"
+        );
+        let full = fs::read_to_string(folder.join("english-transcript.md")).unwrap();
+        assert!(full.contains(&fixture.facts.tail.text), "{hours}h");
     }
 }

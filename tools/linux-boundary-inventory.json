@@ -331,6 +331,8 @@
 
   "src/core/notes/knowledge_fixture_tests.rs": "04efccd8d570e86fe60d3fee224dd39903b22ca4ed7fd0486eb2fe71ccf06e8b",
 
+  "src/core/notes/long_meetings_tests.rs": "70c2661e5bf057e634d02c62500f2646d8ece83f2cec789a58ea395f5f49671c",
+
   "src/core/notes/partial.rs": "6b9a7a2e36a0f581dd34f422aa76d53cc1898299b8f3637a43b8d130e057f38f",
 
   "src/core/notes/queue.rs": "8848ed1e0ea7e2088c4a9cd98f98a95361c0daa701c5da09c52a843089aa62f7",
