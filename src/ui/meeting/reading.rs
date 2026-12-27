@@ -130,16 +130,13 @@ pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
     .children(super::transcribe_again::menu_rows(s, m, p))
 }
 
-fn explicit_phase(root: &std::path::Path, id: &str) -> Option<Option<core::meeting_parts::Phase>> {
-    #[derive(serde::Deserialize)]
-    struct RawPhase {
-        phase: Option<core::meeting_parts::Phase>,
-    }
-    let path = root.join("local/meeting-parts").join(format!("{id}.json"));
-    let bytes = core::file_reads::read(&path, core::file_reads::SUMMARY_MAX).ok()?;
-    serde_json::from_slice::<RawPhase>(&bytes)
-        .ok()
-        .map(|raw| raw.phase)
+fn transcript_status(s: &State, m: &Meeting) -> core::retranscribe::TranscriptStatus {
+    s.transcribe
+        .status
+        .as_ref()
+        .filter(|(id, _)| id == &m.id && m.device.is_none())
+        .map(|(_, status)| *status)
+        .unwrap_or_default()
 }
 
 fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
@@ -148,13 +145,6 @@ fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
         notes::{JobState, Request},
     };
 
-    let session = if m.device.is_none() {
-        core::meeting_parts::read(&s.store.root, &m.id)
-            .ok()
-            .flatten()
-    } else {
-        None
-    };
     let job = s.ai_notes.jobs.get(&m.id).filter(|_| m.device.is_none());
     if m.device.is_none()
         && (job.is_some_and(|job| matches!(job.state, JobState::Queued | JobState::Running))
@@ -162,13 +152,7 @@ fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
     {
         return None;
     }
-    let phase = session.as_ref().and_then(|session| {
-        if session.phase == Phase::Paused {
-            explicit_phase(&s.store.root, &m.id).unwrap_or(Some(Phase::Paused))
-        } else {
-            Some(session.phase)
-        }
-    });
+    let phase = transcript_status(s, m).phase;
     let (label, dot, ink) = match (phase, job) {
         (Some(Phase::Recording), _) => return None,
         (Some(Phase::Paused), _) => ("Paused", p.warn, p.ink),
@@ -311,13 +295,7 @@ pub(super) fn status_chip(
     if let Some(message) = super::transcribe_again::missing_reason(s, m) {
         return Some(super::transcribe_again::missing_notice(s, m, message, p));
     }
-    let status = s
-        .transcribe
-        .status
-        .as_ref()
-        .filter(|(id, _)| id == &m.id && m.device.is_none())
-        .map(|(_, status)| *status)
-        .unwrap_or_default();
+    let status = transcript_status(s, m);
     let limited = m.interrupted || status.live_only.is_some() || status.missing.is_some();
     let warning = || {
         if let Some(audio) = status.live_only {
@@ -3182,6 +3160,7 @@ mod tests {
         let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), Some(live));
         configure_claude(&mut rt);
         press_visible(&mut rt, "meeting-generate");
+        finish_notes_request(&mut rt);
         let session = rt.state.live.as_ref().and_then(|l| l.session.as_ref());
         assert_eq!(
             session.map(|m| m.id.as_str()),
@@ -4386,6 +4365,63 @@ mod tests {
     }
 
     #[test]
+    fn summary_fields_and_scroll_cue() {
+        if reading_test_in_parent("summary_fields_and_scroll_cue") {
+            return;
+        }
+        let id = header_fixture(2143, false, true, None);
+        let path = core::meetings_dir().join(&id).join("english-summary.json");
+        let mut data: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        data["topics"] = serde_json::json!(vec![
+            serde_json::json!({"title":"Northwind","points":[{"text":"Update"}]});
+            8
+        ]);
+        data["verify"] = serde_json::json!([]);
+        std::fs::write(path, data.to_string()).unwrap();
+        for size in [(1280., 900.), (1280., 600.), (390., 844.)] {
+            for mode in [core::ThemeMode::Light, core::ThemeMode::Dark] {
+                let mut rt = reading_page_at(Some(&id), size, None);
+                rt.update(|s, _| s.theme_mode = mode);
+                settle_reading(&mut rt);
+                press_visible(&mut rt, &format!("more-meeting-{id}-button"));
+                press_visible(&mut rt, "summary-edit");
+                let input = element(&rt, "summary-input-context-0");
+                let parent = input.path.rsplit_once('/').unwrap().0;
+                assert!(
+                    rt.elements().into_iter().any(|e| !e.exiting
+                        && e.path == parent
+                        && e.fill != rune::Color::TRANSPARENT)
+                );
+                let [_, top, _, height] = element(&rt, "summary-edit-scroll").rect;
+                let thumb = |rt: &Runtime<State>| {
+                    rt.elements()
+                        .into_iter()
+                        .find(|e| {
+                            !e.exiting
+                                && e.key.as_deref() == Some("thumb")
+                                && e.path.contains("personal")
+                                && e.rect[3] > 0.
+                        })
+                        .unwrap()
+                        .rect
+                };
+                let start = thumb(&rt);
+                assert!(start[1] + start[3] < top + height - 8.);
+                rt.update(|_, tx| tx.scroll_to_bottom_instant("summary-edit-scroll"));
+                for _ in 0..30 {
+                    rt.frame(0.05);
+                }
+                let end = thumb(&rt);
+                assert!(end[1] > start[1] && end[1] + end[3] >= top + height - 8.);
+                let [_, y, _, h] = element(&rt, "summary-input-point-7-0-0").rect;
+                assert!(y >= top && y + h <= top + height + 0.5);
+            }
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
     fn summary_editor_preserves_generated_notes_and_unsaved_text() {
         if reading_test_in_parent("summary_editor_preserves_generated_notes_and_unsaved_text") {
             return;
@@ -5081,13 +5117,52 @@ mod tests {
         .unwrap();
         let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&missing, &paused], None);
         press_visible(&mut rt, &format!("meeting-{missing}"));
+        rt.update(|s, _| s.finish_meeting_switch());
+        settle_reading(&mut rt);
         section_absent(&rt, "meeting-notes-state-text");
         press_visible(&mut rt, "meeting-back");
         press_visible(&mut rt, &format!("meeting-{paused}"));
+        rt.update(|s, _| s.finish_meeting_switch());
+        settle_reading(&mut rt);
         assert_eq!(
             element(&rt, "meeting-notes-state-text").text.as_deref(),
             Some("Paused")
         );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn header_draw_uses_refreshed_phase_without_reading_parts() {
+        if reading_test_in_parent("header_draw_uses_refreshed_phase_without_reading_parts") {
+            return;
+        }
+        let id = header_fixture(18001, false, true, Some("routed"));
+        let mut rt = reading_page(&id, 1320.0, None);
+        let dir = core::state_dir().join("local/meeting-parts");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{id}.json"));
+        let draw = |s: &State, paused: bool| {
+            let m = s.current().unwrap();
+            let scope = core::file_reads::Scope::begin();
+            assert_eq!(notes_fact(s, m, theme::palette(false)).is_some(), paused);
+            assert_eq!(scope.stats().reads, 0);
+        };
+        rt.update(|s, _| {
+            for phase in [Some("Paused"), None, Some("Recording"), Some("Paused")] {
+                let mut record = serde_json::json!({"id":id});
+                if let Some(value) = phase {
+                    record["phase"] = value.into();
+                }
+                std::fs::write(&path, record.to_string()).unwrap();
+                s.refresh_transcript_status();
+                draw(s, phase == Some("Paused"));
+            }
+            s.transcribe.status.as_mut().unwrap().0.push('1');
+            draw(s, false);
+            std::fs::remove_file(&path).unwrap();
+            s.refresh_transcript_status();
+            draw(s, false);
+        });
         isolated_process::acknowledge_pass();
     }
 
@@ -5805,6 +5880,9 @@ mod tests {
         assert_ne!(rt.state.meeting_tab, Tab::Transcript);
         if from_ask && !hide {
             assert!(rt.state.selected.is_none());
+            rt.update(|s, _| s.finish_meeting_switch());
+            rt.settle_all();
+            rt.frame(0.0);
             assert!(rt.find(&format!("cite:{id}@00:27")).is_some());
             rt.update(|s, tx| {
                 s.select(&id, tx);
