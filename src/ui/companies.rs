@@ -1152,7 +1152,7 @@ fn person_email_to_save(s: &State, person: &str) -> Option<String> {
     if typed == s.companies.opened_email.trim() {
         own.map(str::to_owned)
     } else {
-        Some(typed.to_owned())
+        (!typed.is_empty()).then(|| typed.to_owned())
     }
 }
 pub(crate) fn invalid_domain_message(raw: &str) -> String {
