@@ -768,9 +768,6 @@ fn home_row(
         .grow(1.0)
         .min_w(0.0)
         .on_press(open.clone());
-    // The row action ("Try again", "Choose an agent", "Turn on Meeting summary",
-    // the first-part summary action). Same key, label and press in both layouts;
-    // only its placement changes.
     let mut action: Option<El> = None;
     if problem && let Some(job) = &notes_job {
         let setup = job.state == JobState::NoHelper;
