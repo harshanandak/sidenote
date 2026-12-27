@@ -448,7 +448,25 @@ impl State {
         }
         if refresh || rebuild {
             f.tasks = Arc::new(if self.config.features.tasks {
-                self.tasks.all.clone()
+                let mut tasks = self.tasks.all.clone();
+                for task in &mut tasks {
+                    if task.manual || task.description.is_empty() {
+                        continue;
+                    }
+                    if let Some(todo) = self
+                        .meetings
+                        .get(task.meeting_rank.saturating_sub(1))
+                        .filter(|m| m.id == task.meeting_id)
+                        .and_then(|m| m.summary.todo.get(task.index))
+                        && todo.id == task.stable_id
+                        && todo.description.trim().is_empty()
+                        && task.description == todo.full_title()
+                        && task.title == todo.title()
+                    {
+                        task.title = std::mem::take(&mut task.description);
+                    }
+                }
+                tasks
             } else {
                 Vec::new()
             });
@@ -1941,6 +1959,21 @@ mod tests {
         for (title, description, field) in [
             ("Ship cobalt", "", core::TaskField::Title),
             ("Ship report", "Check cobalt", core::TaskField::Description),
+            (
+                "Review cobalt details details details details tomorrow",
+                "",
+                core::TaskField::Title,
+            ),
+            (
+                "One two three four five six cobalt",
+                "",
+                core::TaskField::Title,
+            ),
+            (
+                "Review international documentation requirements cobalt",
+                "",
+                core::TaskField::Title,
+            ),
             (long.as_str(), "", core::TaskField::Title),
         ] {
             let mut state = State::new();
@@ -1952,7 +1985,8 @@ mod tests {
                 Default::default(),
             );
             meeting.summary.todo.push(core::Todo {
-                task: "Ship report".into(),
+                title: title.into(),
+                description: description.into(),
                 id: "mistvale-task".into(),
                 ..Default::default()
             });
@@ -1964,8 +1998,6 @@ mod tests {
                 &Default::default(),
                 &Default::default(),
             );
-            state.tasks.all[0].title = title.into();
-            state.tasks.all[0].description = description.into();
             state.open_finder();
             state.finder_query.text = "cobalt".into();
             state.finder_changed();
