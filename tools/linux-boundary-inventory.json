@@ -151,7 +151,7 @@
 
   "src/core/engine_settings/recovery_tests.rs": "825f218c59f6347de0890ab2b694b35abf0ee35b001e23c85c4a99e4775a0a6d",
 
-  "src/core/file_reads.rs": "43e52d58c88190baf7026ea57a5b3793e2f19573c318c86af42bf20ea7580bdc",
+  "src/core/file_reads.rs": "2d0d17b84f102abe239a427d5b3edaa626ea41b64fee1ef440ce33a62a3e3ecb",
 
   "src/core/graph/merge_split.rs": "c821da6cf14be7b11df5c87309fff1bd91c86f3856dfdd84926bebc917dfc2bc",
 
@@ -223,7 +223,7 @@
 
   "src/core/meeting_job/checkpoint/tests.rs": "ae88bd7b50920b7b8bb5c1cc586677db9a6ad289fa4a4de2a879b919088df53b",
 
-  "src/core/meeting_parts.rs": "b7707cc7eafd563cfb6a19b04089f1ad57464a08d2e2abb73f170a307599a705",
+  "src/core/meeting_parts.rs": "497b7712d9303a7d730584d9fe1288bb2bdb5eae2177227be8ff4499e19e0b84",
 
   "src/core/meeting_parts_input.rs": "d9e0ccc63b3f18aaaf884ba97b9cf075bd0ed2f6305147142b53171a911f48c3",
 
@@ -299,7 +299,7 @@
 
   "src/core/meeting_watch.rs": "d91a4ab8737a331c29a1c4bdf9e7698cceaa508d2b2ac02dfd7b40481741893c",
 
-  "src/core/meetings.rs": "709ccbca83c0b1c8c58d1caf1e3de45ccbdb02be0cece8efc38577c69c4effae",
+  "src/core/meetings.rs": "c845978dda90f3800a922ee64de7a6705e56a5ca4c407dada06961c25e950491",
 
   "src/core/meetings/paused_delete_tests.rs": "38c1b36cc48e66c8f71a8d66a781e454bb7b0c37da15b50061be7c761579098f",
 
@@ -347,7 +347,7 @@
 
   "src/core/notes/tests/corruption.rs": "d48400d4db6732cee632c4d871402b3493162895cd902e406d29e246841ffc0b",
 
-  "src/core/notes/tests/edited_summary.rs": "6992758851b38f7868f54efe3f12edc37bcfbdaa910d0efde94f565a9a6f938a",
+  "src/core/notes/tests/edited_summary.rs": "906c054ec975f3fa23f2959287b5954eff3e79eec6675c837432dc80a2b85c23",
 
   "src/core/notes/tests/english_first.rs": "2dfb4d25f12286d689d99d8f472697322ddeaabc21929e508fc8a023b8d3537b",
 
@@ -583,7 +583,7 @@
 
   "src/service/speech/events/socket_tests.rs": "a31f7d7b136297accd1ab53b8b9c49625d0cd028bc887d9ecbf04e31f71f3a36",
 
-  "src/service/speech/listener.rs": "111bff4ec8e952cf1faff3a303b21884414935b8428ac97b259547a4a1e66f13",
+  "src/service/speech/listener.rs": "3f4e0c7218a131a396d42fb6da7a4adf1308fe9881ddc5e229fbdce76f192788",
 
   "src/service/speech/listener_tests.rs": "a2c402053a0738161fa7044356b4ac339048227c553a0ca705ba6b70d69c20b9",
 
@@ -693,7 +693,7 @@
 
   "src/ui/mcp_connect.rs": "32d6578dcff6bc56acab4ee26112c89174dca7c5f38f3ab89460a4142928f6a9",
 
-  "src/ui/meeting/reading.rs": "0f5e1217aab9279e9d3eb9fc0a4364b4be2c2683c63d7dd1ad283e72a5f9bc9c",
+  "src/ui/meeting/reading.rs": "3498510342c539eccc5769acfc68312299024ded9ba7ba9cb9f55ab55b07b6ac",
 
   "src/ui/meeting/speaker_names.rs": "fb5c3b4c5e53fb422340f165b305f05691fab15ef912aa0056ffc69cbd74f7c9",
 
