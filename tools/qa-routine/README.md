@@ -100,5 +100,16 @@ Prints compact single-line JSON:
 3. Create and open a project, switch workspace tabs (`Meetings`, `Tasks`, `Decisions`, `Overview`) asserting each tab's own live content and tying the moving selection indicator to the requested tab, restart, and verify persistence.
 4. Open Chats (asserting `chats-page` / `chats-pane`), open Tasks (asserting `tasks-pane`), create a manual task, toggle its completion state, restart, and verify persisted state.
 5. Navigation, keyboard shortcuts (`Ctrl+K`, `Escape`, `Ctrl+\`), command palette (asserting `finder` is open, `finder-input` contains the typed query, live `finder-row-*` labels match that query, then the palette closes after `Escape`), layout bounds sanity, and dead-click assertions.
+   The suite also taps the Northwind transcript result and checks the meeting ID and matching transcript line. Enter on the manual task result must open that task’s title in the detail panel.
 6. Full mode only: fixture-labeled meeting lifecycle states (start, controls, transcript, notes, stop, and ended); headless meeting/note restart persistence; notes menus, filters, annotations and editor controls; Projects/People/Companies workspace surfaces (including the company breadcrumb returning to People → External and People header totals following the search filter); the meeting Your notes tab appearing only once a meeting has personal notes; Chats and Ask composer controls; Memory; reachable Settings pages in dark and light where defined; loopback-only `serve` readiness; and validated live desktop navigation across Home, Notes, meeting detail, Projects, Tasks, People, Companies, Memory and Settings. Native desktop recording remains gated out on Linux rather than exercised.
 7. Full mode only: deterministic fixture scene gallery for compact, overflow, empty/error, and platform-specific states that cannot be reached honestly through the isolated real-state pass. Fixture images are labeled `fixture` rather than presented as desktop coverage.
+
+### Edited summary confirmation (full mode)
+
+A separate temporary profile holds a generated context, a saved edit and a waiting
+replacement request. The suite checks the prompt, chooses **Keep my summary**,
+then reopens the meeting and chooses **Write again**. It checks the edited context
+and the unchanged waiting job on cancel, then requires a new queued generation
+with edit consent on confirmation. The suite holds the notes worker lock and
+removes the request before releasing it. This covers admission without running a
+provider. It leaves generation and publication untested.

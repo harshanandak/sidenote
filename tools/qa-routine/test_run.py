@@ -298,6 +298,91 @@ class QaRoutineNegativeTests(unittest.TestCase):
                     self.assertIsNotNone(qa.validate_settings_tree(tree, *wrong))
 
 
+class DestinationTests(unittest.TestCase):
+    def test_activation_checks_the_open_destination(self):
+        steps = {}
+
+        def capture(step, events, *, absent_keys, validate):
+            self.assertIn("finder", absent_keys)
+            steps[step] = (events, validate)
+
+        qa.check_finder_destinations(capture)
+        events, transcript = steps["08_finder_transcript"]
+        self.assertEqual(events[-2]["key"], 'finder-row-Transcript("1793955600000-1", 1, false)')
+        meeting = {"key": "more-meeting-1793955600000-1-button"}
+        words = "Thanks, Maya. I have the survey numbers ready when we get to them."
+        tree = {"elements": [
+            meeting, {"key": "meeting-view"}, {"key": "transcript-panel"},
+            {"key": "line-1", "path": "panel/line-1"},
+            {"path": "panel/line-1/body", "text": words},
+        ]}
+        transcript(tree, {})
+        meeting["key"] = "more-meeting-1793678400000-1-button"
+        with self.assertRaisesRegex(qa.QaFailure, "more-meeting-1793955600000-1"):
+            transcript(tree, {})
+        meeting["key"] = "more-meeting-1793955600000-1-button"
+        tree["elements"][-1]["path"] = "panel/line-10/body"
+        with self.assertRaisesRegex(qa.QaFailure, "line-1"):
+            transcript(tree, {})
+
+        events, task = steps["08_finder_task"]
+        self.assertEqual(events[-2]["name"], "Enter")
+        title = {"key": "ptitle", "text": qa.TASK_TITLE}
+        tree = {"elements": [
+            {"key": "tasks-pane"}, {"key": "tasks-panel"}, {"key": "list-row", "text": qa.TASK_TITLE}, title,
+        ]}
+        task(tree, {})
+        title["text"] = "Wrong task"
+        with self.assertRaisesRegex(qa.QaFailure, "ptitle"):
+            task(tree, {})
+        title.update(text=qa.TASK_TITLE, exiting=True)
+        with self.assertRaisesRegex(qa.QaFailure, "ptitle"):
+            task(tree, {})
+
+    def test_regeneration_requires_preservation_and_consent(self):
+        for case in ("success", "lost edit", "queued on cancel", "no consent", "no job"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                calls = []
+                job = root / "edited-summary" / "data" / "local" / "notes-jobs" / f"{qa.NORTHWIND_ID}.json"
+
+                def simulate(step, events, *args, workspace, **kwargs):
+                    profile, env = workspace
+                    self.assertEqual(Path(env["HOME"]), profile / "home")
+                    if os.name != "nt":
+                        import fcntl
+                        with (job.parent / "worker.lock").open("rb") as worker:
+                            with self.assertRaises(BlockingIOError):
+                                fcntl.flock(worker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    calls.append(events[-2]["key"])
+                    receipt = json.loads(job.read_text(encoding="utf-8"))
+                    self.assertEqual(receipt["state"], "needs_click")
+                    if step == "09_summary_prompt":
+                        return {}
+                    context = qa.EDITED_CONTEXT
+                    if step == "09_summary_cancel":
+                        if case == "lost edit":
+                            context = "Original"
+                        if case == "queued on cancel":
+                            job.write_text("{}", encoding="utf-8")
+                    elif case != "no job":
+                        receipt.update(state="queued", generation="new", request="try_again")
+                        if case != "no consent":
+                            receipt["edit_consent"] = "a" * 64
+                        job.write_text(json.dumps(receipt), encoding="utf-8")
+                    tree = {"elements": [{"key": "ctx-0", "text": context}]}
+                    kwargs["validate"](tree, {})
+                    return tree
+
+                if case == "success":
+                    qa.check_edited_summary(root, simulate)
+                    self.assertEqual(calls, ["notes-state-retry", "regenerate-keep", "regenerate-confirm"])
+                else:
+                    with self.assertRaises(qa.QaFailure):
+                        qa.check_edited_summary(root, simulate)
+                self.assertFalse(job.exists())
+
+
 class McpStdioTests(unittest.TestCase):
     def test_stdio_session(self):
         popen = qa.subprocess.Popen

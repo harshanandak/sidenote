@@ -44,6 +44,9 @@ MISS_QUERY_DEFAULT = "QA_NO_MATCH_TOKEN_ZZZ"
 PROJECT_NAME = "QA Atlas Project"
 TASK_TITLE = "QA Followup Task"
 PALETTE_QUERY = "QA Atlas"
+NORTHWIND_ID = "1793955600000-1"
+TRANSCRIPT_QUERY = "survey numbers"
+EDITED_CONTEXT = "QA kept the revised launch plan."
 PROJECT_TAB_MARKERS = {
     "project-tab-meetings": "No meetings linked yet",
     "project-tab-tasks": "No tasks in this project",
@@ -893,8 +896,9 @@ def run_step(
     size: str = "1280x900",
     theme: str = "dark",
     scene: str | None = None,
+    artifacts_dir: Path | None = None,
 ) -> tuple[dict[str, Any], dict[str, str], str]:
-    artifacts_dir = tmp_root / "artifacts"
+    artifacts_dir = artifacts_dir or tmp_root / "artifacts"
     artifacts_dir.mkdir(parents=True, exist_ok=True)
     snap_path = artifacts_dir / f"{step}.png"
     tree_path = artifacts_dir / f"{step}.json"
@@ -1031,6 +1035,154 @@ def write_script(tmp_root: Path, name: str, events: list[dict[str, Any]]) -> Pat
         prepared.append(item)
     path.write_text(json.dumps({"events": prepared}, indent=2) + "\n", encoding="utf-8")
     return path
+
+
+def finder_events(query: str, activation: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"t": 0.2, "type": "tap", "key": "nav-home"},
+        {"t": 0.5, "type": "key", "name": "k", "cmd": True},
+        {"t": 0.8, "type": "tap", "key": "finder-input"},
+        {"t": 1.0, "paste": query},
+        {"t": 1.8, **activation},
+        {"t": 2.8, "type": "mark", "name": "end"},
+    ]
+
+
+def require_live_text(
+    step: str, tree: dict[str, Any], artifacts: dict[str, str], key: str, expected: str,
+) -> None:
+    """Scope text to the destination control, excluding list rows and outgoing views."""
+    node = find_key(tree, key)
+    if node and is_live_element(node):
+        path = node.get("path")
+        for el in elements_list(tree):
+            if el is node or (path and str(el.get("path", "")).startswith(path + "/")):
+                if is_live_element(el) and el.get("text") == expected:
+                    return
+    raise QaFailure(step, f"expected live {key!r} with text {expected!r}", artifacts=artifacts)
+
+
+def check_finder_destinations(dynamic_step: Callable) -> None:
+    # The same query also yields a Meeting hit. Tap the specific Transcript target.
+    transcript = "08_finder_transcript"
+
+    def destination(step, keys, key, expected):
+        def validate(tree, art):
+            error = validate_live_tree(tree, keys, ())
+            if error:
+                raise QaFailure(step, error, artifacts=art)
+            require_live_text(step, tree, art, key, expected)
+        return validate
+
+    dynamic_step(
+        transcript,
+        finder_events(TRANSCRIPT_QUERY, {
+            "type": "tap", "key": f'finder-row-Transcript("{NORTHWIND_ID}", 1, false)',
+        }),
+        absent_keys=("finder",),
+        validate=destination(
+            transcript, ("meeting-view", f"more-meeting-{NORTHWIND_ID}-button", "transcript-panel"), "line-1",
+            "Thanks, Maya. I have the survey numbers ready when we get to them.",
+        ),
+    )
+    task = "08_finder_task"
+    dynamic_step(
+        task, finder_events(TASK_TITLE, {"type": "key", "name": "Enter"}),
+        absent_keys=("finder",),
+        validate=destination(task, ("tasks-pane", "tasks-panel"), "ptitle", TASK_TITLE),
+    )
+
+
+def seed_edited_summary(root: Path) -> Path:
+    # Match summary_edits::Records and the NeedsClick receipt from notes::queue.
+    data = root / "data"
+    folder = root / "meetings" / NORTHWIND_ID
+    folder.mkdir()
+    source = FIXTURE_MEETING_SRC.parent / NORTHWIND_ID
+    for name in ("manifest.json", "english-transcript.md"):
+        shutil.copyfile(source / name, folder / name)
+    base = "QA proposed the launch plan."
+    summary = {"title": "Northwind onboarding review", "context": [base]}
+    (folder / "english-summary.json").write_text(json.dumps(summary), encoding="utf-8")
+    edit = {
+        "meeting": NORTHWIND_ID, "field": "context", "base": base, "text": EDITED_CONTEXT,
+        "history": [{"text": EDITED_CONTEXT, "by": "you", "request": None, "at": "2026-11-22T00:00:00Z"}],
+    }
+    (data / "summary-edits.json").write_text(
+        json.dumps({"edits": {f"{NORTHWIND_ID}/context": edit}}), encoding="utf-8",
+    )
+    # request_problem requires an offered selection even before showing consent.
+    config = {"version": 1, "notes": {"engine": "app", "helper": "claude", "auto": False, "enabled_at_ms": 1}}
+    (data / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    job = data / "local" / "notes-jobs" / f"{NORTHWIND_ID}.json"
+    job.parent.mkdir(parents=True)
+    job.write_text(json.dumps({
+        "state": "needs_click", "message": "summary edits need confirmation",
+        "replace_summary": True, "attempts": 0, "model": "", "instructions": "default", "updated_at": 1,
+    }), encoding="utf-8")
+    return job
+
+
+def check_edited_summary(root: Path, dynamic_step: Callable) -> None:
+    profile = root / "edited-summary"
+    env = build_env(profile)
+    job = seed_edited_summary(profile)
+    waiting = job.read_bytes()
+    prompt = [
+        {"t": 0.2, "type": "tap", "key": "nav-meetings"},
+        {"t": 0.5, "type": "tap", "key": f"meeting-{NORTHWIND_ID}"},
+        {"t": 1.4, "type": "tap", "key": "notes-state-retry"},
+    ]
+    buttons = ("regenerate-keep", "regenerate-confirm")
+    cancel = "09_summary_cancel"
+    confirm = "09_summary_confirm"
+
+    def preserved(tree, art):
+        require_live_text(cancel, tree, art, "ctx-0", EDITED_CONTEXT)
+        if not job.is_file() or job.read_bytes() != waiting:
+            raise QaFailure(cancel, "Cancel changed the waiting job", artifacts=art)
+
+    def queued(tree, art):
+        require_live_text(confirm, tree, art, "ctx-0", EDITED_CONTEXT)
+        try:
+            receipt = json.loads(job.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise QaFailure(confirm, f"cannot read replacement job: {exc}", artifacts=art) from exc
+        if not (
+            isinstance(receipt, dict)
+            and receipt.get("state") == "queued"
+            and receipt.get("request") == "try_again"
+            and receipt.get("replace_summary") is True
+            and isinstance(receipt.get("generation"), str) and receipt["generation"]
+            and re.fullmatch("[0-9a-f]{64}", str(receipt.get("edit_consent")))
+        ):
+            raise QaFailure(confirm, "missing queued replacement with edit consent", artifacts=art)
+
+    # run_pending takes worker.lock before consuming any jobs. Windows opens it
+    # with share_mode(0), so an existing open handle also excludes that writer.
+    with (job.parent / "worker.lock").open("xb") as lock:
+        if os.name != "nt":
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            if dynamic_step(
+                "09_summary_prompt", prompt + [{"t": 2.2, "type": "mark", "name": "end"}],
+                buttons, ("Write the notes again?", "You edited this summary."), workspace=(profile, env),
+            ) is None:
+                return
+            for step, button, validate in [(cancel, buttons[0], preserved), (confirm, buttons[1], queued)]:
+                tree = dynamic_step(
+                    step, prompt + [
+                        {"t": 2.2, "type": "tap", "key": button},
+                        {"t": 3.2, "type": "mark", "name": "end"},
+                    ],
+                    ("meeting-view",), absent_keys=buttons, validate=validate, workspace=(profile, env),
+                )
+                if tree is None:
+                    break
+        finally:
+            # A late worker must find no queued request after the lock is released.
+            job.unlink(missing_ok=True)
 
 
 def input_text(tree: dict[str, Any], key: str) -> str:
@@ -2027,14 +2179,17 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
         *,
         theme: str = "dark",
         validate: Callable[[dict[str, Any], dict[str, str]], None] | None = None,
+        workspace: tuple[Path, dict[str, str]] | None = None,
     ) -> dict[str, Any] | None:
+        profile, step_env = workspace or (tmp_root, env)
         try:
             script = write_script(tmp_root, step, events)
             tree, artifacts, _ = run_step(
                 step=step,
                 exe=args.exe,
-                tmp_root=tmp_root,
-                env=env,
+                tmp_root=profile,
+                env=step_env,
+                artifacts_dir=tmp_root / "artifacts",
                 script_path=script,
                 step_deadline=args.step_deadline,
                 total_deadline_at=total_deadline_at,
@@ -2631,6 +2786,7 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
             done("08a_palette_open")
 
         capability("palette", check_palette)
+        check_finder_destinations(dynamic_step)
 
         def check_shortcuts() -> None:
             # 8b. Escape closes command palette and Ctrl+\ toggles sidebar state
@@ -2800,7 +2956,8 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                 "persistence": "tested separately in headless mode with a fixture-seeded meeting and notes reload",
             }
 
-            detail_meeting = "1793955600000-1"
+            check_edited_summary(tmp_root, dynamic_step)
+            detail_meeting = NORTHWIND_ID
             open_detail = [
                 {"t": 0.2, "type": "tap", "key": "nav-meetings"},
                 {"t": 0.5, "type": "tap", "key": f"meeting-{detail_meeting}"},
