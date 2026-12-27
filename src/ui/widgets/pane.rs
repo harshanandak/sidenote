@@ -250,7 +250,13 @@ mod tests {
                 std::fs::create_dir_all(&folder).unwrap();
                 std::fs::write(
                     folder.join("english-summary.json"),
-                    r#"{"title":"Demo meeting","context":["Synthetic summary"],"todo":[{"task":"Confirm the date"}]}"#,
+                    json!({
+                        "title": "Demo meeting",
+                        "context": ["Synthetic summary"],
+                        "verify": ["Check room capacity."],
+                        "todo": [{"task": "Confirm the date"}],
+                    })
+                    .to_string(),
                 )
                 .unwrap();
                 std::fs::write(
@@ -260,7 +266,7 @@ mod tests {
                 .unwrap();
                 s.meetings = vec![core::Meeting::load(&folder).unwrap()];
                 s.selected = Some(id.into());
-                s.meeting_ui.tabs = true;
+                s.meeting_ui.side_panel_open = true;
             }
             _ => unreachable!(),
         }
@@ -285,7 +291,7 @@ mod tests {
     fn fractional_app_width_reaches_meeting_breakpoints() {
         use crate::ui::{
             meeting,
-            widgets::{COLUMN, WIDE_GUTTER, WIDE_WIDTH},
+            widgets::{COLUMN, RAIL, RAIL_GAP, WIDE_GUTTER, WIDE_WIDTH},
         };
         let root = tempfile::tempdir().unwrap();
         let mut rt = detail_runtime(detail_state(nav::Page::Meetings, root.path()));
@@ -298,8 +304,77 @@ mod tests {
                 rt.settle_all();
                 rt.frame(0.0);
                 assert_eq!(rt.state.app_w.get(), width);
-                assert_eq!(meeting::strip(&rt.state), width >= sidebar + strip);
-                assert_eq!(meeting::wide(&rt.state), width >= sidebar + WIDE_WIDTH);
+                let has_strip = width >= sidebar + strip;
+                let wide = width >= sidebar + WIDE_WIDTH;
+                assert_eq!(meeting::strip(&rt.state), has_strip);
+                assert_eq!(meeting::wide(&rt.state), wide);
+                assert!(
+                    !pane_open(&rt.state),
+                    "Reading uses its own rail at {width}"
+                );
+
+                let elements = rt.elements();
+                let visible = |key: &str| {
+                    let el = elements
+                        .iter()
+                        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                        .unwrap_or_else(|| panic!("missing {key} at {width}"));
+                    assert!(
+                        el.visible[2] > 0.0 && el.visible[3] > 0.0,
+                        "hidden {key} at {width}"
+                    );
+                    el
+                };
+                let pane = visible("meeting-pane");
+                for (key, text) in [
+                    ("meeting-title", "Demo meeting"),
+                    ("ctx-0", "Synthetic summary"),
+                    ("meeting-next-step-title-0", "Confirm the date"),
+                ] {
+                    let el = visible(key);
+                    assert!(
+                        el.path.starts_with(&format!("{}/", pane.path)),
+                        "{key} at {width}"
+                    );
+                    assert_eq!(el.text.as_deref(), Some(text), "{key} at {width}");
+                }
+                assert_eq!(
+                    rt.find("meeting-sections").is_some(),
+                    !has_strip,
+                    "at {width}"
+                );
+                assert_eq!(
+                    rt.find("section-mark-sec-context").is_some(),
+                    has_strip,
+                    "at {width}"
+                );
+                assert_eq!(
+                    rt.find("meeting-side-panel-toggle").is_some(),
+                    wide,
+                    "at {width}"
+                );
+                let actions = visible("meeting-actions");
+                let everyone = visible("meeting-everyone-toggle");
+                assert!(
+                    everyone.path.starts_with(&format!("{}/", actions.path)),
+                    "at {width}"
+                );
+                let column = if wide {
+                    let main = visible("meeting-main").rect;
+                    let rail = visible("meeting-tasks-column");
+                    assert_eq!(rail.rect[2], RAIL, "at {width}");
+                    assert_eq!(rail.rect[0] - main[0] - main[2], RAIL_GAP, "at {width}");
+                    rail
+                } else {
+                    assert!(rt.find("meeting-tasks-column").is_none(), "at {width}");
+                    let steps = visible("meeting-next-steps").rect;
+                    assert!(actions.rect[1] >= steps[1] + steps[3], "at {width}");
+                    visible("meeting-scroll")
+                };
+                assert!(
+                    actions.path.starts_with(&format!("{}/", column.path)),
+                    "at {width}"
+                );
             }
         }
     }
@@ -405,10 +480,12 @@ mod tests {
         check.close_finding();
         assert!(!check.check.panel && !pane_open(&check));
 
-        let meetings = detail_state(nav::Page::Meetings, root.path()).meetings;
-        assert!(!pane_open(&detail_state(nav::Page::Meetings, root.path())));
+        let meeting = detail_state(nav::Page::Meetings, root.path());
+        assert!(meeting.page() == nav::Page::Meetings);
+        assert_eq!(meeting.current().unwrap().id, "1800000000001-1");
+        assert!(!pane_open(&meeting));
         let mut s = detail_state(nav::Page::Memory, root.path());
-        s.meetings = meetings;
+        s.meetings = meeting.meetings;
         assert!(pane_open(&s));
         s.close_record();
         assert!(!pane_open(&s));

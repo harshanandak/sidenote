@@ -51,11 +51,11 @@ fn in_parent(name: &str) -> bool {
 /// in `phase`, so no press reaches Hex. No parts file is written: a held meeting leaves the list.
 fn page(phase: SavedPhase, size: (f32, f32)) -> Runtime<State> {
     crate::test_paths::isolate();
-    for id in [MEETING, OTHER] {
+    for (id, title) in [(MEETING, "Beta launch plan"), (OTHER, "Beta follow-up")] {
         let folder = core::meetings_dir().join(id);
         std::fs::create_dir_all(&folder).unwrap();
         let summary = serde_json::json!({
-            "title": "Beta launch plan",
+            "title": title,
             "context": ["The team met to plan the beta launch."],
             "topics": [{"title": "Launch", "points": [{"type": "decided", "text": "Ship the beta on Friday."}]}],
         });
@@ -244,11 +244,58 @@ fn saved_caption_and_live_pill_show_recording_and_pause_in_their_own_headers() {
     assert!(rt.find("meeting-resume").is_some());
 }
 
+fn assert_ask_clock(rt: &Runtime<State>, elsewhere: bool) {
+    let elements = rt.elements();
+    let one = |key: &str| {
+        let mut matches = elements
+            .iter()
+            .filter(|e| !e.exiting && e.key.as_deref() == Some(key));
+        let el = matches.next().unwrap_or_else(|| panic!("missing {key}"));
+        assert!(matches.next().is_none(), "duplicate {key}");
+        assert!(el.visible[2] > 0.0 && el.visible[3] > 0.0, "hidden {key}");
+        el
+    };
+    let surface = one(if rt.state.on_live() {
+        "live-pane"
+    } else {
+        "meeting-bottom-bar"
+    });
+    let ask = one("ask-pill");
+    let pill = one("recording-logo-pill");
+    let clock = one("recording-pill-time");
+    assert!(ask.path.starts_with(&format!("{}/", surface.path)));
+    assert!(pill.path.starts_with(&format!("{}/", ask.path)));
+    assert!(clock.path.starts_with(&format!("{}/", pill.path)));
+    assert_eq!(clock.text.as_deref(), Some("12:04"));
+    assert!(rt.find("recording-open").is_none(), "no titlebar chip");
+    assert!(rt.find("recording-pill").is_none(), "no titlebar pill");
+    if elsewhere {
+        let open = one("recording-elsewhere-pill");
+        assert!(pill.path.starts_with(&format!("{}/", open.path)));
+        assert_eq!(open.label.as_deref(), Some("Open the active meeting"));
+        assert_eq!(open.rect[3], 32.0);
+        assert!(rt.find("meeting-pause").is_none());
+    } else {
+        let pause = one("meeting-pause");
+        assert!(pause.path.starts_with(&format!("{}/", pill.path)));
+        assert_eq!(pause.label.as_deref(), Some("Pause recording"));
+        assert!(rt.find("recording-elsewhere-pill").is_none());
+    }
+}
+
 #[test]
 fn recording_clock_stays_visible_on_the_live_page() {
     if in_parent("recording_clock_stays_visible_on_the_live_page") {
         return;
     }
+    crate::test_paths::isolate();
+    let folder = core::meetings_dir().join(MEETING);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("english-transcript.md"),
+        "[00:00:06.000] Demo (English): Friday works for the beta.\n",
+    )
+    .unwrap();
     let mut rt = page(SavedPhase::Recording, DEFAULT_SIZE);
     assert!(rt.find(nav::TITLEBAR_NEW_MEETING).is_none());
     rt.update(|s, _| {
@@ -271,53 +318,55 @@ fn recording_clock_stays_visible_on_the_live_page() {
         (record.focusable, record.help.as_deref()),
         (true, Some(reason))
     );
-    rt.update(|s, tx| s.select(MEETING, tx));
-    rt.frame(0.2);
-    assert!(rt.find("ask-pill").is_some());
-    assert!(rt.find("meeting-pause").is_some());
-    assert!(
-        rt.find("recording-open").is_none(),
-        "the recording meeting still has the top-right recording pill"
-    );
-
-    rt.update(|s, _| s.meeting_ui.tabs = true);
-    rt.frame(0.2);
-    assert!(rt.find("recording-open").is_none(), "no titlebar chip");
-    assert!(
-        rt.find("recording-pill-time").is_some(),
-        "the tabbed page keeps the Ask pill"
-    );
-
-    rt.update(|s, _| {
-        s.meeting_ui.tabs = false;
-        s.selected = Some(OTHER.into());
-        s.load_saved();
+    rt.update(|s, tx| {
+        s.select(MEETING, tx);
+        s.finish_meeting_switch();
     });
     rt.frame(0.2);
-    assert!(
-        rt.find("recording-logo-pill").is_some(),
-        "the active recording keeps its Ask pill on another meeting"
+    assert_eq!(rt.state.meeting_tab, meeting::Tab::Summary);
+    assert_eq!(
+        element(&rt, "meeting-title").text.as_deref(),
+        Some("Beta launch plan")
     );
-    let elsewhere = element(&rt, "recording-elsewhere-pill");
-    assert_eq!(elsewhere.label.as_deref(), Some("Open the active meeting"));
-    assert_eq!(elsewhere.rect[3], 32.0);
-    assert!(rt.find("meeting-pause").is_none());
+    assert!(rt.find("sec-context").is_some());
+    assert!(rt.find("meeting-transcript-view").is_none());
+    assert_ask_clock(&rt, false);
+
+    tap(&mut rt, "meeting-transcript");
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(rt.state.selected.as_deref(), Some(MEETING));
+    assert_eq!(rt.state.meeting_tab, meeting::Tab::Transcript);
+    assert!(rt.find("sec-context").is_none());
+    let transcript = element(&rt, "meeting-transcript-view");
+    let words = element(&rt, "transcript-words");
+    assert!(words.path.starts_with(&format!("{}/", transcript.path)));
+    assert_eq!(words.text.as_deref(), Some("Friday works for the beta."));
+    assert!(words.visible[2] > 0.0 && words.visible[3] > 0.0);
+    assert_ask_clock(&rt, false);
+
+    rt.update(|s, tx| {
+        s.select(OTHER, tx);
+        s.finish_meeting_switch();
+    });
+    rt.frame(0.2);
+    assert_eq!(rt.state.selected.as_deref(), Some(OTHER));
+    assert_eq!(
+        element(&rt, "meeting-title").text.as_deref(),
+        Some("Beta follow-up")
+    );
+    assert!(rt.find("sec-context").is_some());
+    assert!(rt.find("meeting-transcript-view").is_none());
+    assert_ask_clock(&rt, true);
     assert!(rt.find("meeting-resume").is_none());
     assert!(rt.find("hex-pause").is_none());
     assert!(rt.find("hex-stop").is_none());
 
     tap(&mut rt, "recording-elsewhere-pill");
     assert!(rt.state.on_live());
-    assert!(rt.find("meeting-pause").is_some());
-    assert!(
-        rt.find("recording-open").is_none(),
-        "the live page already shows the recording clock"
-    );
+    assert!(rt.find("live-notes-input").is_some());
+    assert_ask_clock(&rt, false);
     assert!(rt.find("recording-live-dot").is_none());
-    assert!(
-        rt.find("recording-pill").is_none(),
-        "no titlebar pill container on the live page"
-    );
     rt.update(|s, _| {
         s.go_meetings(); // Startup moved from Meetings to Home; the deleted-meetings control is on Meetings.
         s.set_sidebar(false);
