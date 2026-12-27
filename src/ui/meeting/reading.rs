@@ -3160,6 +3160,7 @@ mod tests {
         let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), Some(live));
         configure_claude(&mut rt);
         press_visible(&mut rt, "meeting-generate");
+        finish_notes_request(&mut rt);
         let session = rt.state.live.as_ref().and_then(|l| l.session.as_ref());
         assert_eq!(
             session.map(|m| m.id.as_str()),
