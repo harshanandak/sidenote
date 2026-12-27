@@ -879,16 +879,20 @@ fn run_in(
 }
 
 fn local_parts(id: &str) -> Vec<String> {
-    meeting_parts::read(&super::state_dir(), id)
-        .ok()
-        .flatten()
-        .map_or_else(
-            || vec![id.to_owned()],
-            |session| match session.ended_in_hex() {
-                true => Vec::new(),
-                false => session.parts.into_iter().map(|part| part.id).collect(),
-            },
-        )
+    part_ids(
+        id,
+        meeting_parts::read(&super::state_dir(), id).ok().flatten(),
+    )
+}
+
+fn part_ids(id: &str, session: Option<meeting_parts::Meeting>) -> Vec<String> {
+    session.map_or_else(
+        || vec![id.to_owned()],
+        |session| match session.ended_in_hex() {
+            true => Vec::new(),
+            false => session.parts.into_iter().map(|part| part.id).collect(),
+        },
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -920,6 +924,7 @@ impl MissingAudio {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TranscriptStatus {
+    pub phase: Option<meeting_parts::Phase>,
     pub live_only: Option<bool>,
     pub missing: Option<MissingAudio>,
     pub interruption: Option<&'static str>,
@@ -952,7 +957,12 @@ pub fn recording_status(id: &str) -> TranscriptStatus {
 fn read_status(id: &str, check_input: bool) -> TranscriptStatus {
     let recordings = super::meetings_dir();
     let mut status = TranscriptStatus::default();
-    let parts = local_parts(id);
+    let session =
+        meeting_parts::read_for_transcript(&super::state_dir(), id).map(|(meeting, phase)| {
+            status.phase = phase;
+            meeting
+        });
+    let parts = part_ids(id, session);
     let single = parts.len() == 1;
     for part in parts {
         let folder = recordings.join(part);

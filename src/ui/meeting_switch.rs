@@ -11,12 +11,14 @@ pub(super) struct Switch {
 /// Each selection owns a new channel. Dropping its receiver also rejects A-B-A replies.
 struct Pending {
     reply: mpsc::Receiver<Loaded>,
-    id: String,
+    id: Option<String>,
     key: String,
     thread: Option<String>,
     generation: u64,
     initial: Saved,
     refreshed: bool,
+    opening: bool,
+    return_key: Option<String>,
 }
 
 struct Loaded {
@@ -28,6 +30,16 @@ struct Loaded {
 }
 
 impl Switch {
+    pub(super) fn remember_return(&mut self, key: &str) {
+        if let Some(pending) = &mut self.pending {
+            pending.return_key = Some(key.to_owned());
+        }
+    }
+
+    pub(super) fn loading(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub(super) fn cancel(&mut self) {
         self.pending = None;
     }
@@ -43,6 +55,22 @@ impl Switch {
 
 impl State {
     pub(super) fn begin_meeting_switch(&mut self, id: &str) {
+        self.begin_saved_read(Some(id.to_owned()), true);
+    }
+
+    pub(super) fn reload_saved(&mut self) {
+        let opening = self
+            .current()
+            .is_some_and(meeting::transcribe_again::needs_check)
+            || self
+                .meeting_switch
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.opening && pending.id == self.selected);
+        self.begin_saved_read(self.selected.clone(), opening);
+    }
+
+    fn begin_saved_read(&mut self, id: Option<String>, opening: bool) {
         let key = self.ask_key();
         let scope = self.active_scoped_ask().map(chats::to_chat_scope);
         let thread = self.active_scoped_thread_id().map(str::to_owned);
@@ -62,8 +90,8 @@ impl State {
                 .get(&key)
                 .cloned()
                 .unwrap_or_default();
-            if key == id
-                && let Some(checked) = self.tasks.checked.get(id)
+            if id.as_ref() == Some(&key)
+                && let Some(checked) = self.tasks.checked.get(&key)
             {
                 self.saved.checked.clone_from(checked);
             }
@@ -71,13 +99,19 @@ impl State {
         self.ask_settings.loaded_scope.clone_from(&key);
         self.show_latest_question();
         let local = self.current().is_some_and(|m| m.device.is_none());
-        let notes = self
-            .current()
-            .is_some_and(|m| !m.notes.is_empty() && !m.has_summary());
+        let notes = opening
+            && self
+                .current()
+                .is_some_and(|m| !m.notes.is_empty() && !m.has_summary());
+        let return_key = self
+            .meeting_switch
+            .pending
+            .take()
+            .filter(|old| old.id == id && old.key == key && old.thread == thread)
+            .and_then(|old| old.return_key);
         let store = self.store.clone();
         let wake = self.waker.clone();
         let (send, reply) = mpsc::channel();
-        let id = id.to_owned();
         self.meeting_switch.pending = Some(Pending {
             reply,
             id: id.clone(),
@@ -86,7 +120,12 @@ impl State {
             generation,
             initial: self.saved.clone(),
             refreshed: false,
+            opening,
+            return_key: None,
         });
+        if let Some(key) = return_key {
+            self.return_to_answer(key);
+        }
         if std::thread::Builder::new()
             .name("meeting-switch".into())
             .spawn(move || {
@@ -108,14 +147,22 @@ impl State {
                             })
                     }
                 };
+                let id = id.as_deref().unwrap_or_default();
                 let notes = notes
-                    && core::meeting_parts::read(&core::state_dir(), &id).is_ok_and(|m| {
+                    && core::meeting_parts::read(&core::state_dir(), id).is_ok_and(|m| {
                         m.is_some_and(|m| m.parts.is_empty() && m.pending_start_ms.is_none())
                     });
-                let transcript = local.then(|| core::retranscribe::recording_status(&id));
-                let suggestions = local
+                let transcript = local.then(|| {
+                    if opening {
+                        core::retranscribe::recording_status(id)
+                    } else {
+                        core::retranscribe::transcript_status(id)
+                    }
+                });
+                let suggestions = opening
+                    && local
                     && core::recognition::RecognitionCache::load(&core::state_dir()).is_ok_and(
-                        |cache| cache.meetings.get(&id).is_some_and(|rows| !rows.is_empty()),
+                        |cache| cache.meetings.get(id).is_some_and(|rows| !rows.is_empty()),
                     );
                 if send
                     .send(Loaded {
@@ -176,8 +223,8 @@ impl State {
 
     /// Reads again when something was saved while the files were being read.
     fn apply_meeting_switch(&mut self, pending: Pending, loaded: Loaded) -> bool {
-        if self.selected.as_ref() != Some(&pending.id)
-            || self.current().is_none()
+        if self.selected != pending.id
+            || (pending.id.is_some() && self.current().is_none())
             || self.ask_key() != pending.key
             || self.ask_settings.loaded_scope != pending.key
             || self.active_scoped_thread_id() != pending.thread.as_deref()
@@ -193,14 +240,17 @@ impl State {
             self.meeting_tab = meeting::Tab::Notes;
         }
         if self.transcribe.status.is_none() && self.current().is_some_and(|m| m.device.is_none()) {
-            self.transcribe.status = loaded.transcript.map(|status| (pending.id.clone(), status));
+            self.transcribe.status = pending.id.clone().zip(loaded.transcript);
         }
         if !pending.refreshed && loaded.suggestions {
             self.refresh_speaker_suggestions();
         }
         if !pending.refreshed && self.saved == pending.initial {
             if pending.generation != core::mutation_generation() {
-                self.begin_meeting_switch(&pending.id);
+                self.begin_saved_read(pending.id, pending.opening);
+                if let Some(key) = pending.return_key {
+                    self.meeting_switch.remember_return(&key);
+                }
                 return true;
             }
             match loaded.saved {
@@ -208,9 +258,13 @@ impl State {
                     if loaded.missing_thread {
                         self.ask_settings.scoped_threads.remove(&pending.key);
                     }
-                    if pending.key == pending.id {
-                        self.meeting_switch.cache.insert(pending.key, saved.clone());
-                        self.tasks.checked.insert(pending.id, saved.checked.clone());
+                    if pending.id.as_ref() == Some(&pending.key) {
+                        self.meeting_switch
+                            .cache
+                            .insert(pending.key.clone(), saved.clone());
+                        self.tasks
+                            .checked
+                            .insert(pending.key, saved.checked.clone());
                     }
                     if self.saved != saved {
                         self.saved = saved;
@@ -223,8 +277,12 @@ impl State {
                         "Could not read the saved ticks and answers. Check the app data folder."
                             .into()
                     });
+                    return true;
                 }
             }
+        }
+        if let Some(key) = pending.return_key {
+            self.return_to_answer(key);
         }
         true
     }

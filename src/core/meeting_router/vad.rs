@@ -62,6 +62,8 @@ pub struct Checkpoint {
     context: Vec<f32>,
     #[serde(default)]
     finished: bool,
+    #[serde(default)]
+    edge: Option<Span>,
 }
 impl Checkpoint {
     /// Buffers `audio` and detects every completed window (and the tail when
@@ -106,21 +108,43 @@ impl Checkpoint {
             input.extend_from_slice(&self.buffer[..take]);
             let detected = detect(&input).map_err(|_| Error::Unavailable)?;
             let base = self.buffer_start - self.context.len() as u64;
+            let mut previous = self.edge.take();
             for (span_start, span_end) in detected {
-                let clipped = (
+                let mut clipped = (
                     (base + span_start).max(self.buffer_start),
                     (base + span_end).min(window_end),
                 );
-                if clipped.1 > clipped.0 && clipped.1 - clipped.0 > MIN_SPAN_SAMPLES {
+                if clipped.1 <= clipped.0 {
+                    continue;
+                }
+                if let Some(left) = previous.take() {
+                    if left.1 == clipped.0
+                        && (left.1 - left.0 <= MIN_SPAN_SAMPLES
+                            || clipped.1 - clipped.0 <= MIN_SPAN_SAMPLES)
+                    {
+                        clipped.0 = left.0;
+                    } else if left.1 - left.0 > MIN_SPAN_SAMPLES {
+                        spans.push(left);
+                    }
+                }
+                if clipped.1 == window_end {
+                    self.edge = Some(clipped);
+                } else if clipped.1 - clipped.0 > MIN_SPAN_SAMPLES {
                     spans.push(clipped);
                 }
             }
+            spans.extend(previous.filter(|(start, end)| end - start > MIN_SPAN_SAMPLES));
             let keep = CONTEXT_SAMPLES.min(input.len());
             self.context = input[input.len() - keep..].to_vec();
             self.buffer.drain(..take);
             self.buffer_start = window_end;
         }
         if last {
+            spans.extend(
+                self.edge
+                    .take()
+                    .filter(|(start, end)| end - start > MIN_SPAN_SAMPLES),
+            );
             self.finished = true;
         }
         Ok(spans)
@@ -367,6 +391,50 @@ mod tests {
                 (WINDOW_SAMPLES as u64, WINDOW_SAMPLES as u64 + 5_000),
             ]
         );
+    }
+
+    #[test]
+    fn join_short_edges_before_filtering_across_a_checkpoint() {
+        for (left, right) in [
+            (3000, 3000),
+            (4000, 6000),
+            (6000, 4000),
+            (2000, 2000),
+            (6000, 0),
+        ] {
+            let mut audio = vec![0.0; WINDOW_SAMPLES + 8000];
+            let start = WINDOW_SAMPLES - left;
+            let end = WINDOW_SAMPLES + right;
+            audio[start..end].fill(0.8);
+            audio[100..4100].fill(0.8);
+            let mut state = Checkpoint::default();
+            let mut spans = state
+                .push(
+                    ("job", "mic"),
+                    0,
+                    16000,
+                    &audio[..WINDOW_SAMPLES],
+                    false,
+                    runs_above,
+                )
+                .unwrap();
+            let mut restored: Checkpoint =
+                serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+            spans.extend(
+                restored
+                    .push(
+                        ("job", "mic"),
+                        WINDOW_SAMPLES as u64,
+                        16000,
+                        &audio[WINDOW_SAMPLES..],
+                        true,
+                        runs_above,
+                    )
+                    .unwrap(),
+            );
+            let expected = (left + right > 4000).then_some((start as u64, end as u64));
+            assert_eq!(spans, expected.into_iter().collect::<Vec<_>>());
+        }
     }
 
     #[test]
