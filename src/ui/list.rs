@@ -769,8 +769,8 @@ fn home_row(
         .min_w(0.0)
         .on_press(open.clone());
     // The row action ("Try again", "Choose an agent", "Turn on Meeting summary",
-    // "Use first 4 hours"). Same key, label and press in both layouts; only its
-    // placement changes.
+    // the first-part summary action). Same key, label and press in both layouts;
+    // only its placement changes.
     let mut action: Option<El> = None;
     if problem && let Some(job) = &notes_job {
         let setup = job.state == JobState::NoHelper;
@@ -784,7 +784,7 @@ fn home_row(
         ) {
             core::notes::Request::SortAgain
         } else if matches!(job.state, core::notes::JobState::TooLong { .. }) {
-            core::notes::Request::FirstPart
+            super::notes_status::FIRST_PART_ACTION.1
         } else {
             job.retry_request()
         };
@@ -802,7 +802,7 @@ fn home_row(
                         "Choose an agent"
                     }
                 } else if matches!(job.state, core::notes::JobState::TooLong { .. }) {
-                    "Use first 4 hours"
+                    super::notes_status::FIRST_PART_ACTION.0
                 } else {
                     "Try again"
                 },

@@ -76,6 +76,30 @@ fn edits_need_confirm(job: &Job) -> bool {
     job.state == JobState::NeedsClick && job.message == core::notes::queue::EDITS_NEED_CONFIRM
 }
 
+/// The action label and request for a summary of the start of a long meeting.
+/// The row and the banner both use it, so they stay in step.
+pub(in crate::ui) const FIRST_PART_ACTION: (&str, Request) =
+    ("Write summary from start", Request::FirstPart);
+
+fn meeting_length(minutes: u64) -> String {
+    let hours = match minutes / 60 {
+        0 => String::new(),
+        1 => "1 hour".into(),
+        h => format!("{h} hours"),
+    };
+    let rest = match minutes % 60 {
+        0 => String::new(),
+        1 => "1 minute".into(),
+        m => format!("{m} minutes"),
+    };
+    match (hours.is_empty(), rest.is_empty()) {
+        (false, false) => format!("{hours} {rest}"),
+        (false, true) => hours,
+        (true, false) => rest,
+        (true, true) => "0 minutes".into(),
+    }
+}
+
 fn summary_message(job: &Job, selected: Option<Helper>) -> String {
     let helper = job.helper.or(selected);
     let name = helper.map(Helper::name).unwrap_or("The summary tool");
@@ -101,10 +125,10 @@ fn summary_message(job: &Job, selected: Option<Helper>) -> String {
         JobState::BadOutput => format!("{name} replied, but Sidenote could not turn the reply into a summary. Try again. If it keeps happening, press Open instructions to review or reset them. Your transcript is saved."),
         JobState::Done { fallback: true, .. } => "This summary used the default instructions because your own instructions did not work. Edit your instructions before trying again.".into(),
         JobState::Done { .. } => String::new(),
-        JobState::TooLong { minutes } => {
-            let length = if minutes % 60 == 0 { format!("{} hours", minutes / 60) } else { format!("{} hours {} minutes", minutes / 60, minutes % 60) };
-            format!("This meeting ran {length}. Summaries can cover the first 4 hours. Use the button below to summarise the first 4 hours. Your transcript is saved.")
-        },
+        JobState::TooLong { minutes } => format!(
+            "This meeting ran {}. A summary can only cover the start of it, up to a size limit. Use the button below to write a summary from the start. Your full transcript stays saved.",
+            meeting_length(*minutes),
+        ),
         JobState::ContextTooLong { typed_notes, glossary } => {
             let input = match (typed_notes, glossary) {
                 (true, true) => "Typed notes and glossary are each",
@@ -684,9 +708,9 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
         JobState::TooLong { .. } => {
             has_action = true;
             buttons = buttons.child(request_button(
-                "Write summary from the first 4 hours",
+                FIRST_PART_ACTION.0,
                 id,
-                Request::FirstPart,
+                FIRST_PART_ACTION.1,
                 "notes-state-first-part",
                 s,
                 p,
@@ -1400,6 +1424,52 @@ mod tests {
             assert!(text.contains("Try again"));
             assert!(!text.contains("first 4 hours"));
         }
+    }
+    #[test]
+    fn too_long_copy_says_only_the_start_is_summarised() {
+        for (minutes, length) in [
+            (60, "1 hour"),
+            (61, "1 hour 1 minute"),
+            (150, "2 hours 30 minutes"),
+            (360, "6 hours"),
+        ] {
+            let job = Job {
+                state: JobState::TooLong { minutes },
+                helper: Some(Helper::Claude),
+                ..Job::queued()
+            };
+            let text = message(&job, None);
+            assert!(
+                text.contains(&format!("This meeting ran {length}.")),
+                "{minutes}"
+            );
+            assert!(text.contains("only cover the start of it"));
+            assert!(text.contains("from the start. Your full transcript stays saved."));
+            assert!(!text.contains("4 hours"));
+            assert!(!text.contains("16,000"));
+        }
+    }
+    #[test]
+    fn first_part_action_is_one_label_and_request_for_both_layouts() {
+        assert_eq!(
+            FIRST_PART_ACTION,
+            ("Write summary from start", Request::FirstPart)
+        );
+    }
+    #[test]
+    fn typed_notes_overflow_is_not_described_as_a_partial_summary() {
+        let job = Job {
+            state: JobState::ContextTooLong {
+                typed_notes: true,
+                glossary: false,
+            },
+            helper: Some(Helper::Claude),
+            ..Job::queued()
+        };
+        let text = message(&job, None);
+        assert!(text.contains("16,000"));
+        assert!(!text.contains("start of it"));
+        assert!(!text.contains("Write summary from start"));
     }
     #[test]
     fn a_late_queued_scan_checks_the_current_receipt() {
