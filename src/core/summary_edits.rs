@@ -888,6 +888,11 @@ mod tests {
             (json!(["A B", "C"]), "A\n\nB C", json!(["A", "B C"])),
             (json!(["Alpha.", ""]), "Edited\n\n", json!(["Edited", ""])),
             (json!(["Only"]), "Changed", json!(["Changed"])),
+            (
+                json!(["A\n\nB", "C"]),
+                "A\n\nB\n\nChanged",
+                json!(["A", "B", "Changed"]),
+            ),
         ] {
             let (_dir, root, folder) = fixture();
             let generated = json!({"context":parts});

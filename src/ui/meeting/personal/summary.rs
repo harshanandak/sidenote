@@ -199,15 +199,6 @@ pub(super) fn save(s: &mut State) {
             reviewed.push((entry.field, entry.expected.clone()));
             continue;
         }
-        if entry.field == Field::Context
-            && entry
-                .inputs
-                .iter()
-                .any(|input| input.text.contains(PARAGRAPH))
-        {
-            e.error = Some("Keep each context field to one paragraph.".into());
-            return;
-        }
         let text = entry
             .inputs
             .iter()
