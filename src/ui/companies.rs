@@ -104,6 +104,8 @@ pub struct CompanyUi {
     pub person_company: Option<String>,
     link_intent: LinkIntent,
     pub email: TextEdit,
+    /// The email the person editor opened with, so an unchanged inherited email is not written back.
+    opened_email: String,
 }
 impl CompanyUi {
     pub fn load(root: &Path) -> Self {
@@ -1132,6 +1134,25 @@ impl State {
             core::people::ResolvedName::Unset | core::people::ResolvedName::Conflict => None,
         };
         self.companies.email = TextEdit::new(person_email(self, person).unwrap_or_default());
+        self.companies.opened_email = self.companies.email.text.clone();
+    }
+}
+/// Email to save for a person: an unchanged email keeps the person's own record exactly as it was.
+fn person_email_to_save(s: &State, person: &str) -> Option<String> {
+    let own = s
+        .companies
+        .data
+        .catalog
+        .people
+        .get(&core::people::key(person))
+        .and_then(|link| link.email.as_deref())
+        .map(str::trim)
+        .filter(|email| !email.is_empty());
+    let typed = s.companies.email.text.trim();
+    if typed == s.companies.opened_email.trim() {
+        own.map(str::to_owned)
+    } else {
+        Some(typed.to_owned())
     }
 }
 pub(crate) fn invalid_domain_message(raw: &str) -> String {
@@ -1482,10 +1503,11 @@ pub(super) fn person_editor(s: &State, k: &Kit, p: Palette, notice: Option<El>) 
                         .button_disabled(blocked)
                         .on_press(|s: &mut State| {
                             if let Some(person) = s.companies.person.clone() {
+                                let email = person_email_to_save(s, &person);
                                 s.company_edit(Edit::Link {
                                     person,
                                     company: s.companies.link_intent.clone(),
-                                    email: Some(s.companies.email.text.trim().into()),
+                                    email,
                                 });
                             }
                         }),
@@ -4151,6 +4173,151 @@ mod tests {
             );
             assert!(org_view(s, "a").1.catalog.people.is_empty());
             assert!(org_view(s, "b").1.catalog.people.is_empty());
+        });
+    }
+
+    fn alias_email_affiliations() -> core::people::Affiliations {
+        core::people::Affiliations::with_roster(
+            &core::Config::default(),
+            "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |",
+        )
+    }
+
+    #[test]
+    fn saving_inherited_alias_email_unchanged_leaves_own_record_empty() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            s.people.affiliations = alias_email_affiliations();
+            s.tasks.teams = core::Teams::default();
+            s.companies.data = Companies::link(
+                root.path(),
+                "Avery R",
+                LinkIntent::Keep,
+                Some("avery@bolt.example".into()),
+            )
+            .unwrap();
+            s.edit_person_company("Avery Reed");
+            assert_eq!(s.companies.email.text, "avery@bolt.example");
+
+            let email = person_email_to_save(s, "Avery Reed");
+            assert_eq!(email, None);
+            s.companies.data = Companies::link(
+                root.path(),
+                "Avery Reed",
+                s.companies.link_intent.clone(),
+                email,
+            )
+            .unwrap();
+            assert_eq!(s.companies.data.catalog.people["avery reed"].email, None);
+            assert_eq!(
+                person_email(s, "Avery Reed").as_deref(),
+                Some("avery@bolt.example")
+            );
+
+            s.companies.data = Companies::link(
+                root.path(),
+                "Avery R",
+                LinkIntent::Keep,
+                Some("new@bolt.example".into()),
+            )
+            .unwrap();
+            assert_eq!(
+                person_email(s, "Avery Reed").as_deref(),
+                Some("new@bolt.example")
+            );
+
+            s.companies.data =
+                Companies::link(root.path(), "Avery R", LinkIntent::Keep, None).unwrap();
+            assert_eq!(person_email(s, "Avery Reed"), None);
+        });
+    }
+
+    #[test]
+    fn explicitly_edited_inherited_email_is_written_to_own_record() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            s.people.affiliations = alias_email_affiliations();
+            s.tasks.teams = core::Teams::default();
+            s.companies.data = Companies::link(
+                root.path(),
+                "Avery R",
+                LinkIntent::Keep,
+                Some("avery@bolt.example".into()),
+            )
+            .unwrap();
+            s.edit_person_company("Avery Reed");
+            s.companies.email = TextEdit::new("  desk@acme.example ".into());
+
+            let email = person_email_to_save(s, "Avery Reed");
+            assert_eq!(email.as_deref(), Some("desk@acme.example"));
+            s.companies.data = Companies::link(
+                root.path(),
+                "Avery Reed",
+                s.companies.link_intent.clone(),
+                email,
+            )
+            .unwrap();
+            assert_eq!(
+                s.companies.data.catalog.people["avery reed"]
+                    .email
+                    .as_deref(),
+                Some("desk@acme.example")
+            );
+
+            s.companies.data = Companies::link(
+                root.path(),
+                "Avery R",
+                LinkIntent::Keep,
+                Some("new@bolt.example".into()),
+            )
+            .unwrap();
+            assert_eq!(
+                person_email(s, "Avery Reed").as_deref(),
+                Some("desk@acme.example")
+            );
+        });
+    }
+
+    #[test]
+    fn own_direct_email_still_edits_and_clears_as_before() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            s.people.affiliations = alias_email_affiliations();
+            s.tasks.teams = core::Teams::default();
+            s.companies.data = Companies::link(
+                root.path(),
+                "Avery Reed",
+                LinkIntent::Keep,
+                Some("own@bolt.example".into()),
+            )
+            .unwrap();
+            s.edit_person_company("Avery Reed");
+            assert_eq!(s.companies.email.text, "own@bolt.example");
+            assert_eq!(
+                person_email_to_save(s, "Avery Reed").as_deref(),
+                Some("own@bolt.example")
+            );
+
+            s.companies.email = TextEdit::new("   ".into());
+            let cleared = person_email_to_save(s, "Avery Reed");
+            assert_eq!(cleared, None);
+            s.companies.data = Companies::link(
+                root.path(),
+                "Avery Reed",
+                s.companies.link_intent.clone(),
+                cleared,
+            )
+            .unwrap();
+            assert_eq!(person_email(s, "Avery Reed"), None);
+
+            s.companies.email = TextEdit::new("again@bolt.example".into());
+            assert_eq!(
+                person_email_to_save(s, "Avery Reed").as_deref(),
+                Some("again@bolt.example")
+            );
         });
     }
 
