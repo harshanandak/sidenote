@@ -13,10 +13,13 @@ from __future__ import annotations
 import argparse
 import http.client
 from collections.abc import Callable
+import contextlib
 import json
 import math
 import os
+import queue
 import re
+import runpy
 import shutil
 import signal
 import socket
@@ -219,7 +222,7 @@ def build_env(tmp_root: Path) -> dict[str, str]:
     env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("HEX_MEETING_", "SIDENOTE_"))
+        if not k.startswith(("HEX_MEETING_", "HEX_MEETINGS_", "SIDENOTE_"))
     }
     dirs = {
         "home": tmp_root / "home",
@@ -1082,6 +1085,87 @@ def task_tick_is_done(tick: dict[str, Any]) -> bool:
     if "mark not done" in label.lower() or "uncheck" in label.lower():
         return True
     return False
+
+
+def check_mcp_stdio(exe: str, tmp_root: Path, deadline_at: float) -> dict[str, Any]:
+    step = "17_mcp_stdio"
+    phase = "isolation"
+
+    def remaining():
+        seconds = deadline_at - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError
+        return seconds
+
+    try:
+        root = tmp_root.resolve(strict=True) / "mcp-stdio"
+        root.mkdir()
+        env = build_env(root)
+        command = [exe, "--mcp", "--data-dir", env["SIDENOTE_DATA_DIR"],
+                   "--meetings-dir", env["SIDENOTE_HEX_DIR"], "--peers-dir", env["SIDENOTE_PEERS_DIR"]]
+        client = runpy.run_path(str(SUITE_DIR.parent / "mcp-smoke.py"))["stdio_client"]
+        remaining()
+        errors = root / "stderr.log"
+        with errors.open("wb") as stderr:
+            proc = subprocess.Popen(
+                command, cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=stderr, text=True, encoding="utf-8",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        reader = None
+        try:
+            send, replies, reader = client(proc, [], remaining)
+            phase = "initialize"
+            version = "2025-11-25"
+            info = send({"jsonrpc": "2.0", "id": 1, "method": phase, "params": {
+                "protocolVersion": version, "capabilities": {},
+                "clientInfo": {"name": "routine-qa", "version": "1"},
+            }})
+            server = info.get("serverInfo")
+            if (info.get("protocolVersion") != version or not isinstance(info.get("capabilities"), dict)
+                    or not isinstance(server, dict) or not all(isinstance(server.get(k), str) for k in ("name", "version"))):
+                raise ValueError("invalid initialization")
+            send({"jsonrpc": "2.0", "method": "notifications/initialized"}, reply=False)
+            phase = "tools/list"
+            tools = send({"jsonrpc": "2.0", "id": 2, "method": phase, "params": {}}).get("tools")
+            if not isinstance(tools, list) or not tools:
+                raise ValueError("empty or invalid tool list")
+            if any(not isinstance(tool, dict) or not isinstance(tool.get("name"), str) for tool in tools):
+                raise ValueError("invalid tool entry")
+            if not any(tool["name"] == "list_meetings" for tool in tools):
+                raise ValueError("missing list_meetings")
+            phase = "tools/call"
+            result = send({"jsonrpc": "2.0", "id": 3, "method": phase,
+                           "params": {"name": "list_meetings", "arguments": {}}})
+            if (result.get("isError", False) is not False or not isinstance(result.get("content"), list)
+                    or not result["content"] or result["structuredContent"]["data"]["items"] != []):
+                raise ValueError("list_meetings failed or isolated profile was not empty")
+            phase = "shutdown"
+            proc.stdin.close()
+            if proc.wait(timeout=remaining()) != 0 or replies.get(timeout=remaining()) is not None:
+                raise ValueError("unclean MCP exit or unexpected stdout")
+            return {"status": "passed", "tools": len(tools), "read": "list_meetings"}
+        except (OSError, ValueError):
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=1)
+            if (phase == "initialize" and proc.poll() == 2
+                    and "External MCP is unavailable in Sidenote Stable." in errors.read_text("utf-8", "replace")):
+                return {"status": "unavailable", "reason": "Stable builds turn external MCP off"}
+            raise
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=3)
+            if reader is not None:
+                reader.join(timeout=1)
+            with contextlib.suppress(OSError):
+                proc.stdin.close()
+            if reader is None or not reader.is_alive():
+                proc.stdout.close()
+    except (TimeoutError, subprocess.TimeoutExpired, queue.Empty) as error:
+        raise QaFailure(step, f"MCP {phase} timed out", code=124) from error
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise QaFailure(step, f"MCP {phase} failed: {error}") from error
 
 
 def check_serve(exe: str, tmp_root: Path, env: dict[str, str], deadline: float) -> dict[str, Any]:
@@ -3130,6 +3214,15 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                         continue
                     coverage["fixture_scene_renders"] += 1
                     done(step)
+
+            try:
+                coverage["mcp_stdio"] = check_mcp_stdio(
+                    args.exe, tmp_root, min(total_deadline_at, time.monotonic() + args.step_deadline)
+                )
+                done("17_mcp_stdio")
+            except QaFailure as fail:
+                coverage["mcp_stdio"] = {"status": "failed", "reason": fail.reason}
+                record_failure(fail)
 
             run_platform_checks(args.exe, tmp_root, env, total_deadline_at, coverage, done, record_failure)
 

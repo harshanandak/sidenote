@@ -298,5 +298,48 @@ class QaRoutineNegativeTests(unittest.TestCase):
                     self.assertIsNotNone(qa.validate_settings_tree(tree, *wrong))
 
 
+class McpStdioTests(unittest.TestCase):
+    def test_stdio_session(self):
+        popen = qa.subprocess.Popen
+        server = MODULE_PATH.resolve().parent / "testdata" / "mcp_server.py"
+        for case, reason in (("ok", None), ("stable", None), ("crash", "initialize failed"),
+                             ("silent", "initialize timed out"),
+                             ("invalid", "initialize failed"), ("id", "Invalid or failed"),
+                             ("empty", "empty or invalid"), ("missing", "missing list_meetings"),
+                             ("error", "list_meetings failed"), ("hang", "shutdown timed out")):
+            with self.subTest(case=case), tempfile.TemporaryDirectory(prefix="QA build ") as folder:
+                root = Path(folder).resolve()
+                binary = root / "download" / "sidenote"
+                binary.parent.mkdir()
+                binary.touch()
+                children = []
+
+                def launch(command, **kwargs):
+                    self.assertEqual(command[0], str(binary))
+                    self.assertEqual(kwargs["creationflags"], getattr(qa.subprocess, "CREATE_NO_WINDOW", 0))
+                    child = popen([qa.sys.executable, "-I", str(server), case, *command[1:]], **kwargs)
+                    children.append(child)
+                    return child
+
+                with patch.object(qa.subprocess, "Popen", launch), \
+                        patch.dict(os.environ, {"SIDENOTE_EXE": "installed"}):
+                    deadline = qa.time.monotonic() + (2 if case in ("silent", "hang") else 10)
+                    if reason:
+                        with self.assertRaisesRegex(qa.QaFailure, reason):
+                            qa.check_mcp_stdio(str(binary), root, deadline)
+                    else:
+                        self.assertEqual(qa.check_mcp_stdio(str(binary), root, deadline)["status"],
+                                         "unavailable" if case == "stable" else "passed")
+                    self.assertIsNotNone(children[0].poll())
+
+    def test_refuses_unisolated_launch(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(qa.subprocess, "Popen") as launch:
+            root = Path(folder)
+            (root / "mcp-stdio").mkdir()
+            with self.assertRaisesRegex(qa.QaFailure, "isolation"):
+                qa.check_mcp_stdio("sidenote", root, float("inf"))
+            launch.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
