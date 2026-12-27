@@ -1325,17 +1325,27 @@ mod tests {
         rt.update(|s, _| s.go_meetings());
         settle(&mut rt);
         check(&rt, "meetings list");
-        rt.update(|s, tx| s.select(&s.meetings[0].id.clone(), tx));
-        settle(&mut rt);
-        check(&rt, "saved meeting reading");
-        rt.update(|s, _| s.meeting_ui.tabs = true);
-        settle(&mut rt);
-        check(&rt, "saved meeting tabbed");
-        rt.update(|s, _| {
-            s.meeting_ui.tabs = false;
-            s.open_live();
+        rt.update(|s, tx| {
+            let saved = &mut s.meetings[1];
+            saved.summary.verify = vec![DRAFT.into()];
+            saved.transcript_raw = "[00:00:06.000] Maya (English): Check the schedule.".into();
+            saved.lines = core::parse_transcript(&saved.transcript_raw).into();
+            let id = saved.id.clone();
+            s.select(&id, tx);
         });
         settle(&mut rt);
+        assert!(element(&rt, "verify-0").visible[3] > 0.0);
+        check(&rt, "saved meeting summary");
+        tap(&mut rt, "meeting-transcript");
+        assert_eq!(rt.state.meeting_tab, crate::ui::meeting::Tab::Transcript);
+        assert!(element(&rt, "line-0").visible[3] > 0.0);
+        check(&rt, "saved meeting transcript");
+        tap(&mut rt, "segment0");
+        assert_eq!(rt.state.meeting_tab, crate::ui::meeting::Tab::Summary);
+        assert!(element(&rt, "verify-0").visible[3] > 0.0);
+        check(&rt, "saved meeting summary again");
+        tap(&mut rt, "recording-pill-time");
+        assert!(rt.state.on_live());
         check(&rt, "live again");
         for (key, page) in [
             ("view-tasks", "tasks"),
