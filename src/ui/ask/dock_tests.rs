@@ -438,6 +438,56 @@ fn check_effort_fills(mode: ThemeMode) {
     );
 }
 
+fn seed_ask_layout_transcript(meeting: &std::path::Path) {
+    std::fs::write(
+        meeting.join("english-transcript.md"),
+        "[00:00:06.000] Maya (English): Synthetic discussion.\n",
+    )
+    .unwrap();
+}
+
+fn check_reading_ask(rt: &mut Runtime<State>, id: &str, check: impl Fn(&Runtime<State>, &str)) {
+    use crate::ui::meeting::Tab;
+
+    rt.update(|s, tx| s.select(id, tx));
+    settle(rt);
+    let summary = element(rt, "sec-context").rect;
+    for (control, tab, name) in [
+        (None, Tab::Summary, "meeting-summary"),
+        (
+            Some("meeting-transcript"),
+            Tab::Transcript,
+            "meeting-transcript",
+        ),
+        (Some("segment0"), Tab::Summary, "meeting-summary-return"),
+    ] {
+        if let Some(key) = control {
+            click(rt, key);
+        }
+        assert_eq!(rt.state.meeting_tab, tab, "{name}");
+        let (column, text, expected) = if tab == Tab::Transcript {
+            (
+                "meeting-transcript-surface",
+                "transcript-words",
+                "Synthetic discussion.",
+            )
+        } else {
+            ("sec-context", "ctx-0", "Synthetic summary")
+        };
+        let words = element(rt, text);
+        assert_eq!(words.text.as_deref(), Some(expected), "{name}");
+        assert!(
+            words.opacity > 0.0 && words.visible[2] > 0.0 && words.visible[3] > 0.0,
+            "{name}"
+        );
+        let rect = element(rt, column).rect;
+        let pill = element(rt, "ask-pill").rect;
+        assert_eq!((rect[0], rect[2]), (summary[0], summary[2]), "{name}");
+        assert_eq!((pill[0], pill[2]), (rect[0], rect[2]), "{name}");
+        check(rt, name);
+    }
+}
+
 #[test]
 fn ask_pill_is_640_and_centred_on_content_column_at_1320() {
     if isolated_process::run(
@@ -456,6 +506,7 @@ fn ask_pill_is_640_and_centred_on_content_column_at_1320() {
         br#"{"title":"Synthetic planning","context":["Synthetic summary"]}"#,
     )
     .unwrap();
+    seed_ask_layout_transcript(&meeting);
     let mut rt = home((1320.0, 900.0));
     rt.update(|s, _| {
         s.config.features.tasks = true;
@@ -494,24 +545,16 @@ fn ask_pill_is_640_and_centred_on_content_column_at_1320() {
     assert_eq!((focused_pill[0], focused_pill[2]), (pill[0], 640.0));
     press(&mut rt, Key::Escape);
 
-    // Meeting (reading view)
-    rt.update(|s, tx| {
-        s.meeting_ui.tabs = false;
-        s.select(id, tx);
+    check_reading_ask(&mut rt, id, |rt, name| {
+        let pill = element(rt, "ask-pill").rect;
+        let head = element(rt, "meeting-header").rect;
+        assert_eq!((pill[2], pill[3]), (640.0, ASK_HEIGHT), "{name}");
+        assert_eq!((head[2], pill[0]), (678.0, head[0] + 38.0), "{name}");
+        if rt.state.meeting_tab == crate::ui::meeting::Tab::Summary {
+            let summary = element(rt, "summary-top").rect;
+            assert_eq!((summary[2], pill[0]), (640.0, summary[0]), "{name}");
+        }
     });
-    settle(&mut rt);
-    let pill = element(&rt, "ask-pill").rect;
-    let head = element(&rt, "meeting-header").rect;
-    assert_eq!((pill[2], pill[3]), (640.0, ASK_HEIGHT));
-    assert_eq!((head[2], pill[0]), (678.0, head[0] + 38.0));
-
-    // Meeting (tabbed view)
-    rt.update(|s, _| s.meeting_ui.tabs = true);
-    settle(&mut rt);
-    let pill = element(&rt, "ask-pill").rect;
-    let summary = element(&rt, "summary-top").rect;
-    assert_eq!((pill[2], pill[3]), (640.0, ASK_HEIGHT));
-    assert_eq!((summary[2], pill[0]), (640.0, summary[0]));
 
     // Tasks, People, Check, Memory
     for (name, page, open) in [
@@ -551,6 +594,7 @@ fn ask_pill_clamps_to_viewport_with_side_gutters_at_390() {
         br#"{"title":"Synthetic phone","context":["Synthetic summary"]}"#,
     )
     .unwrap();
+    seed_ask_layout_transcript(&meeting);
     let mut rt = home((390.0, 844.0));
     rt.update(|s, _| {
         s.config.features.tasks = true;
@@ -579,16 +623,7 @@ fn ask_pill_clamps_to_viewport_with_side_gutters_at_390() {
     settle(&mut rt);
     assert_clamped(&rt, "notes");
 
-    rt.update(|s, tx| {
-        s.meeting_ui.tabs = false;
-        s.select(id, tx);
-    });
-    settle(&mut rt);
-    assert_clamped(&rt, "meeting-reading");
-
-    rt.update(|s, _| s.meeting_ui.tabs = true);
-    settle(&mut rt);
-    assert_clamped(&rt, "meeting-tabs");
+    check_reading_ask(&mut rt, id, assert_clamped);
 
     for (name, page, open) in [
         (

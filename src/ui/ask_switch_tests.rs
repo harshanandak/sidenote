@@ -3417,6 +3417,27 @@ fn the_ask_bar_is_centered_at_the_default_width() {
     the_bar_is_centered("the_ask_bar_is_centered_at_the_default_width", DEFAULT_SIZE);
 }
 
+fn reading_ask_column(rt: &Runtime<State>, tab: meeting::Tab) -> [f32; 4] {
+    assert_eq!(rt.state.meeting_tab, tab);
+    let (column, key, expected) = match tab {
+        meeting::Tab::Summary => ("meeting-point-pt-0-0", "meeting-point-text-pt-0-0", POINT),
+        meeting::Tab::Transcript => ("meeting-transcript-surface", "transcript-words", "Ready?"),
+        _ => panic!("unexpected meeting section {tab:?}"),
+    };
+    assert!(
+        rt.elements().iter().any(|e| {
+            e.key.as_deref() == Some(key)
+                && e.text.as_deref() == Some(expected)
+                && !e.exiting
+                && e.opacity > 0.0
+                && e.visible[2] > 0.0
+                && e.visible[3] > 0.0
+        }),
+        "{tab:?} should show {expected:?}"
+    );
+    element(rt, column).rect
+}
+
 #[test]
 fn saved_meeting_ask_bounds_match_the_frame_in_reading_and_tabbed_modes() {
     if in_parent("saved_meeting_ask_bounds_match_the_frame_in_reading_and_tabbed_modes") {
@@ -3441,15 +3462,24 @@ fn saved_meeting_ask_bounds_match_the_frame_in_reading_and_tabbed_modes() {
         let mut rt = page_with_cited_point_at(size);
         wait_for_memory_startup(&mut rt);
         rt.set_system_reduced_motion(true);
-        for tabs in [false, true] {
-            rt.update(|s, tx| {
-                tx.blur();
-                scene_agents(s, ALL_AGENTS);
-                s.sidebar_sized.set(true);
-                s.sidebar_open.set(sidebar);
-                s.meeting_ui.tabs = tabs;
-            });
-            poll_ask_bar(&mut rt);
+        rt.update(|s, tx| {
+            tx.blur();
+            scene_agents(s, ALL_AGENTS);
+            s.sidebar_sized.set(true);
+            s.sidebar_open.set(sidebar);
+        });
+        poll_ask_bar(&mut rt);
+        for (control, tab) in [
+            (None, meeting::Tab::Summary),
+            (Some("meeting-transcript"), meeting::Tab::Transcript),
+            (Some("segment0"), meeting::Tab::Summary),
+        ] {
+            if let Some(control) = control {
+                rt.update(|_, tx| tx.blur());
+                poll_ask_bar(&mut rt);
+                tap(&mut rt, control);
+                poll_ask_bar(&mut rt);
+            }
 
             let assert_bounds = |rt: &Runtime<State>, key, expected: [f32; 4]| {
                 let actual = rect_of(rt, key);
@@ -3458,21 +3488,21 @@ fn saved_meeting_ask_bounds_match_the_frame_in_reading_and_tabbed_modes() {
                         .into_iter()
                         .zip(expected)
                         .all(|(actual, expected)| (actual - expected).abs() <= 1.0),
-                    "{key} at {size:?}, tabs={tabs}: expected {expected:?}, got {actual:?}",
+                    "{key} at {size:?}, {tab:?}: expected {expected:?}, got {actual:?}",
                 );
             };
             assert_bounds(&rt, "meeting-pane", page);
-            if tabs {
-                let summary = rect_of(&rt, "summary-top");
-                assert!((summary[0] - field[0]).abs() <= 1.0);
-                assert!((summary[2] - field[2]).abs() <= 1.0);
-            }
+            let column = reading_ask_column(&rt, tab);
+            assert!((column[0] - field[0]).abs() <= 1.0);
+            assert!((column[2] - field[2]).abs() <= 1.0);
+            assert_bounds(&rt, "ask-pill", field);
             assert_bounds(&rt, "ask-field", field);
             for key in ["ask-thread", "thread-scroll"] {
                 assert!(rt.find(key).is_none(), "{key} is mounted while Ask is idle");
             }
 
             focus_ask_card(&mut rt);
+            assert_bounds(&rt, "ask-pill", field);
             assert_bounds(&rt, "ask-field", field);
             assert_bounds(&rt, "ask-wrap", focus_layer);
         }
@@ -3506,52 +3536,52 @@ fn the_ask_bar_is_centered_at_each_meeting_reading_width() {
         (360.0, 900.0),
         (640.0, short_height),
     ];
-    for (tabs, open, close) in [
-        (false, "meeting-transcript", "segment0"),
-        (true, "tab-transcript", "tab-summary"),
-    ] {
-        for (width, height) in sizes {
-            rt.set_viewport((width, height), 1.0);
-            for sidebar in [true, false] {
-                rt.update(|s, _| {
-                    s.sidebar_open.set(sidebar);
-                    s.meeting_ui.tabs = tabs;
-                });
-                settle_ask_bar(&mut rt);
-                assert_eq!(rt.state.sidebar_docked(), sidebar && width >= NARROW);
-                for (transcript, control) in
-                    [(false, None), (true, Some(open)), (false, Some(close))]
-                {
-                    if let Some(control) = control {
-                        tap(&mut rt, control);
-                        settle_ask_bar(&mut rt);
-                    }
-                    assert_eq!(rt.state.meeting_tab == meeting::Tab::Transcript, transcript);
-                    let column = match (tabs, transcript) {
-                        (false, false) => "meeting-point-pt-0-0",
-                        (false, true) => "meeting-transcript-surface",
-                        (true, true) => "meeting-transcript-column",
-                        (true, _) => "summary-top",
-                    };
-                    let [column_x, _, column_w, _] = rect_of(&rt, column);
-                    for key in ["ask-pill", "ask-thread"] {
-                        let [x, _, w, _] = rect_of(&rt, key);
-                        assert_eq!(
-                            (x, w),
-                            (column_x, column_w),
-                            "{key} at {width}x{height}, sidebar={sidebar}, tabs={tabs}, transcript={transcript}"
-                        );
-                    }
-                    if height == short_height {
-                        assert_short_meeting_ask_clearance(&rt, open);
-                    }
+    let more = format!("more-meeting-{MEETING}-button");
+    for (width, height) in sizes {
+        rt.set_viewport((width, height), 1.0);
+        for sidebar in [true, false] {
+            rt.update(|s, _| s.sidebar_open.set(sidebar));
+            settle_ask_bar(&mut rt);
+            assert_eq!(rt.state.sidebar_docked(), sidebar && width >= NARROW);
+            let [left, _, column_width, _] = rect_of(&rt, "meeting-point-pt-0-0");
+            let check = |rt: &Runtime<State>, tab, time_open| {
+                let column = reading_ask_column(rt, tab);
+                assert_eq!((column[0], column[2]), (left, column_width));
+                assert_eq!(rt.find("transcript-jump").is_some(), time_open);
+                for key in ["ask-pill", "ask-thread"] {
+                    let [x, _, w, _] = rect_of(rt, key);
+                    assert_eq!(
+                        (x, w),
+                        (left, column_width),
+                        "{key} at {width}x{height}, sidebar={sidebar}, {tab:?}, time_open={time_open}"
+                    );
                 }
+                assert_eq!(rect_of(rt, "ask-pill")[3], widgets::ASK_HEIGHT);
+                if height == short_height {
+                    assert_short_meeting_ask_clearance(rt, time_open);
+                }
+            };
+            check(&rt, meeting::Tab::Summary, false);
+            for (control, time_open) in [
+                ("meeting-transcript", false),
+                ("transcript-time-toggle", true),
+            ] {
+                if time_open {
+                    tap(&mut rt, &more);
+                    settle_ask_bar(&mut rt);
+                }
+                tap(&mut rt, control);
+                settle_ask_bar(&mut rt);
+                check(&rt, meeting::Tab::Transcript, time_open);
+                tap(&mut rt, "segment0");
+                settle_ask_bar(&mut rt);
+                check(&rt, meeting::Tab::Summary, false);
             }
         }
     }
 }
 
-fn assert_short_meeting_ask_clearance(rt: &Runtime<State>, transcript_tab: &str) {
+fn assert_short_meeting_ask_clearance(rt: &Runtime<State>, time_open: bool) {
     let thread = element(rt, "ask-thread");
     let pill = element(rt, "ask-pill");
     assert!(!thread.inert && thread.opacity > 0.0);
@@ -3564,15 +3594,17 @@ fn assert_short_meeting_ask_clearance(rt: &Runtime<State>, transcript_tab: &str)
         20.0
     );
 
-    let controls: &[_] = match (rt.state.meeting_tab, rt.state.meeting_ui.tabs) {
-        (meeting::Tab::Transcript, true) => {
-            &[transcript_tab, "transcript-toolbar", "transcript-footer"]
+    let mut controls = vec!["segment0", "meeting-transcript"];
+    if rt.state.meeting_tab == meeting::Tab::Transcript {
+        controls.extend([
+            "transcript-counts",
+            "transcript-footer",
+            "transcript-scroll",
+        ]);
+        if time_open {
+            controls.extend(["transcript-toolbar", "transcript-jump"]);
         }
-        (meeting::Tab::Transcript, false) => {
-            &[transcript_tab, "transcript-counts", "transcript-footer"]
-        }
-        _ => &[transcript_tab],
-    };
+    }
     for key in controls {
         let control = element(rt, key);
         assert!(control.visible[3] > 0.0, "{key} is hidden");
