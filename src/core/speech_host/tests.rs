@@ -242,6 +242,63 @@ mod put {
     use super::*;
     use std::io::Read;
 
+    #[test]
+    fn short_writes_resume_at_the_first_unwritten_byte_across_chunks() {
+        let body: Vec<_> = (0..UPLOAD_CHUNK + 17).map(|i| (i % 251) as u8).collect();
+        let mut script = [
+            (UPLOAD_CHUNK, 13),
+            (UPLOAD_CHUNK - 13, 7),
+            (UPLOAD_CHUNK - 20, UPLOAD_CHUNK - 20),
+            (17, 5),
+            (12, 12),
+        ]
+        .into_iter();
+        let mut accepted = Vec::new();
+        let result = write_upload(
+            &body,
+            10_000,
+            request_timeout(105_000, &|| 0),
+            |chunk, ms| {
+                let (offered, written) = script.next().unwrap();
+                assert_eq!(ms, 10_000);
+                assert_eq!(chunk.len(), offered);
+                accepted.extend_from_slice(&chunk[..written]);
+                Some(written)
+            },
+        );
+        assert_eq!(result, Some(()));
+        assert_eq!(script.next(), None);
+        assert_eq!(accepted, body);
+    }
+
+    #[test]
+    fn zero_progress_fails_without_another_write() {
+        let mut writes = [1, 0].into_iter();
+        let result = write_upload(b"abc", 10_000, request_timeout(105_000, &|| 0), |_, _| {
+            Some(writes.next().unwrap())
+        });
+        assert_eq!(result, None);
+        assert_eq!(writes.next(), None);
+    }
+
+    #[test]
+    fn short_write_retries_use_only_the_remaining_budget() {
+        let now = std::cell::Cell::new(0);
+        let mut attempts = Vec::new();
+        let result = write_upload(
+            b"abc",
+            10_000,
+            request_timeout(1500, &|| now.get()),
+            |chunk, ms| {
+                attempts.push((chunk[0], ms));
+                now.set(now.get() + 750);
+                Some(1)
+            },
+        );
+        assert_eq!(result, None);
+        assert_eq!(attempts, [(b'a', 1500), (b'b', 750)]);
+    }
+
     fn upload(body: &[u8], stall_ms: i64, budget_ms: i64, moving: bool) -> (Option<u32>, Duration) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         listener.set_nonblocking(true).unwrap();

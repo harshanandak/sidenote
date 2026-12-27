@@ -406,6 +406,34 @@ fn request(
     request_with_upload_limit(url, token, call, clock, 10_000, read_body)
 }
 
+fn request_timeout(deadline: i64, clock: &dyn Fn() -> i64) -> impl Fn(i64) -> Option<i32> {
+    move |cap| {
+        let ms = deadline.saturating_sub(clock()).clamp(0, cap);
+        (ms > 0).then_some(ms as i32)
+    }
+}
+
+/// One full write needs about 820 bytes/s at the ten-second stall limit.
+const UPLOAD_CHUNK: usize = 8192;
+
+fn write_upload(
+    body: &[u8],
+    stall_ms: i64,
+    timeout: impl Fn(i64) -> Option<i32>,
+    mut write: impl FnMut(&[u8], i32) -> Option<usize>,
+) -> Option<()> {
+    for mut chunk in body.chunks(UPLOAD_CHUNK) {
+        while !chunk.is_empty() {
+            let written = write(chunk, timeout(stall_ms)?)?;
+            if written == 0 {
+                return None;
+            }
+            chunk = chunk.get(written..)?;
+        }
+    }
+    Some(())
+}
+
 fn request_with_upload_limit(
     url: &url::Url,
     token: &[u8],
@@ -448,10 +476,7 @@ fn request_with_upload_limit(
     let deadline = call
         .deadline
         .map_or(default, |deadline| deadline.at_ms.min(default));
-    let timeout = |cap| {
-        let ms = deadline.saturating_sub(clock()).clamp(0, cap);
-        (ms > 0).then_some(ms as i32)
-    };
+    let timeout = request_timeout(deadline, clock);
     // These buffers outlive the synchronous calls; each handle is closed in reverse order.
     unsafe {
         let handle = |raw| ptr::NonNull::new(raw).map(Handle);
@@ -510,26 +535,20 @@ fn request_with_upload_limit(
             return None;
         }
         if upload {
-            /// One full write needs about 820 bytes/s at the ten-second stall limit.
-            const CHUNK: usize = 8192;
-            for mut chunk in call.body.chunks(CHUNK) {
-                while !chunk.is_empty() {
-                    let ms = timeout(stall_ms)?;
-                    let mut written = 0;
-                    if WinHttpSetTimeouts(raw, ms, ms, ms, ms) == 0
-                        || WinHttpWriteData(
-                            raw,
-                            chunk.as_ptr().cast(),
-                            chunk.len() as u32,
-                            &mut written,
-                        ) == 0
-                        || written == 0
-                    {
-                        return None;
-                    }
-                    chunk = chunk.get(written as usize..)?;
+            write_upload(call.body, stall_ms, &timeout, |chunk, ms| {
+                let mut written = 0;
+                if WinHttpSetTimeouts(raw, ms, ms, ms, ms) == 0
+                    || WinHttpWriteData(
+                        raw,
+                        chunk.as_ptr().cast(),
+                        chunk.len() as u32,
+                        &mut written,
+                    ) == 0
+                {
+                    return None;
                 }
-            }
+                Some(written as usize)
+            })?;
         }
         let ms = timeout(if upload { 100_000 } else { 5000 })?;
         if WinHttpSetTimeouts(raw, ms, ms, ms, ms) == 0
