@@ -116,7 +116,7 @@ fn workshop() -> State {
         tags: Vec::new(),
         search: Default::default(),
     }];
-    state.meeting_ui.tabs = true;
+    state.meeting_ui.tabs = false;
     state.highlight = Some(2);
     state
 }
@@ -142,7 +142,7 @@ fn transcript_row_trees_preserve_source_order_and_metadata() {
     let imported = [line(None, "Imported")].into();
     let empty = Arc::default();
     for (tabs, original, filter, source, shown, keys, words) in [
-        (true, false, "", &lines, 4, all, "Cited map"),
+        (false, false, "", &lines, 4, all, "Cited map"),
         (
             true,
             false,
@@ -202,19 +202,35 @@ fn transcript_row_trees_preserve_source_order_and_metadata() {
     }
     let mut state = rt.state;
     state.meetings[0].lines = lines;
-    state.meeting_ui.tabs = true;
+    state.meeting_ui.tabs = false;
     let mut rt = Runtime::with_text(state, isolated_row, size, Env::default(), fonts());
     rt.settle_all();
     rt.frame(0.0);
     let elements = rt.elements();
-    let keys: Vec<_> = elements.iter().filter_map(|e| e.key.as_deref()).collect();
-    assert_eq!(keys, ["meeting-gap-3", "line-3", "transcript-speaker"]);
+    let mut row_keys: Vec<_> = elements
+        .iter()
+        .filter_map(|e| e.key.as_deref())
+        .filter(|k| k.starts_with("line-") || k.starts_with("meeting-gap-"))
+        .collect();
+    row_keys.dedup();
+    assert_eq!(row_keys, ["meeting-gap-3", "line-3"]);
+    assert!(
+        elements
+            .iter()
+            .any(|e| e.key.as_deref() == Some("transcript-speaker"))
+    );
     assert!(elements.iter().any(|e| e.text.as_deref() == Some("0:07")));
     assert!(
         elements
             .iter()
             .any(|e| e.text.as_deref() == Some("Last route"))
     );
+    rt.update(|s, _| s.meeting_ui.tabs = true);
+    rt.settle_all();
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let keys: Vec<_> = elements.iter().filter_map(|e| e.key.as_deref()).collect();
+    assert_eq!(keys, ["meeting-gap-3", "line-3", "transcript-speaker"]);
     assert_eq!(
         elements
             .iter()
@@ -323,6 +339,7 @@ fn a_highlight_shows_on_a_transcript_that_is_already_drawn() {
     }
     crate::test_paths::isolate();
     let mut state = workshop();
+    state.meeting_ui.tabs = true;
     let mut live = Live::scene(Phase::Paused, None);
     live.session = meeting_parts::read(&core::state_dir(), ID).unwrap();
     state.live = Some(live);
