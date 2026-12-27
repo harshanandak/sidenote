@@ -2002,14 +2002,15 @@ mod tests {
     use super::super::{hex, theme};
     use super::core::{Summary, Topic};
     use super::{
-        Meeting, Point, State, find_all, pane, person_color, summary_sections, turn_avatar_colors,
+        Meeting, Point, State, Tab, find_all, pane, person_color, summary_sections,
+        turn_avatar_colors,
     };
     use rune::{Env, Runtime, text::TextSystem};
 
-    fn tabbed_fixture(topics: usize) -> Meeting {
+    fn meeting_fixture(topics: usize) -> Meeting {
         Meeting {
             source_device_id: None,
-            folder: std::path::PathBuf::from("synthetic/tabbed-scroll"),
+            folder: std::path::PathBuf::from("synthetic/meeting-scroll"),
             device: None,
             id: "1800000000107-1".into(),
             title: "Workshop".into(),
@@ -2053,17 +2054,24 @@ mod tests {
         }
     }
 
-    fn tabbed_meeting(width: f32, height: f32, topics: usize) -> Runtime<State> {
-        crate::test_paths::isolate();
+    fn meeting_page(
+        width: f32,
+        height: f32,
+        meeting: Meeting,
+        setup: impl FnOnce(&mut State),
+    ) -> Runtime<State> {
         let detect = hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(None, false);
         hex::SKIP_INSTALL_DETECT.set(detect);
-        state.meeting_ui.tabs = true;
+        state.meeting_ui.side_panel_open = false;
         state.sidebar_open.set(false);
         state.sidebar_sized.set(true);
         state.app_w.set(width);
-        state.meetings = vec![tabbed_fixture(topics)];
-        state.selected = Some("1800000000107-1".into());
+        state.pane_h.set(height);
+        state.meeting_ui.window_h.set(height);
+        state.selected = Some(meeting.id.clone());
+        state.meetings = vec![meeting];
+        setup(&mut state);
         let mut rt = Runtime::with_text(
             state,
             |s, _| {
@@ -2079,24 +2087,35 @@ mod tests {
         rt
     }
 
-    fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
-        rt.elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(key))
-            .unwrap_or_else(|| panic!("missing {key}"))
-            .rect
+    fn reading_summary(width: f32, height: f32, meeting: Meeting) -> Runtime<State> {
+        let rt = meeting_page(width, height, meeting, |s| {
+            s.meetings[0].lines = vec![goto_line(4, "Avery", "Welcome to the workshop.")].into();
+        });
+        assert_eq!(rt.state.meeting_tab, Tab::Summary);
+        let context = goto_element(&rt, "meeting-main/ctx-0");
+        assert_eq!(
+            context.text.as_deref(),
+            Some("The team met to plan the beta launch.")
+        );
+        assert!(context.visible[2] > 0.0 && context.visible[3] > 0.0);
+        rt
     }
 
+    // At 1200 px Reading confines meeting-scroll to the centered column. Keep this
+    // full-pane regression until the outer gutter also routes wheels to the summary.
     #[test]
     fn tabbed_meeting_wheel_over_the_side_gutter_scrolls_the_summary() {
-        let mut rt = tabbed_meeting(1200.0, 500.0, 12);
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = meeting_page(1200.0, 500.0, meeting_fixture(12), |s| {
+            s.meeting_ui.tabs = true;
+        });
         rt.set_wheel_glide(false);
-        let before = rect(&rt, "summary-top")[1];
-        let pane = rect(&rt, "meeting-pane");
+        let before = goto_element(&rt, "summary-top").rect[1];
+        let pane = goto_element(&rt, "meeting-pane").rect;
         rt.wheel(pane[0] + pane[2] - 8.0, 250.0, -240.0);
         rt.settle_all();
         rt.frame(0.0);
-        let after = rect(&rt, "summary-top")[1];
+        let after = goto_element(&rt, "summary-top").rect[1];
         assert!(
             after < before - 100.0,
             "wheel over the side gutter: summary y before={before}, after={after}"
@@ -2104,8 +2123,37 @@ mod tests {
     }
 
     #[test]
-    fn tabbed_meeting_notice_keeps_scroll_position() {
-        let mut rt = tabbed_meeting(1200.0, 500.0, 12);
+    fn reading_meeting_wheel_over_the_side_gutter_scrolls_the_summary() {
+        let _scoped = crate::test_paths::scoped();
+        // In the fluid layout, the side gutters are inside the scroll viewport.
+        let mut rt = reading_summary(680.0, 500.0, meeting_fixture(12));
+        rt.set_wheel_glide(false);
+        let [left, _, width, _] = goto_element(&rt, "meeting-pane").rect;
+        let [scroll_x, top, scroll_w, height] = goto_element(&rt, "meeting-scroll").visible;
+        let point = goto_element(&rt, "meeting-point-pt-0-0");
+        let [point_x, before, point_w, _] = point.rect;
+        assert!(point.visible[3] > 0.0);
+        let x = left + width - 8.0;
+        assert!(
+            x > point_x + point_w && x >= scroll_x && x < scroll_x + scroll_w,
+            "wheel must hit the right gutter"
+        );
+        rt.wheel(x, top + height / 2.0, -240.0);
+        rt.wheel_ended();
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.scroll_offset_f64("meeting-scroll").unwrap().1 > 0.0);
+        let after = goto_element(&rt, "meeting-point-pt-0-0").rect[1];
+        assert!(
+            after < before - 100.0,
+            "wheel over the side gutter: point y before={before}, after={after}"
+        );
+    }
+
+    #[test]
+    fn reading_meeting_notice_keeps_scroll_position() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = reading_summary(1200.0, 500.0, meeting_fixture(12));
         let settle = |rt: &mut Runtime<State>| {
             for _ in 0..4 {
                 rt.frame(0.2);
@@ -2121,15 +2169,16 @@ mod tests {
         rt.update(|_, tx| tx.scroll_to_instant("meeting-scroll", 0.0, 240.0));
         settle(&mut rt);
         let scrolled = rt.scroll_offset_f64("meeting-scroll").unwrap().1;
-        assert!(scrolled > 0.0, "tabbed meeting did not scroll");
+        assert!(scrolled > 0.0, "meeting summary did not scroll");
 
         rt.update(|s, _| s.notice = Some("Synthetic meeting notice.".into()));
         settle(&mut rt);
         assert!(notice_shown(&rt));
+        assert!(goto_element(&rt, "meeting-reading-notice").visible[3] > 0.0);
         assert_eq!(
             rt.scroll_offset_f64("meeting-scroll").unwrap().1,
             scrolled,
-            "showing a notice reset the tabbed meeting scroll"
+            "showing a notice changed the meeting scroll"
         );
 
         let (x, y) = rt.find("notice-dismiss").expect("notice-dismiss");
@@ -2142,18 +2191,19 @@ mod tests {
         assert_eq!(
             rt.scroll_offset_f64("meeting-scroll").unwrap().1,
             scrolled,
-            "dismissing a notice reset the tabbed meeting scroll"
+            "dismissing a notice changed the meeting scroll"
         );
     }
 
     #[test]
-    fn tabbed_meeting_summary_x_is_continuous_across_widths() {
+    fn reading_meeting_summary_x_is_continuous_across_widths() {
+        let _scoped = crate::test_paths::scoped();
         let breakpoint = super::super::widgets::WIDE_WIDTH;
         for (before_width, after_width) in [(breakpoint - 1.0, breakpoint), (1079.0, 1080.0)] {
-            let before = tabbed_meeting(before_width, 800.0, 1);
-            let after = tabbed_meeting(after_width, 800.0, 1);
-            let before_x = rect(&before, "summary-top")[0];
-            let after_x = rect(&after, "summary-top")[0];
+            let before = reading_summary(before_width, 800.0, meeting_fixture(1));
+            let after = reading_summary(after_width, 800.0, meeting_fixture(1));
+            let before_x = goto_element(&before, "ctx-0").rect[0];
+            let after_x = goto_element(&after, "ctx-0").rect[0];
             assert!(
                 (after_x - before_x).abs() <= 1.0,
                 "summary x at {before_width}={before_x}, at {after_width}={after_x}"
@@ -2590,7 +2640,7 @@ mod tests {
                 "sources": [], "translate": false
             })
         };
-        let mut m = tabbed_fixture(1);
+        let mut m = meeting_fixture(1);
         m.minutes = Some(1);
         m.routed = Some(
             serde_json::from_value(serde_json::json!({
@@ -2811,7 +2861,7 @@ mod tests {
                 "sources": [], "translate": false
             })
         };
-        let mut m = tabbed_fixture(1);
+        let mut m = meeting_fixture(1);
         m.routed = Some(
             serde_json::from_value(serde_json::json!({
                 "schema": "test", "experimental": false, "input_checksum": "test",
@@ -2895,29 +2945,35 @@ mod tests {
     }
 
     #[test]
-    fn tabbed_page_and_transcript_header_put_the_title_on_one_line() {
-        use crate::ui::list::{TITLED_MEETING, assert_titles_on_one_line};
-        for tab in [super::Tab::Summary, super::Tab::Transcript] {
-            assert_titles_on_one_line(
-                &["Supplier catch up"],
-                |s| {
-                    s.meeting_ui.tabs = true;
-                    s.selected = Some(TITLED_MEETING.into());
-                    s.meeting_tab = tab;
-                    s.meetings[0].lines = vec![super::core::Line {
-                        at: "00:00:04".into(),
-                        seconds: Some(4),
-                        who: "Avery".into(),
-                        language: "English".into(),
-                        text: "Hello".into(),
-                    }]
-                    .into();
-                },
-                |s, _| {
-                    let p = theme::palette(true);
-                    pane(s, &theme::kit(&p), p, false, &mut Vec::new())
-                },
-            );
+    fn reading_summary_and_transcript_header_put_the_title_on_one_line() {
+        let _scoped = crate::test_paths::scoped();
+        for raw in crate::ui::list::BROKEN_TITLES {
+            let mut meeting = meeting_fixture(1);
+            meeting.title = raw.into();
+            meeting.diary_title = raw.into();
+            let mut rt = reading_summary(900.0, 2000.0, meeting);
+            for tab in [Tab::Summary, Tab::Transcript] {
+                if tab == Tab::Transcript {
+                    goto_press(&mut rt, "meeting-transcript");
+                    let words = goto_element(&rt, "line-0/transcript-words");
+                    assert_eq!(words.text.as_deref(), Some("Welcome to the workshop."));
+                    assert!(words.visible[2] > 0.0 && words.visible[3] > 0.0);
+                }
+                assert_eq!(rt.state.meeting_tab, tab);
+                let title = goto_element(&rt, "meeting-header/meeting-title");
+                assert_eq!(title.text.as_deref(), Some("Supplier catch up"));
+                assert_eq!(title.label.as_deref(), Some("Supplier catch up"));
+                assert_eq!(title.help.as_deref(), Some("Supplier catch up"));
+                assert_eq!(title.rect[3], 31.0, "{tab:?} title must occupy one line");
+                assert_eq!(title.visible, title.rect);
+                for text in goto_elements(&rt)
+                    .flat_map(|e| [e.text, e.label, e.help, e.accessible_name])
+                    .flatten()
+                {
+                    assert!(!text.contains(['\n', '\r']), "{tab:?} drew {text:?}");
+                }
+                assert_eq!(rt.state.meetings[0].title, raw);
+            }
         }
     }
 }
