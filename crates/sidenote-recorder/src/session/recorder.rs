@@ -188,6 +188,13 @@ impl NativeRecorder {
         *lock(&self.hint) = hint;
     }
 
+    fn capture_time_us(&self, active: &Active) -> u64 {
+        match &self.capture_clock {
+            Some(now_us) => now_us(),
+            None => u64::try_from(active.clock.elapsed().as_micros()).unwrap_or(u64::MAX),
+        }
+    }
+
     /// Sets the paused flag for the active recording `id`; any other id or state is [`RecorderError::NotRecording`], so pause and resume stay scoped to the recording they name.
     /// A resume adds the pause to the paused total before the flag clears, so
     /// capture never sees a resumed recording without its pause.
@@ -197,10 +204,7 @@ impl NativeRecorder {
                 if active.paused.load(Ordering::Acquire) == paused {
                     return Ok(());
                 }
-                let now_us = match &self.capture_clock {
-                    Some(now_us) => now_us(),
-                    None => u64::try_from(active.clock.elapsed().as_micros()).unwrap_or(u64::MAX),
-                };
+                let now_us = self.capture_time_us(active);
                 let pause = &active.pause_clock;
                 if paused {
                     pause.pause(now_us);
@@ -460,6 +464,18 @@ impl RecorderBackend for NativeRecorder {
             }
             State::Recording { active } => Some(active.levels.levels()),
         })
+    }
+
+    fn computer_silent(&self, id: &RecordingId) -> bool {
+        let state = lock(&self.state);
+        let State::Recording { active } = &*state else {
+            return false;
+        };
+        if active.id != *id || active.paused.load(Ordering::Acquire) {
+            return false;
+        }
+        let now_us = self.capture_time_us(active);
+        active.levels.computer_silent(&active.pause_clock, now_us)
     }
 
     fn warning(&self) -> Option<TrackWarning> {

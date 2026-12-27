@@ -639,3 +639,30 @@ fn production_discarded_fleurs_english_keeps_full_hex_baseline_and_reason() {
     assert_eq!(status.transcript_revision.as_deref(), Some(pin.as_str()));
     assert!(status.routing_message().contains("confidence was too low"));
 }
+
+#[test]
+fn admission_accepts_loadable_vad_without_a_local_receipt() {
+    let root = tempfile::tempdir().unwrap();
+    let config = RoutingConfig {
+        model_state_dir: root.path().into(),
+        after_stop_languages: Some(LanguageRoutes {
+            primary: "en".into(),
+            supporting: Vec::new(),
+            routes: [(
+                "en".into(),
+                ProviderRoute {
+                    provider: "hex".into(),
+                    model: "whisper".into(),
+                },
+            )]
+            .into(),
+        }),
+        ..RoutingConfig::default()
+    };
+    super::super::vad::TEST_PROBABILITY.with(|p| {
+        let old = p.replace(Some(1.0));
+        let result = require_cpu_assets(&config);
+        p.set(old);
+        result.unwrap();
+    });
+}

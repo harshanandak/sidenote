@@ -354,6 +354,7 @@ pub(crate) struct NativeLive {
     reconnecting: bool,
     pub(super) saved_ms: Option<u64>,
     pub(super) saving_failed: bool,
+    computer_silent: bool,
     pub(super) levels: Option<sidenote_recorder::Levels>,
     pub(super) saw_active: bool,
     pub(super) paused_total: Duration,
@@ -482,7 +483,11 @@ fn fold_native_live(
         paused || reconnecting,
         Instant::now(),
     );
+    let computer_silent = !paused
+        && matches!(&status,
+        sidenote_recorder::RecorderStatus::Recording { id, .. } if backend.computer_silent(id));
     Some(NativeLive {
+        computer_silent,
         live,
         recording_id,
         started_at_ms,
@@ -515,6 +520,7 @@ fn native_levels_changed(a: &NativeLive, b: &NativeLive) -> bool {
         })
     };
     step(a.levels) != step(b.levels)
+        || a.computer_silent != b.computer_silent
         || a.paused != b.paused
         || a.reconnecting != b.reconnecting
         || a.saving_failed != b.saving_failed
@@ -1475,7 +1481,7 @@ impl State {
             if recording != self.ask_settings.recording {
                 self.meeting_agent_transition();
                 self.ask_settings.recording = recording;
-                self.load_saved();
+                self.reload_saved();
                 if self.waker.is_some() {
                     sidenote::core::ask_session::recording(recording);
                     if recording {
@@ -2282,6 +2288,13 @@ impl State {
             self.stop_native_watcher();
         }
         self.live_sync();
+    }
+
+    pub(super) fn computer_silent(&self) -> bool {
+        self.hex
+            .native_live
+            .as_ref()
+            .is_some_and(|live| live.computer_silent)
     }
 
     /// Whether the built-in recording's microphone is delivering only silence.
