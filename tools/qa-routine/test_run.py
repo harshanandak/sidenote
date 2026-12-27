@@ -299,20 +299,86 @@ class QaRoutineNegativeTests(unittest.TestCase):
 
 
 class DestinationTests(unittest.TestCase):
+    def test_edited_summary_settings_on_disk(self):
+        with tempfile.TemporaryDirectory() as folder:
+            profile = Path(folder)
+            env = qa.build_env(profile)
+            job = qa.seed_edited_summary(profile)
+            # Config::decode requires version and features. Features::legacy
+            # and NotesSettings supply defaults inside those objects.
+            path = Path(env["SIDENOTE_STATE_DIR"]) / "config.json"
+            config = json.loads(path.read_bytes())
+            self.assertIs(type(config["version"]), int)
+            self.assertEqual(config["version"], 1)
+            self.assertIn("features", config)
+            self.assertIsInstance(config["features"], dict)
+            self.assertTrue(all(type(value) is bool for value in config["features"].values()))
+            notes = config["notes"]
+            self.assertEqual((notes["engine"], notes["helper"]), ("app", "claude"))
+            self.assertIs(notes["auto"], False)
+            self.assertIs(type(notes["enabled_at_ms"]), int)
+            self.assertEqual(notes["enabled_at_ms"], 1)
+            meeting = Path(env["SIDENOTE_HEX_DIR"]) / qa.NORTHWIND_ID
+            manifest = json.loads((meeting / "manifest.json").read_bytes())
+            self.assertEqual((manifest["id"], manifest["status"]), (qa.NORTHWIND_ID, "complete"))
+            generated = json.loads((meeting / "english-summary.json").read_bytes())
+            records = json.loads((path.parent / "summary-edits.json").read_bytes())
+            edit = records["edits"][f"{qa.NORTHWIND_ID}/context"]
+            self.assertEqual((edit["meeting"], edit["field"]), (qa.NORTHWIND_ID, "context"))
+            self.assertEqual(edit["base"], " ".join(generated["context"]))
+            self.assertNotEqual(edit["text"], edit["base"])
+            self.assertEqual(edit["text"], qa.EDITED_CONTEXT)
+            self.assertEqual(edit["history"], [{
+                "text": qa.EDITED_CONTEXT, "by": "you", "request": None, "at": "2026-11-22T00:00:00Z",
+            }])
+            self.assertEqual(job, path.parent / "local" / "notes-jobs" / f"{qa.NORTHWIND_ID}.json")
+            receipt = json.loads(job.read_bytes())
+            self.assertEqual(receipt["state"], "needs_click")
+            self.assertEqual(receipt["message"], "summary edits need confirmation")
+            self.assertIs(receipt["replace_summary"], True)
+            self.assertIsNone(receipt.get("request"))
+            self.assertIsNone(receipt.get("edit_consent"))
+            self.assertRegex(receipt["generation"], "^[0-9a-f]{32}$")
+            for key in ("attempts", "updated_at"):
+                self.assertIs(type(receipt[key]), int)
+            for key in ("model", "instructions"):
+                self.assertIsInstance(receipt[key], str)
+
+    def test_desktop_finder_uses_live_target_order(self):
+        tree = {"elements": [
+            {"key": "finder-row-Tasks", "label": "Tasks", "exiting": True},
+            {"key": 'finder-row-Meeting("1793955600000-1")', "label": "Tasks review"},
+            {"key": "finder-row-Tasks", "label": "Tasks", "path": "finder/tasks"},
+            {"path": "finder/tasks/description", "text": "Tasks from your meetings"},
+            {"path": "finder/tasks/outgoing", "text": "Old result", "inert": True},
+            {"key": "finder-row-Settings(None)", "label": "Settings"},
+        ]}
+        self.assertEqual(qa.finder_row_choice(tree, "Tasks"), 1)
+        self.assertEqual(qa.finder_row_choice(tree, "Tasks from your meetings"), 1)
+        self.assertEqual(qa.finder_row_choice(tree, "settings"), 2)
+        self.assertIsNone(qa.finder_row_choice(tree, "Old result"))
+
     def test_activation_checks_the_open_destination(self):
         steps = {}
 
         def capture(step, events, *, absent_keys, validate):
             self.assertIn("finder", absent_keys)
+            self.assertEqual((events[1]["type"], events[1]["name"], events[1]["cmd"]), ("key", "k", True))
+            self.assertEqual(events[2]["key"], "finder-input")
             steps[step] = (events, validate)
 
         qa.check_finder_destinations(capture)
         events, transcript = steps["08_finder_transcript"]
         self.assertEqual(events[-2]["key"], 'finder-row-Transcript("1793955600000-1", 1, false)')
         meeting = {"key": "more-meeting-1793955600000-1-button"}
-        words = "Thanks, Maya. I have the survey numbers ready when we get to them."
+        source = qa.FIXTURE_MEETING_SRC.parent / qa.NORTHWIND_ID / "english-transcript.md"
+        turns = [line for line in source.read_text(encoding="utf-8").splitlines() if line.startswith("[")]
+        self.assertTrue(turns[1].startswith("[00:00:18.000] Tom (English): "))
+        words = turns[1].split("): ", 1)[1]
+        self.assertIn(events[3]["paste"], words)
+        self.assertEqual(sum(events[3]["paste"] in turn for turn in turns), 1)
         tree = {"elements": [
-            meeting, {"key": "meeting-view"}, {"key": "transcript-panel"},
+            meeting, {"key": "meeting-view"}, {"key": "transcript-panel", "path": "panel"},
             {"key": "line-1", "path": "panel/line-1"},
             {"path": "panel/line-1/body", "text": words},
         ]}
@@ -321,65 +387,166 @@ class DestinationTests(unittest.TestCase):
         with self.assertRaisesRegex(qa.QaFailure, "more-meeting-1793955600000-1"):
             transcript(tree, {})
         meeting["key"] = "more-meeting-1793955600000-1-button"
+        tree["elements"][2]["path"] = "other-panel"
+        with self.assertRaisesRegex(qa.QaFailure, "inside 'transcript-panel'"):
+            transcript(tree, {})
+        tree["elements"][2]["path"] = "panel"
+        tree["elements"][-1]["inert"] = True
+        with self.assertRaisesRegex(qa.QaFailure, "line-1"):
+            transcript(tree, {})
+        tree["elements"][-1]["inert"] = False
         tree["elements"][-1]["path"] = "panel/line-10/body"
         with self.assertRaisesRegex(qa.QaFailure, "line-1"):
             transcript(tree, {})
 
         events, task = steps["08_finder_task"]
         self.assertEqual(events[-2]["name"], "Enter")
-        title = {"key": "ptitle", "text": qa.TASK_TITLE}
+        create = json.loads((qa.SCRIPTS_DIR / "06_chats_and_tasks.json").read_bytes())
+        self.assertEqual([e["paste"] for e in create["events"] if "paste" in e], [events[3]["paste"]])
+        title = {"key": "ptitle", "path": "tasks/detail/ptitle"}
+        action = {"key": "pdone", "path": "tasks/detail/pdone", "label": "Mark not done"}
+        title_text = {"path": "tasks/detail/ptitle/#0", "text": events[3]["paste"]}
         tree = {"elements": [
-            {"key": "tasks-pane"}, {"key": "tasks-panel"}, {"key": "list-row", "text": qa.TASK_TITLE}, title,
+            {"key": "tasks-pane", "path": "tasks"}, {"key": "tasks-panel", "path": "tasks/detail"},
+            {"key": "list-row", "text": qa.TASK_TITLE}, title, title_text, action,
         ]}
         task(tree, {})
-        title["text"] = "Wrong task"
+        action["label"] = "Mark done"
+        with self.assertRaisesRegex(qa.QaFailure, "completed manual task"):
+            task(tree, {})
+        action["label"] = "Mark not done"
+        title["path"] = "tasks/list/ptitle"
+        with self.assertRaisesRegex(qa.QaFailure, "inside 'tasks-panel'"):
+            task(tree, {})
+        title["path"] = "tasks/detail/ptitle"
+        title_text["text"] = "Wrong task"
         with self.assertRaisesRegex(qa.QaFailure, "ptitle"):
             task(tree, {})
-        title.update(text=qa.TASK_TITLE, exiting=True)
+        title_text["text"] = qa.TASK_TITLE
+        title["exiting"] = True
         with self.assertRaisesRegex(qa.QaFailure, "ptitle"):
             task(tree, {})
 
+    def assert_worker_excluded(self, path):
+        if os.name == "nt":
+            import _winapi
+            # store_io::open_lock requests read/write access with no sharing.
+            with self.assertRaises(OSError) as caught:
+                handle = _winapi.CreateFile(str(path), 0xC0000000, 0, 0, 3, 0x00200000, 0)
+                _winapi.CloseHandle(handle)
+            self.assertEqual(caught.exception.winerror, 32)
+        else:
+            import fcntl
+            with path.open("r+b") as worker:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(worker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
     def test_regeneration_requires_preservation_and_consent(self):
-        for case in ("success", "lost edit", "queued on cancel", "no consent", "no job"):
+        cases = {
+            "success": None,
+            "silent refusal": "notes-state-banner",
+            "queued while disabled": "without consent",
+            "inert prompt": "regenerate-dialog",
+            "queued on prompt": "without consent",
+            "lost edit": "ctx-0",
+            "queued on cancel": "without consent",
+            "replaced original": "generated summary changed",
+            "no job": "cannot read replacement",
+            "no consent": "missing queued replacement",
+            "invalid consent": "missing queued replacement",
+            "wrong request": "missing queued replacement",
+            "old generation": "missing queued replacement",
+            "no input": "missing queued replacement",
+            "no replacement": "missing queued replacement",
+        }
+        for case, failure in cases.items():
             with self.subTest(case=case), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 calls = []
                 job = root / "edited-summary" / "data" / "local" / "notes-jobs" / f"{qa.NORTHWIND_ID}.json"
 
-                def simulate(step, events, *args, workspace, **kwargs):
+                def simulate(step, events, *, scene, workspace, absent_keys, validate):
                     profile, env = workspace
+                    self.assertEqual(scene, "screens-summary")
                     self.assertEqual(Path(env["HOME"]), profile / "home")
-                    if os.name != "nt":
-                        import fcntl
-                        with (job.parent / "worker.lock").open("rb") as worker:
-                            with self.assertRaises(BlockingIOError):
-                                fcntl.flock(worker, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    calls.append(events[-2]["key"])
-                    receipt = json.loads(job.read_text(encoding="utf-8"))
+                    self.assert_worker_excluded(job.parent / "worker.lock")
+                    calls.append([event["key"] for event in events if event.get("type") == "tap"])
+                    receipt = json.loads(job.read_bytes())
                     self.assertEqual(receipt["state"], "needs_click")
-                    if step == "09_summary_prompt":
-                        return {}
-                    context = qa.EDITED_CONTEXT
-                    if step == "09_summary_cancel":
+                    notes = json.loads((profile / "data" / "config.json").read_bytes())["notes"]
+                    self.assertEqual(notes["helper"], None if step == "09_summary_refused" else "claude")
+                    context = {"key": "ctx-0", "text": qa.EDITED_CONTEXT}
+                    elements = [
+                        context, {"key": "meeting-view"}, {"key": f"more-meeting-{qa.NORTHWIND_ID}-button"},
+                        {"key": "notes-state-banner", "path": "banner"},
+                        {"path": "banner/title", "text": "Your edits were kept"},
+                        {"key": "notes-state-retry", "path": "banner/retry"},
+                    ]
+                    if step == "09_summary_refused":
+                        elements.append({
+                            "path": "elsewhere" if case == "silent refusal" else "banner/error",
+                            "text": "Meeting summaries are off. Choose an agent in Meeting summary settings, then try again.",
+                        })
+                        if case == "queued while disabled":
+                            job.write_bytes(b"{}")
+                    elif step == "09_summary_prompt":
+                        elements = [
+                            {"key": "regenerate-dialog", "path": "dialog", "inert": case == "inert prompt"},
+                            {"path": "dialog/title", "text": "Write the notes again?"},
+                            {
+                                "path": "dialog/body",
+                                "text": "You edited this summary. Edits to lines that change will no longer show.",
+                            },
+                            {"key": "regenerate-keep", "path": "dialog/keep"},
+                            {"key": "regenerate-confirm", "path": "dialog/confirm"},
+                        ]
+                        if case == "queued on prompt":
+                            job.write_bytes(b"{}")
+                    elif step == "09_summary_cancel":
                         if case == "lost edit":
-                            context = "Original"
+                            context["text"] = "Original"
                         if case == "queued on cancel":
-                            job.write_text("{}", encoding="utf-8")
-                    elif case != "no job":
-                        receipt.update(state="queued", generation="new", request="try_again")
-                        if case != "no consent":
-                            receipt["edit_consent"] = "a" * 64
-                        job.write_text(json.dumps(receipt), encoding="utf-8")
-                    tree = {"elements": [{"key": "ctx-0", "text": context}]}
-                    kwargs["validate"](tree, {})
+                            job.write_bytes(b"{}")
+                    elif step == "09_summary_confirm":
+                        elements = elements[:3]
+                        self.assertIn("notes-state-retry", absent_keys)
+                        if case == "replaced original":
+                            (profile / "meetings" / qa.NORTHWIND_ID / "english-summary.json").write_bytes(b"{}")
+                        receipt.update(
+                            state="queued", helper="claude", request="try_again", generation="1" * 32,
+                            input_revision="b" * 64, edit_consent="a" * 64,
+                        )
+                        receipt.update({
+                            "invalid consent": {"edit_consent": int("1" * 64)},
+                            "wrong request": {"request": "make_notes"},
+                            "old generation": {"generation": "0" * 32},
+                            "no input": {"input_revision": None},
+                            "no replacement": {"replace_summary": False},
+                        }.get(case, {}))
+                        if case == "no consent":
+                            del receipt["edit_consent"]
+                        if case == "no job":
+                            job.unlink()
+                        else:
+                            job.write_text(json.dumps(receipt), encoding="utf-8")
+                    else:
+                        self.fail(step)
+                    if step != "09_summary_prompt":
+                        self.assertTrue({"regenerate-dialog", "regenerate-keep", "regenerate-confirm"} <= set(absent_keys))
+                    tree = {"elements": elements}
+                    validate(tree, {})
                     return tree
 
-                if case == "success":
-                    qa.check_edited_summary(root, simulate)
-                    self.assertEqual(calls, ["notes-state-retry", "regenerate-keep", "regenerate-confirm"])
-                else:
-                    with self.assertRaises(qa.QaFailure):
+                if failure:
+                    with self.assertRaisesRegex(qa.QaFailure, failure):
                         qa.check_edited_summary(root, simulate)
+                else:
+                    qa.check_edited_summary(root, simulate)
+                    self.assertEqual(calls, [
+                        ["notes-state-retry"], ["notes-state-retry"],
+                        ["notes-state-retry", "regenerate-keep"],
+                        ["notes-state-retry", "regenerate-confirm"],
+                    ])
                 self.assertFalse(job.exists())
 
 

@@ -1037,6 +1037,34 @@ def write_script(tmp_root: Path, name: str, events: list[dict[str, Any]]) -> Pat
     return path
 
 
+def finder_row_choice(tree: dict[str, Any], query: str) -> int | None:
+    """Return the Down-key count from the first result in the desktop palette."""
+    # Entry::key encodes a Target. finder::overlay emits rows in cursor order.
+    rows = (row for row in find_keys_prefix(tree, "finder-row-") if is_live_element(row))
+    wanted = query.casefold()
+    matches = []
+    for index, row in enumerate(rows):
+        label = str(row.get("label") or "").casefold()
+        if label == wanted:
+            return index
+        if wanted in label:
+            matches.append((1, index))
+            continue
+        path = row.get("path")
+        if not path:
+            continue
+        parts = [label]
+        for child in elements_list(tree):
+            if is_live_element(child) and str(child.get("path", "")).startswith(path + "/"):
+                for field in ("text", "label", "value", "name"):
+                    value = child.get(field)
+                    if isinstance(value, str) and value:
+                        parts.append(value.casefold())
+        if wanted in " ".join(dict.fromkeys(parts)):
+            matches.append((2, index))
+    return min(matches)[1] if matches else None
+
+
 def finder_events(query: str, activation: dict[str, Any]) -> list[dict[str, Any]]:
     return [
         {"t": 0.2, "type": "tap", "key": "nav-home"},
@@ -1048,17 +1076,31 @@ def finder_events(query: str, activation: dict[str, Any]) -> list[dict[str, Any]
     ]
 
 
+def require_live_node(
+    step: str, tree: dict[str, Any], artifacts: dict[str, str], key: str, *, within: str | None = None,
+) -> dict[str, Any]:
+    node = find_key(tree, key)
+    if not node or not is_live_element(node):
+        raise QaFailure(step, f"missing live element {key!r}", artifacts=artifacts)
+    if within:
+        parent = require_live_node(step, tree, artifacts, within)
+        path = parent.get("path")
+        if not path or not str(node.get("path", "")).startswith(path + "/"):
+            raise QaFailure(step, f"expected {key!r} inside {within!r}", artifacts=artifacts)
+    return node
+
+
 def require_live_text(
     step: str, tree: dict[str, Any], artifacts: dict[str, str], key: str, expected: str,
+    *, within: str | None = None,
 ) -> None:
     """Scope text to the destination control, excluding list rows and outgoing views."""
-    node = find_key(tree, key)
-    if node and is_live_element(node):
-        path = node.get("path")
-        for el in elements_list(tree):
-            if el is node or (path and str(el.get("path", "")).startswith(path + "/")):
-                if is_live_element(el) and el.get("text") == expected:
-                    return
+    node = require_live_node(step, tree, artifacts, key, within=within)
+    path = node.get("path")
+    for el in elements_list(tree):
+        if el is node or (path and str(el.get("path", "")).startswith(path + "/")):
+            if is_live_element(el) and el.get("text") == expected:
+                return
     raise QaFailure(step, f"expected live {key!r} with text {expected!r}", artifacts=artifacts)
 
 
@@ -1066,13 +1108,14 @@ def check_finder_destinations(dynamic_step: Callable) -> None:
     # The same query also yields a Meeting hit. Tap the specific Transcript target.
     transcript = "08_finder_transcript"
 
-    def destination(step, keys, key, expected):
-        def validate(tree, art):
-            error = validate_live_tree(tree, keys, ())
-            if error:
-                raise QaFailure(step, error, artifacts=art)
-            require_live_text(step, tree, art, key, expected)
-        return validate
+    def transcript_open(tree, art):
+        require_live_node(transcript, tree, art, "meeting-view")
+        require_live_node(transcript, tree, art, f"more-meeting-{NORTHWIND_ID}-button")
+        require_live_text(
+            transcript, tree, art, "line-1",
+            "Thanks, Maya. I have the survey numbers ready when we get to them.",
+            within="transcript-panel",
+        )
 
     dynamic_step(
         transcript,
@@ -1080,16 +1123,21 @@ def check_finder_destinations(dynamic_step: Callable) -> None:
             "type": "tap", "key": f'finder-row-Transcript("{NORTHWIND_ID}", 1, false)',
         }),
         absent_keys=("finder",),
-        validate=destination(
-            transcript, ("meeting-view", f"more-meeting-{NORTHWIND_ID}-button", "transcript-panel"), "line-1",
-            "Thanks, Maya. I have the survey numbers ready when we get to them.",
-        ),
+        validate=transcript_open,
     )
     task = "08_finder_task"
+
+    def task_open(tree, art):
+        require_live_node(task, tree, art, "tasks-panel", within="tasks-pane")
+        require_live_text(task, tree, art, "ptitle", TASK_TITLE, within="tasks-panel")
+        action = require_live_node(task, tree, art, "pdone", within="tasks-panel")
+        if action.get("label") != "Mark not done":
+            raise QaFailure(task, "expected the completed manual task", artifacts=art)
+
     dynamic_step(
         task, finder_events(TASK_TITLE, {"type": "key", "name": "Enter"}),
         absent_keys=("finder",),
-        validate=destination(task, ("tasks-pane", "tasks-panel"), "ptitle", TASK_TITLE),
+        validate=task_open,
     )
 
 
@@ -1112,12 +1160,17 @@ def seed_edited_summary(root: Path) -> Path:
         json.dumps({"edits": {f"{NORTHWIND_ID}/context": edit}}), encoding="utf-8",
     )
     # request_problem requires an offered selection even before showing consent.
-    config = {"version": 1, "notes": {"engine": "app", "helper": "claude", "auto": False, "enabled_at_ms": 1}}
+    config = {
+        "version": 1,
+        "features": {},
+        "notes": {"engine": "app", "helper": "claude", "auto": False, "enabled_at_ms": 1},
+    }
     (data / "config.json").write_text(json.dumps(config), encoding="utf-8")
     job = data / "local" / "notes-jobs" / f"{NORTHWIND_ID}.json"
     job.parent.mkdir(parents=True)
     job.write_text(json.dumps({
         "state": "needs_click", "message": "summary edits need confirmation",
+        "generation": "0" * 32, "request": None, "helper": None, "next_try_at": None,
         "replace_summary": True, "attempts": 0, "model": "", "instructions": "default", "updated_at": 1,
     }), encoding="utf-8")
     return job
@@ -1128,22 +1181,46 @@ def check_edited_summary(root: Path, dynamic_step: Callable) -> None:
     env = build_env(profile)
     job = seed_edited_summary(profile)
     waiting = job.read_bytes()
-    prompt = [
-        {"t": 0.2, "type": "tap", "key": "nav-meetings"},
-        {"t": 0.5, "type": "tap", "key": f"meeting-{NORTHWIND_ID}"},
-        {"t": 1.4, "type": "tap", "key": "notes-state-retry"},
-    ]
-    buttons = ("regenerate-keep", "regenerate-confirm")
+    prior_generation = json.loads(waiting)["generation"]
+    summary = profile / "meetings" / NORTHWIND_ID / "english-summary.json"
+    original = summary.read_bytes()
+    dialog = ("regenerate-dialog", "regenerate-keep", "regenerate-confirm")
+    refused = "09_summary_refused"
+    prompt = "09_summary_prompt"
     cancel = "09_summary_cancel"
     confirm = "09_summary_confirm"
 
-    def preserved(tree, art):
-        require_live_text(cancel, tree, art, "ctx-0", EDITED_CONTEXT)
-        if not job.is_file() or job.read_bytes() != waiting:
-            raise QaFailure(cancel, "Cancel changed the waiting job", artifacts=art)
+    def valid_hex(value, size):
+        return isinstance(value, str) and len(value) == size and re.fullmatch("[0-9a-f]+", value)
 
-    def queued(tree, art):
-        require_live_text(confirm, tree, art, "ctx-0", EDITED_CONTEXT)
+    def validate(step, tree, art):
+        if not summary.is_file() or summary.read_bytes() != original:
+            raise QaFailure(step, "generated summary changed before publication", artifacts=art)
+        if step != confirm and (not job.is_file() or job.read_bytes() != waiting):
+            raise QaFailure(step, "waiting job changed without consent", artifacts=art)
+        if step == prompt:
+            require_live_text(step, tree, art, "regenerate-dialog", "Write the notes again?")
+            require_live_text(
+                step, tree, art, "regenerate-dialog",
+                "You edited this summary. Edits to lines that change will no longer show.",
+            )
+            for button in dialog[1:]:
+                require_live_node(step, tree, art, button, within="regenerate-dialog")
+            return
+
+        require_live_node(step, tree, art, "meeting-view")
+        require_live_node(step, tree, art, f"more-meeting-{NORTHWIND_ID}-button")
+        require_live_text(step, tree, art, "ctx-0", EDITED_CONTEXT)
+        if step != confirm:
+            require_live_node(step, tree, art, "notes-state-retry", within="notes-state-banner")
+            require_live_text(step, tree, art, "notes-state-banner", "Your edits were kept")
+            if step == refused:
+                require_live_text(
+                    step, tree, art, "notes-state-banner",
+                    "Meeting summaries are off. Choose an agent in Meeting summary settings, then try again.",
+                )
+            return
+
         try:
             receipt = json.loads(job.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
@@ -1153,10 +1230,29 @@ def check_edited_summary(root: Path, dynamic_step: Callable) -> None:
             and receipt.get("state") == "queued"
             and receipt.get("request") == "try_again"
             and receipt.get("replace_summary") is True
-            and isinstance(receipt.get("generation"), str) and receipt["generation"]
-            and re.fullmatch("[0-9a-f]{64}", str(receipt.get("edit_consent")))
+            and receipt.get("helper") == "claude"
+            and receipt.get("generation") != prior_generation
+            and valid_hex(receipt.get("generation"), 32)
+            and valid_hex(receipt.get("input_revision"), 64)
+            and valid_hex(receipt.get("edit_consent"), 64)
         ):
             raise QaFailure(confirm, "missing queued replacement with edit consent", artifacts=art)
+
+    def attempt(step, choice=None):
+        # Headless setup skips refresh. scene_screens reads notes_status and
+        # selects Northwind without replacing the real notes request handler.
+        events = [{"t": 0.5, "type": "tap", "key": "notes-state-retry"}]
+        if choice:
+            events.append({"t": 1.3, "type": "tap", "key": choice})
+        events.append({"t": 2.3, "type": "mark", "name": "end"})
+        absent = () if step == prompt else dialog
+        if step == confirm:
+            absent += ("notes-state-retry",)
+        return dynamic_step(
+            step, events, scene="screens-summary", workspace=(profile, env),
+            absent_keys=absent,
+            validate=lambda tree, art: validate(step, tree, art),
+        )
 
     # run_pending takes worker.lock before consuming any jobs. Windows opens it
     # with share_mode(0), so an existing open handle also excludes that writer.
@@ -1165,21 +1261,18 @@ def check_edited_summary(root: Path, dynamic_step: Callable) -> None:
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
-            if dynamic_step(
-                "09_summary_prompt", prompt + [{"t": 2.2, "type": "mark", "name": "end"}],
-                buttons, ("Write the notes again?", "You edited this summary."), workspace=(profile, env),
-            ) is None:
+            # A valid profile without a selected helper must refuse the same tap.
+            settings = profile / "data" / "config.json"
+            enabled = settings.read_bytes()
+            disabled = json.loads(enabled)
+            disabled["notes"]["helper"] = None
+            settings.write_text(json.dumps(disabled), encoding="utf-8")
+            if attempt(refused) is None:
                 return
-            for step, button, validate in [(cancel, buttons[0], preserved), (confirm, buttons[1], queued)]:
-                tree = dynamic_step(
-                    step, prompt + [
-                        {"t": 2.2, "type": "tap", "key": button},
-                        {"t": 3.2, "type": "mark", "name": "end"},
-                    ],
-                    ("meeting-view",), absent_keys=buttons, validate=validate, workspace=(profile, env),
-                )
-                if tree is None:
-                    break
+            settings.write_bytes(enabled)
+            if attempt(prompt) is None or attempt(cancel, "regenerate-keep") is None:
+                return
+            attempt(confirm, "regenerate-confirm")
         finally:
             # A late worker must find no queued request after the lock is released.
             job.unlink(missing_ok=True)
@@ -1840,44 +1933,6 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
                 pause(0.1)
             return "Ctrl+K did not focus finder-input", tree_meta, tree
 
-        def finder_row_choice(tree: dict[str, Any], query: str) -> int | None:
-            wanted = query.casefold()
-            elems = elements_list(tree)
-            rows: list[tuple[int, int, str]] = []
-            for el in elems:
-                key_value = el.get("key")
-                if not isinstance(key_value, str):
-                    continue
-                match = re.fullmatch(r"finder-row-(\d+)", key_value)
-                if match is None:
-                    continue
-                index = int(match.group(1))
-                label = str(el.get("label") or "")
-                row_path = str(el.get("path") or "")
-                parts = [label]
-                prefix = f"{row_path}/" if row_path else ""
-                if prefix:
-                    for child in elems:
-                        child_path = child.get("path")
-                        if isinstance(child_path, str) and child_path.startswith(prefix):
-                            for field in ("text", "label", "value", "name"):
-                                value = child.get(field)
-                                if isinstance(value, str) and value:
-                                    parts.append(value)
-                combined = " ".join(dict.fromkeys(parts)).casefold()
-                if wanted in combined:
-                    if label.casefold() == wanted:
-                        rank = 0
-                    elif wanted in label.casefold():
-                        rank = 1
-                    else:
-                        rank = 2
-                    rows.append((rank, index, combined))
-            if not rows:
-                return None
-            rows.sort()
-            return rows[0][1]
-
         def navigate(name: str, query: str, keys: tuple[str, ...], texts: tuple[str, ...] = ()) -> bool:
             evidence = {"action": "command-palette navigation", "query": query, "input": "xdotool"}
             tree_meta: dict[str, Any] = {}
@@ -2178,6 +2233,7 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
         absent_keys: tuple[str, ...] = (),
         *,
         theme: str = "dark",
+        scene: str | None = None,
         validate: Callable[[dict[str, Any], dict[str, str]], None] | None = None,
         workspace: tuple[Path, dict[str, str]] | None = None,
     ) -> dict[str, Any] | None:
@@ -2194,6 +2250,7 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                 step_deadline=args.step_deadline,
                 total_deadline_at=total_deadline_at,
                 theme=theme,
+                scene=scene,
             )
             for key in expect_keys:
                 if find_key(tree, key) is None:
