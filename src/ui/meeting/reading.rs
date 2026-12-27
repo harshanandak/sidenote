@@ -728,6 +728,9 @@ fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
     .key("meeting-empty-summary")
 }
 
+/// Shown once above the saved Summary when the loaded summary carries the user's edits.
+const EDITED_NOTICE: &str = "Edited";
+
 fn narrative(
     s: &State,
     m: &Meeting,
@@ -837,6 +840,15 @@ fn narrative(
             return body;
         }
         return body.child(bottom_banner.unwrap_or_else(|| empty_summary(s, m, p)));
+    }
+    if draft.is_none() && m.summary.edited_raw.is_some() {
+        body = body.child(
+            roles::META
+                .wrap(EDITED_NOTICE, p.soft)
+                .key("summary-edited-indicator")
+                .role("status")
+                .mb(12.0),
+        );
     }
     let mut first = true;
     let mut heading =
@@ -4418,6 +4430,57 @@ mod tests {
                 assert!(y >= top && y + h <= top + height + 0.5);
             }
         }
+        isolated_process::acknowledge_pass();
+    }
+
+    fn edited_indicators(rt: &Runtime<State>) -> usize {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.key.as_deref() == Some("summary-edited-indicator"))
+            .count()
+    }
+
+    fn set_loaded_edit(rt: &mut Runtime<State>, id: &str, edited: Option<&str>) {
+        rt.update(|s, _| {
+            let m = s.meetings.iter_mut().find(|m| m.id == id).unwrap();
+            m.summary.edited_raw = edited.map(Into::into);
+        });
+        settle_reading(rt);
+    }
+
+    #[test]
+    fn edited_summary_indicator_shows_once_on_saved_summary() {
+        if reading_test_in_parent("edited_summary_indicator_shows_once_on_saved_summary") {
+            return;
+        }
+        let id = header_fixture(2290, false, true, None);
+        std::fs::write(
+            core::meetings_dir().join(&id).join("english-transcript.md"),
+            "[00:00:06.000] Maya (English): Bring the maps.\n",
+        )
+        .unwrap();
+        let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
+        rt.update(|s, _| s.meeting_ui.tabs = true);
+        settle_reading(&mut rt);
+        assert_eq!(
+            edited_indicators(&rt),
+            0,
+            "original summary has no indicator"
+        );
+        set_loaded_edit(&mut rt, &id, Some("Contoso"));
+        assert_eq!(edited_indicators(&rt), 1, "saved edits show one indicator");
+        rt.update(|s, _| s.set_meeting_tab(Tab::Transcript));
+        settle_reading(&mut rt);
+        assert_eq!(edited_indicators(&rt), 0, "transcript has no indicator");
+        rt.update(|s, _| s.set_meeting_tab(Tab::Summary));
+        settle_reading(&mut rt);
+        assert_eq!(edited_indicators(&rt), 1);
+        press_visible(&mut rt, &format!("more-meeting-{id}-button"));
+        press_visible(&mut rt, "summary-edit");
+        press_visible(&mut rt, "personal-cancel");
+        assert_eq!(edited_indicators(&rt), 1, "cancelling keeps saved edits");
+        set_loaded_edit(&mut rt, &id, None);
+        assert_eq!(edited_indicators(&rt), 0, "revert clears the indicator");
         isolated_process::acknowledge_pass();
     }
 
