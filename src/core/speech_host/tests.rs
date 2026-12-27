@@ -13,6 +13,23 @@ fn contains_token(bytes: &[u8]) -> bool {
     bytes.windows(TOKEN.len()).any(|window| window == TOKEN)
 }
 
+fn accept(listener: TcpListener) -> std::net::TcpStream {
+    let start = Instant::now();
+    let (socket, _) = loop {
+        match listener.accept() {
+            Ok(connection) => break connection,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && start.elapsed() < WAIT => {
+                thread::sleep(Duration::from_millis(1));
+            }
+            _ => panic!("Fake host did not accept a request"),
+        }
+    };
+    socket.set_nonblocking(false).unwrap();
+    socket.set_read_timeout(Some(WAIT)).unwrap();
+    socket.set_write_timeout(Some(WAIT)).unwrap();
+    socket
+}
+
 fn fake_probe(host: &Host, status: u16, body: &str) -> Option<Status> {
     fake_response(host, status, body, "")
 }
@@ -22,19 +39,7 @@ fn fake_response(host: &Host, status: u16, body: &str, extra: &str) -> Option<St
     let address = listener.local_addr().unwrap();
     thread::scope(|scope| {
         let server = scope.spawn(move || {
-            let start = Instant::now();
-            let (mut socket, _) = loop {
-                match listener.accept() {
-                    Ok(connection) => break connection,
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock && start.elapsed() < WAIT => {
-                        thread::sleep(Duration::from_millis(1));
-                    }
-                    _ => panic!("Fake host did not accept a probe"),
-                }
-            };
-            socket.set_nonblocking(false).unwrap();
-            socket.set_read_timeout(Some(WAIT)).unwrap();
-            socket.set_write_timeout(Some(WAIT)).unwrap();
+            let mut socket = accept(listener);
             let mut input = BufReader::new(&mut socket);
             let mut line = String::new();
             input.read_line(&mut line).unwrap();
@@ -230,4 +235,105 @@ fn clearing_stops_probes() {
         Err(mpsc::RecvTimeoutError::Disconnected)
     );
     assert!(Host::load(&path).unwrap().is_none());
+}
+
+#[cfg(windows)]
+mod put {
+    use super::*;
+    use std::io::Read;
+
+    fn upload(body: &[u8], stall_ms: i64, budget_ms: i64, moving: bool) -> (Option<u32>, Duration) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        thread::scope(|scope| {
+            let (done, stop) = mpsc::channel();
+            let peer = scope.spawn(move || {
+                let mut input = BufReader::new(accept(listener));
+                let mut line = String::new();
+                input.read_line(&mut line).unwrap();
+                assert!(line.starts_with("PUT / HTTP/"));
+                let mut length = None;
+                loop {
+                    line.clear();
+                    assert!(input.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    let (name, value) = line.split_once(':').unwrap();
+                    assert!(!name.eq_ignore_ascii_case("transfer-encoding"));
+                    if name.eq_ignore_ascii_case("content-length") {
+                        length = Some(value.trim().parse::<usize>().unwrap());
+                    }
+                }
+                assert_eq!(length, Some(body.len()));
+                if !moving {
+                    input.read_exact(&mut [0; 1]).unwrap();
+                    stop.recv_timeout(Duration::from_secs(8)).unwrap();
+                    return;
+                }
+                let mut buffer = [0; 64 * 1024];
+                for expected in body.chunks(buffer.len()) {
+                    let bytes = &mut buffer[..expected.len()];
+                    input.read_exact(bytes).unwrap();
+                    assert!(bytes == expected);
+                    thread::sleep(Duration::from_millis(25));
+                }
+                input
+                    .get_mut()
+                    .write_all(
+                        b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .unwrap();
+            });
+            let start = Instant::now();
+            let call = Request {
+                method: "PUT",
+                path: "/",
+                headers: "",
+                body,
+                deadline: Some(Deadline::new(budget_ms, 0, start)),
+            };
+            let status = request_with_upload_limit(
+                &url,
+                TOKEN,
+                call,
+                &|| start.elapsed().as_millis() as i64,
+                stall_ms,
+                |_, _| true,
+            );
+            let elapsed = start.elapsed();
+            let _ = done.send(());
+            peer.join().unwrap();
+            (status, elapsed)
+        })
+    }
+
+    #[test]
+    fn stalled_writer_stops_before_total_budget() {
+        let (status, elapsed) = upload(&vec![0; 32 * 1024 * 1024], 1500, 15_000, false);
+        assert_eq!(status, None);
+        assert!(
+            (Duration::from_millis(1200)..Duration::from_secs(5)).contains(&elapsed),
+            "{elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn earlier_deadline_bounds_a_stalled_write() {
+        let (status, elapsed) = upload(&vec![0; 32 * 1024 * 1024], 10_000, 1500, false);
+        assert_eq!(status, None);
+        assert!(
+            (Duration::from_millis(1200)..Duration::from_secs(5)).contains(&elapsed),
+            "{elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn moving_upload_outlasts_stall_limit_and_preserves_every_byte() {
+        let body: Vec<_> = (0..=250u8).cycle().take(8 * 1024 * 1024 + 17).collect();
+        let (status, elapsed) = upload(&body, 1500, 20_000, true);
+        assert_eq!(status, Some(201));
+        assert!(elapsed > Duration::from_millis(1500));
+    }
 }

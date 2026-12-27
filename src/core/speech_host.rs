@@ -401,6 +401,17 @@ fn request(
     token: &[u8],
     call: Request<'_>,
     clock: &dyn Fn() -> i64,
+    read_body: impl FnMut(u32, &[u8]) -> bool,
+) -> Option<u32> {
+    request_with_upload_limit(url, token, call, clock, 10_000, read_body)
+}
+
+fn request_with_upload_limit(
+    url: &url::Url,
+    token: &[u8],
+    call: Request<'_>,
+    clock: &dyn Fn() -> i64,
+    stall_ms: i64,
     mut read_body: impl FnMut(u32, &[u8]) -> bool,
 ) -> Option<u32> {
     use std::{ffi::c_void, ptr};
@@ -452,8 +463,7 @@ fn request(
             0,
         ))?;
         let ms = timeout(5000)?;
-        let send_ms = if upload { timeout(100_000)? } else { ms };
-        if WinHttpSetTimeouts(session.0.as_ptr(), ms, ms, send_ms, ms) == 0 {
+        if WinHttpSetTimeouts(session.0.as_ptr(), ms, ms, ms, ms) == 0 {
             return None;
         }
         let connection = handle(WinHttpConnect(
@@ -475,27 +485,51 @@ fn request(
         let disabled =
             WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
         let option_bytes = std::mem::size_of::<u32>() as u32;
+        let inline = if upload { 0 } else { len };
         if WinHttpSetOption(
             raw,
             WINHTTP_OPTION_DISABLE_FEATURE,
             ptr::from_ref(&disabled).cast(),
             option_bytes,
         ) == 0
+            || (upload && WinHttpSetTimeouts(raw, ms, ms, timeout(stall_ms)?, ms) == 0)
             || WinHttpSendRequest(
                 raw,
                 auth.as_ptr(),
                 auth.len() as u32,
-                if len == 0 {
+                if inline == 0 {
                     ptr::null()
                 } else {
                     call.body.as_ptr().cast()
                 },
-                len,
+                inline,
                 len,
                 0,
             ) == 0
         {
             return None;
+        }
+        if upload {
+            /// One full write needs about 820 bytes/s at the ten-second stall limit.
+            const CHUNK: usize = 8192;
+            for mut chunk in call.body.chunks(CHUNK) {
+                while !chunk.is_empty() {
+                    let ms = timeout(stall_ms)?;
+                    let mut written = 0;
+                    if WinHttpSetTimeouts(raw, ms, ms, ms, ms) == 0
+                        || WinHttpWriteData(
+                            raw,
+                            chunk.as_ptr().cast(),
+                            chunk.len() as u32,
+                            &mut written,
+                        ) == 0
+                        || written == 0
+                    {
+                        return None;
+                    }
+                    chunk = chunk.get(written as usize..)?;
+                }
+            }
         }
         let ms = timeout(if upload { 100_000 } else { 5000 })?;
         if WinHttpSetTimeouts(raw, ms, ms, ms, ms) == 0
