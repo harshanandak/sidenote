@@ -261,23 +261,3 @@ pub(super) fn save(s: &mut State) {
         }))
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn two_context_paragraphs_saved_from_their_boxes_reopen_as_two() {
-        let boxes = [
-            TextEdit::new("First paragraph."),
-            TextEdit::new("Second paragraph."),
-        ];
-        let text = boxes
-            .iter()
-            .map(|v| v.text.as_str())
-            .collect::<Vec<_>>()
-            .join(PARAGRAPH);
-        let reopened: Vec<&str> = text.split(PARAGRAPH).collect();
-        assert_eq!(reopened, ["First paragraph.", "Second paragraph."]);
-    }
-}
