@@ -480,7 +480,7 @@ impl Drop for Handle {
 }
 
 #[derive(Default)]
-struct Progress {
+struct Signals {
     /// Completion status and its byte count.
     completion: Option<(u32, usize)>,
     closed: bool,
@@ -489,7 +489,7 @@ struct Progress {
 /// What the status callback shares with the calling thread.
 #[derive(Default)]
 struct Exchange {
-    progress: Mutex<Progress>,
+    signals: Mutex<Signals>,
     changed: Condvar,
     #[cfg(test)]
     closings: Arc<AtomicUsize>,
@@ -497,8 +497,8 @@ struct Exchange {
 
 impl Exchange {
     /// Never hold this across a WinHTTP call: the callback can run inside it.
-    fn lock(&self) -> MutexGuard<'_, Progress> {
-        self.progress.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Signals> {
+        self.signals.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -539,7 +539,9 @@ unsafe extern "system" fn on_status(
     };
     // SAFETY: the callback's count is held until HANDLE_CLOSING.
     let exchange = unsafe { &*context };
-    exchange.lock().completion = Some((status, count));
+    let mut signals = exchange.lock();
+    signals.completion = Some((status, count));
+    // Notify under the lock: once the caller can run, it may close the handle and free this.
     exchange.changed.notify_all();
 }
 
@@ -616,12 +618,12 @@ impl AsyncRequest {
             return None;
         }
         let left = limit.saturating_sub(started.elapsed());
-        let (mut progress, _) = self
+        let (mut signals, _) = self
             .exchange
             .changed
             .wait_timeout_while(self.exchange.lock(), left, |p| p.completion.is_none())
             .unwrap_or_else(PoisonError::into_inner);
-        let (status, count) = progress.completion.take()?;
+        let (status, count) = signals.completion.take()?;
         (status == expected).then_some(count)
     }
 }
@@ -639,7 +641,6 @@ impl Drop for AsyncRequest {
     }
 }
 
-/// The send wait allows for all four phases WinHTTP times apart: resolve, connect, send, receive.
 fn request_with_upload_limit(
     url: &url::Url,
     token: &[u8],
@@ -723,6 +724,7 @@ fn request_with_upload_limit(
         {
             return None;
         }
+        // One send covers four phases WinHTTP times apart: resolve, connect, send, receive.
         let send_ms = timeout(15_000 + if upload { stall_ms } else { 5000 })?;
         let request = AsyncRequest::new(
             request,

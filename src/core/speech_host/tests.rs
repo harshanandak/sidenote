@@ -472,6 +472,48 @@ mod put {
         });
     }
 
+    /// No send ever starts, so only the context option can bring HANDLE_CLOSING back.
+    #[test]
+    fn request_that_fails_at_once_still_reaches_handle_closing() {
+        let (done, finished) = mpsc::channel();
+        thread::spawn(move || {
+            let closings = Arc::new(AtomicUsize::new(0));
+            // SAFETY: the handles drop in reverse order and no buffer is given to WinHTTP.
+            unsafe {
+                let session = Handle::new(WinHttpOpen(
+                    w!("Sidenote"),
+                    WINHTTP_ACCESS_TYPE_NO_PROXY,
+                    ptr::null(),
+                    ptr::null(),
+                    WINHTTP_FLAG_ASYNC,
+                ))
+                .unwrap();
+                let connection =
+                    Handle::new(WinHttpConnect(session.0.as_ptr(), w!("127.0.0.1"), 9, 0)).unwrap();
+                let handle = Handle::new(WinHttpOpenRequest(
+                    connection.0.as_ptr(),
+                    w!("PUT"),
+                    w!("/"),
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
+                    0,
+                ))
+                .unwrap();
+                let exchange = Exchange {
+                    closings: closings.clone(),
+                    ..Exchange::default()
+                };
+                let request = AsyncRequest::new(handle, exchange).unwrap();
+                let sent = request.run(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, 100, |_| 0);
+                assert_eq!(sent, None);
+                drop(request);
+            }
+            done.send(closings.load(Ordering::SeqCst)).unwrap();
+        });
+        assert_eq!(finished.recv_timeout(Duration::from_secs(10)), Ok(1));
+    }
+
     /// Nothing accepts: Windows connects from the backlog, then its buffers fill and writes stall.
     #[test]
     fn repeated_cancels_each_reach_handle_closing() {
