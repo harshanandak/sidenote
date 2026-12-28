@@ -120,13 +120,13 @@ def png_info(path):
     return width, height, depth, color, interlace
 
 
-def read_png(path, tools):
+def read_png(path, decode):
     width, height, depth, color, interlace = png_info(path)
     if (depth, color, interlace) != (8, 6, 0):
         raise ValueError(
             f"{path}: expected non-interlaced RGBA8, got depth={depth} color={color} interlace={interlace}"
         )
-    return (width, height), tools.png_pixels(path, (width, height))
+    return (width, height), decode(path, (width, height))
 
 
 def pixel_diff(expected, actual, width):
@@ -149,8 +149,8 @@ def compare_png(rendered, golden, tools):
     if not golden.is_file():
         return "missing-golden", f"missing golden: {golden.name}"
     try:
-        rendered_size, rendered_rows = read_png(rendered, tools)
-        golden_size, golden_rows = read_png(golden, tools)
+        rendered_size, rendered_rows = read_png(rendered, tools.png_filtered_rows)
+        golden_size, golden_rows = read_png(golden, tools.png_filtered_rows)
     except (OSError, ValueError) as error:
         return "invalid", str(error)
     if rendered_size != golden_size:
@@ -158,6 +158,10 @@ def compare_png(rendered, golden, tools):
             "different",
             f"{golden.name}: dimensions differ: rendered {rendered_size[0]}x{rendered_size[1]}, golden {golden_size[0]}x{golden_size[1]}",
         )
+    # Equal filtered rows decode to equal pixels, so only decode when they differ.
+    if rendered_rows != golden_rows:
+        _, rendered_rows = read_png(rendered, tools.png_pixels)
+        _, golden_rows = read_png(golden, tools.png_pixels)
     if rendered_rows == golden_rows:
         return "match", f"{golden.name}: match"
     count, first = pixel_diff(golden_rows, rendered_rows, golden_size[0])
@@ -254,8 +258,8 @@ def run_self_test():
         check("invalid PNG is reported", status == "invalid", line)
 
         # Direct pixel_diff check on the rows decoded from the files above.
-        _, golden_pixels = read_png(golden, tools)
-        _, diff_pixels = read_png(different, tools)
+        _, golden_pixels = read_png(golden, tools.png_pixels)
+        _, diff_pixels = read_png(different, tools.png_pixels)
         count, first = pixel_diff(golden_pixels, diff_pixels, 2)
         check("pixel_diff finds 1 pixel at 1,0", (count, first) == (1, (1, 0)), f"{count} {first}")
 
@@ -279,7 +283,7 @@ def update_golden(rendered, golden, tools):
     if not rendered.is_file():
         return False, f"missing render: {rendered}"
     try:
-        read_png(rendered, tools)
+        read_png(rendered, tools.png_pixels)
     except (OSError, ValueError) as error:
         return False, str(error)
     GOLDENS.mkdir(parents=True, exist_ok=True)

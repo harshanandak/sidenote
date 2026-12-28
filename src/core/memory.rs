@@ -1203,22 +1203,31 @@ impl MemoryStore {
         record.sources.clear();
         record.status = RecordStatus::Forgotten;
         record.updated_at = Local::now().to_rfc3339();
+        let forgotten_proposals: BTreeSet<String> = file
+            .events
+            .iter()
+            .filter(|e| e.record_id == id)
+            .filter_map(|e| e.proposal_id.clone())
+            .collect();
         // Forgetting also removes receipts containing the claim or its proposal text.
         for event in &mut file.events {
             if event.record_id == id
                 || event
+                    .proposal_id
+                    .as_deref()
+                    .is_some_and(|p| forgotten_proposals.contains(p))
+                || event
                     .decision
                     .as_ref()
-                    .is_some_and(|d| source_fingerprint(&d.sources) == forgotten)
+                    .is_some_and(|d| matches_forgotten_sources(&forgotten, &[], &d.sources))
                 || event.undo.as_ref().is_some_and(|u| {
-                    u.before
-                        .iter()
-                        .chain(&u.after)
-                        .any(|r| r.id == id || r.source_fingerprint == forgotten)
-                        || u.proposal_before.iter().chain(&u.proposal_after).any(|p| {
-                            p.proposal.target_id.as_deref() == Some(id)
-                                || source_fingerprint(&p.proposal.sources) == forgotten
-                        })
+                    u.before.iter().chain(&u.after).any(|r| {
+                        r.id == id || matches_source_fingerprint(&forgotten, &r.source_fingerprint)
+                    }) || u.proposal_before.iter().chain(&u.proposal_after).any(|p| {
+                        p.proposal.target_id.as_deref() == Some(id)
+                            || forgotten_proposals.contains(&p.proposal.id)
+                            || matches_forgotten_sources(&forgotten, &[], &p.proposal.sources)
+                    })
                 })
             {
                 event.undo = None;
@@ -1228,10 +1237,8 @@ impl MemoryStore {
         // Proposals can contain the same claim and rationale. Remove those copies in this store.
         file.proposals.retain(|p| {
             p.proposal.target_id.as_deref() != Some(id)
-                && source_fingerprint(&p.proposal.sources) != forgotten
-                && !p.proposal.sources.iter().all(|s| {
-                    forgotten_sources.contains(&source_fingerprint(std::slice::from_ref(s)))
-                })
+                && !forgotten_proposals.contains(&p.proposal.id)
+                && !matches_forgotten_sources(&forgotten, &forgotten_sources, &p.proposal.sources)
         });
         event(&mut file, id, "forget", None);
         self.save(&before, &file)
@@ -1270,7 +1277,11 @@ fn merge_proposals(
         }
         if blocked(file, &proposal.sources)
             || file.records.iter().any(|r| {
-                r.status == RecordStatus::Forgotten && proposal.target_id.as_deref() == Some(&r.id)
+                r.status == RecordStatus::Forgotten
+                    && (proposal.target_id.as_deref() == Some(&r.id)
+                        || file.events.iter().any(|e| {
+                            e.record_id == r.id && e.proposal_id.as_ref() == Some(&proposal.id)
+                        }))
             })
         {
             continue;
@@ -1339,16 +1350,24 @@ fn capture_undo(before: &MemoryFile, file: &mut MemoryFile) {
         });
     }
 }
+fn matches_source_fingerprint(forgotten: &str, candidate: &str) -> bool {
+    !forgotten.is_empty() && forgotten == candidate && forgotten != source_fingerprint(&[]).as_str()
+}
+fn matches_forgotten_sources(
+    forgotten: &str,
+    forgotten_sources: &[String],
+    sources: &[MemorySource],
+) -> bool {
+    !sources.is_empty()
+        && (matches_source_fingerprint(forgotten, &source_fingerprint(sources))
+            || sources
+                .iter()
+                .all(|s| forgotten_sources.contains(&source_fingerprint(std::slice::from_ref(s)))))
+}
 fn blocked(file: &MemoryFile, sources: &[MemorySource]) -> bool {
-    let fingerprint = source_fingerprint(sources);
     file.records.iter().any(|r| {
         r.status == RecordStatus::Forgotten
-            && (r.source_fingerprint == fingerprint
-                || (!sources.is_empty()
-                    && sources.iter().all(|s| {
-                        r.source_fingerprints
-                            .contains(&source_fingerprint(std::slice::from_ref(s)))
-                    })))
+            && matches_forgotten_sources(&r.source_fingerprint, &r.source_fingerprints, sources)
     })
 }
 pub(super) fn validate_proposal(p: &MemoryProposal) -> io::Result<()> {

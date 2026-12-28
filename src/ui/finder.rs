@@ -6,12 +6,12 @@
 use super::{
     State, hex,
     kit::motion,
-    list::{excerpt, flat, people_line, snippet},
+    list::{excerpt, flat, flat_ranges, people_line, snippet},
     nav::Page,
     roles,
     tasks::View,
     theme::Palette,
-    widgets::{ButtonRole, button, hairline, keycap, pressable},
+    widgets::{ButtonRole, button, hairline, highlighted, keycap, pressable},
 };
 use crate::ui::kit::line_input::LineInput;
 use rune::{Align, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, el, row};
@@ -53,7 +53,7 @@ pub struct Entry {
     detail: String,
     blocked: bool,
     hit: Option<SearchHit>,
-    task_excerpt: Option<core::Snippet>,
+    task_excerpt: Option<(core::TaskField, core::Snippet)>,
     target: Target,
 }
 
@@ -448,7 +448,33 @@ impl State {
         }
         if refresh || rebuild {
             f.tasks = Arc::new(if self.config.features.tasks {
-                self.tasks.all.clone()
+                let mut tasks = self.tasks.all.clone();
+                for task in &mut tasks {
+                    if task.manual || task.description.is_empty() {
+                        continue;
+                    }
+                    if let Some(todo) = self
+                        .meetings
+                        .get(task.meeting_rank.saturating_sub(1))
+                        .filter(|m| m.id == task.meeting_id)
+                        .and_then(|m| m.summary.todo.get(task.index))
+                        && todo.id == task.stable_id
+                        && todo.description.trim().is_empty()
+                        && task.description == todo.full_title()
+                        && task.title == todo.title()
+                        && (!task.edited
+                            || self
+                                .tasks
+                                .overrides
+                                .match_task(&task.meeting_id, &todo.id, todo.text(), task.index)
+                                .is_none_or(|edit| {
+                                    edit.title.is_none() && edit.description.is_none()
+                                }))
+                    {
+                        task.title = std::mem::take(&mut task.description);
+                    }
+                }
+                tasks
             } else {
                 Vec::new()
             });
@@ -605,7 +631,7 @@ impl State {
                         detail: String::new(),
                         blocked: false,
                         hit: None,
-                        task_excerpt: Some(h.snippet),
+                        task_excerpt: Some((h.field, h.snippet)),
                         target: Target::Task(meeting, stable),
                     });
                 }
@@ -790,7 +816,14 @@ fn result_row(e: &Entry, active: bool, p: Palette) -> El {
                 .child(roles::NAME.line(title.as_str(), p.ink))
                 .child(roles::META.line(&e.detail, p.faint).grow(1.0)),
         );
-    } else if let Some(task) = &e.task_excerpt {
+    } else if let Some((core::TaskField::Title, task)) = &e.task_excerpt {
+        let (text, ranges) = flat_ranges(&task.text, &task.matches);
+        text_col = text_col.child(
+            highlighted(&text, &ranges, roles::NAME, p.ink, p.hit)
+                .truncate()
+                .min_w(0.0),
+        );
+    } else if let Some((_, task)) = &e.task_excerpt {
         text_col = text_col
             .child(roles::NAME.line(title.as_str(), p.ink))
             .child(excerpt(task, p));
@@ -1925,6 +1958,168 @@ mod tests {
         crate::ui::area_scene::wait(&mut state);
         state.wait_for_finder();
         assert!(has_task(&state));
+    }
+
+    #[test]
+    fn task_rows_highlight_the_matching_field_and_open_with_enter() {
+        crate::test_paths::isolate();
+        let long = format!("{}cobalt export", "Review ".repeat(30));
+        let explicit = [
+            ("Ship cobalt", "", core::TaskField::Title),
+            ("Ship report", "Check cobalt", core::TaskField::Description),
+            (
+                "Review cobalt details details details details tomorrow",
+                "",
+                core::TaskField::Title,
+            ),
+            (
+                "One two three four five six cobalt",
+                "",
+                core::TaskField::Title,
+            ),
+            (
+                "Review international documentation requirements cobalt",
+                "",
+                core::TaskField::Title,
+            ),
+            (long.as_str(), "", core::TaskField::Title),
+        ]
+        .into_iter()
+        .map(|(title, description, field)| {
+            let todo = core::Todo {
+                title: title.into(),
+                description: description.into(),
+                ..Default::default()
+            };
+            (todo, None, title, description, field)
+        });
+        let legacy = core::Todo {
+            task: "One two three four five six cobalt".into(),
+            ..Default::default()
+        };
+        let edited = core::TaskOverride {
+            title: Some("Ship report".into()),
+            description: Some("Check cobalt draft".into()),
+            ..Default::default()
+        };
+        let saved_title = core::TaskOverride {
+            title: Some(legacy.title().into()),
+            ..Default::default()
+        };
+        let saved_description = core::TaskOverride {
+            description: Some(legacy.task.clone()),
+            ..Default::default()
+        };
+        for (mut todo, edit, title, description, field) in explicit.chain([
+            (
+                legacy.clone(),
+                None,
+                legacy.text(),
+                "",
+                core::TaskField::Title,
+            ),
+            (
+                legacy.clone(),
+                Some(edited),
+                "Ship report",
+                "Check cobalt draft",
+                core::TaskField::Description,
+            ),
+            (
+                legacy.clone(),
+                Some(saved_title),
+                legacy.title(),
+                legacy.text(),
+                core::TaskField::Description,
+            ),
+            (
+                legacy.clone(),
+                Some(saved_description),
+                legacy.title(),
+                legacy.text(),
+                core::TaskField::Description,
+            ),
+        ]) {
+            let mut state = State::new();
+            state.config.features.tasks = true;
+            let mut meeting = super::super::perf_meeting(
+                "mistvale".into(),
+                "Weekly review".into(),
+                chrono::Local::now(),
+                Default::default(),
+            );
+            todo.id = "mistvale-task".into();
+            let edited = edit.is_some();
+            if let Some(mut edit) = edit {
+                edit.task = Some(todo.text().into());
+                let key = core::task_override_key(&meeting.id, &todo.id, todo.text(), 0);
+                state
+                    .tasks
+                    .overrides
+                    .tasks
+                    .entry(meeting.id.clone())
+                    .or_default()
+                    .insert(key, edit);
+            }
+            meeting.summary.todo.push(todo);
+            state.meetings = vec![meeting];
+            state.tasks.all = core::build_tasks(
+                &state.meetings,
+                &Default::default(),
+                &Default::default(),
+                &state.tasks.overrides,
+                &Default::default(),
+            );
+            assert_eq!(state.tasks.all[0].edited, edited);
+            state.open_finder();
+            state.finder_query.text = "cobalt".into();
+            state.finder_changed();
+            state.wait_for_finder();
+            let mut rt = rune::Runtime::new(
+                state,
+                |s: &State, _| {
+                    let p = super::super::theme::palette(true);
+                    overlay(s, &super::super::theme::kit(&p), p, false).unwrap_or_else(el)
+                },
+                (1280.0, 900.0),
+                rune::Env::default(),
+            );
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            let f = rt.state.finder.as_ref().unwrap();
+            let entry = &f.entries[f.cursor];
+            let (source, snippet) = entry.task_excerpt.as_ref().unwrap();
+            assert_eq!(*source, field);
+            let (text, ranges) = flat_ranges(&snippet.text, &snippet.matches);
+            assert_eq!(&text[ranges[0].clone()], "cobalt");
+            if title == long {
+                assert!(text.starts_with("..."));
+            }
+            let elements = rt.elements();
+            let row_key = entry.key();
+            let row = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(row_key.as_str()))
+                .unwrap();
+            assert_eq!(row.label.as_deref(), Some(title));
+            let lines: Vec<_> = elements
+                .iter()
+                .filter(|e| !e.exiting && e.path.starts_with(&row.path))
+                .filter_map(|e| e.text.as_deref())
+                .filter(|t| *t != "Enter")
+                .collect();
+            if field == core::TaskField::Title {
+                assert_eq!(lines, [text.as_str()]);
+            } else {
+                assert_eq!(lines, [title, description]);
+            }
+            rt.update(|s, tx| {
+                assert!(key(s, &Key::Enter.into(), tx));
+                assert!(s.finder.is_none());
+                assert!(matches!(&s.tasks.panel, Some(super::super::tasks::Panel::Task((id, 0))) if id == "mistvale"));
+            });
+        }
     }
 
     #[test]
