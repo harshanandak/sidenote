@@ -1,4 +1,4 @@
-use super::{Event, State, list::flat, nav, roles, theme::Palette, widgets};
+use super::{Event, State, ToastKind, list::flat, nav, roles, theme::Palette, widgets};
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use rune::{El, ScrollSpec, Tx, col, row};
 use sidenote::core::{
@@ -530,7 +530,12 @@ impl State {
         if let Some(pending) = self.delete_ui.pending.as_mut().filter(|_| started) {
             pending.no_speech = true;
         } else {
-            self.show_toast(NO_SPEECH_KEPT, tx);
+            self.show_toast_as(
+                ToastKind::Problem,
+                NO_SPEECH_KEPT,
+                super::more::TOAST_FOR,
+                tx,
+            );
         }
         true
     }
@@ -696,13 +701,13 @@ impl State {
                     self.remove_deleted_from_catalog(current);
                 }
                 if no_speech {
-                    self.show_toast(message, tx);
+                    self.show_toast_as(ToastKind::Problem, message, super::more::TOAST_FOR, tx);
                 } else if current && saved_page {
                     tx.announce(message.as_ref(), rune::LiveRegion::Assertive);
                     if self.current().is_some() {
                         self.notice = Some(message.into_owned());
                     } else {
-                        self.show_toast(message, tx);
+                        self.show_toast_as(ToastKind::Problem, message, super::more::TOAST_FOR, tx);
                     }
                 } else if current {
                     if self.delete_ui.dialog.is_none() {
@@ -2243,7 +2248,7 @@ mod tests {
         assert!(has_text(&rt, "Memory settled"));
         assert!(rt.find("settle-toast-action").is_some());
 
-        rt.state.memory.bulk_pending_toast = Some(("Accepted 2.".into(), true));
+        rt.state.memory.bulk_pending_toast = Some(("Accepted 2.".into(), ToastKind::Done, true));
         rt.frame(0.0);
         assert!(rt.state.memory.bulk_pending_toast.is_some());
         rt.state.toast.as_mut().unwrap().1 = Instant::now();

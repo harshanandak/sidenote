@@ -2,7 +2,7 @@
 //! it says when it ends. The work itself is `core::retranscribe`, on its own thread.
 use super::*;
 use crate::ui::{
-    Event, icons,
+    Event, ToastKind, icons,
     kit::{
         Kit as DialogKit,
         button::{ButtonVariant, button},
@@ -51,7 +51,7 @@ pub(in crate::ui) struct TranscribeUi {
     pub(in crate::ui) status: Option<(String, retranscribe::TranscriptStatus)>,
     run: Option<Run>,
     restoring: bool,
-    finished: VecDeque<String>,
+    finished: VecDeque<(ToastKind, String)>,
 }
 
 pub enum Msg {
@@ -120,7 +120,7 @@ impl State {
             return;
         };
         if let Some(reason) = self.transcribe_busy() {
-            self.show_toast_for(reason, TOAST_FOR, tx);
+            self.show_toast_as(ToastKind::Problem, reason, TOAST_FOR, tx);
             return;
         }
         let meeting = self
@@ -177,7 +177,7 @@ impl State {
     }
 
     pub(in crate::ui) fn transcribe_message(&mut self, message: Msg) {
-        let words = match message {
+        let (kind, words) = match message {
             Msg::Languages(languages) => {
                 if let Some(picker) = &mut self.transcribe.picker {
                     picker.languages = Some(languages);
@@ -206,30 +206,41 @@ impl State {
                         {
                             words.push_str(" The summary still uses the old transcript.");
                         }
-                        words
+                        let kind = if complete {
+                            ToastKind::Done
+                        } else {
+                            ToastKind::Problem
+                        };
+                        (kind, words)
                     }
-                    Err(Failure::Cancelled) if run.first => "Stopped.".into(),
-                    Err(Failure::Failed(words)) if run.first => words
-                        .replace(" The transcript has not changed.", "")
-                        .replace(" Its transcript has not changed.", "")
-                        .replace("transcribe this meeting again", "transcribe this meeting")
-                        .replace("transcribed again", "transcribed")
-                        .replace("transcribe it again", "transcribe it")
-                        .replace("Transcribe it again", "Transcribe it"),
-                    Err(Failure::Cancelled) => "Stopped. The transcript has not changed.".into(),
-                    Err(Failure::Failed(words)) => words,
+                    Err(Failure::Cancelled) if run.first => (ToastKind::Done, "Stopped.".into()),
+                    Err(Failure::Failed(words)) if run.first => (
+                        ToastKind::Problem,
+                        words
+                            .replace(" The transcript has not changed.", "")
+                            .replace(" Its transcript has not changed.", "")
+                            .replace("transcribe this meeting again", "transcribe this meeting")
+                            .replace("transcribed again", "transcribed")
+                            .replace("transcribe it again", "transcribe it")
+                            .replace("Transcribe it again", "Transcribe it"),
+                    ),
+                    Err(Failure::Cancelled) => (
+                        ToastKind::Done,
+                        "Stopped. The transcript has not changed.".into(),
+                    ),
+                    Err(Failure::Failed(words)) => (ToastKind::Problem, words),
                 }
             }
             Msg::Restored(result) => {
                 self.transcribe.restoring = false;
                 match result {
-                    Ok(()) => "Previous transcript restored.".into(),
-                    Err(Failure::Failed(words)) => words,
+                    Ok(()) => (ToastKind::Done, "Previous transcript restored.".into()),
+                    Err(Failure::Failed(words)) => (ToastKind::Problem, words),
                     Err(Failure::Cancelled) => return,
                 }
             }
         };
-        self.transcribe.finished.push_back(words);
+        self.transcribe.finished.push_back((kind, words));
         self.request_refresh();
     }
 
@@ -238,10 +249,10 @@ impl State {
     pub(in crate::ui) fn transcribe_tick(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
         if self.toast_slot_free()
-            && let Some(words) = self.transcribe.finished.pop_front()
+            && let Some((kind, words)) = self.transcribe.finished.pop_front()
         {
             tx.announce(words.as_str(), rune::LiveRegion::Polite);
-            self.show_toast_for(words, TOAST_FOR, tx);
+            self.show_toast_as(kind, words, TOAST_FOR, tx);
             changed = true;
         }
         if let Some(run) = &mut self.transcribe.run {

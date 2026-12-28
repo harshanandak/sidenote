@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::ToastKind;
 use crate::ui::kit::tokens::{Radius, corner};
 use crate::ui::widgets::ButtonDisabled;
 use sidenote::core::memory::ProposalStatus;
@@ -173,7 +174,7 @@ fn run_undo(store: &MemoryStore, undo: &[(String, String)]) -> UndoDone {
 pub(super) fn remember(m: &mut MemState, undo: Option<(String, String)>) {
     m.last_decision = undo.into_iter().collect();
     m.bulk_toast_action = false;
-    if let Some((_, keep_undo)) = m.bulk_pending_toast.as_mut() {
+    if let Some((_, _, keep_undo)) = m.bulk_pending_toast.as_mut() {
         *keep_undo = false;
     }
 }
@@ -403,6 +404,11 @@ impl State {
                 done.failed.len()
             ));
         }
+        let kind = if done.failed.is_empty() {
+            ToastKind::Done
+        } else {
+            ToastKind::Problem
+        };
         let with_undo = !done.undo.is_empty();
         if with_undo {
             self.memory.last_decision = std::mem::take(&mut done.undo);
@@ -411,7 +417,7 @@ impl State {
             self.toast = None;
             self.memory.bulk_toast_action = false;
         }
-        self.memory.bulk_pending_toast = Some((text, with_undo));
+        self.memory.bulk_pending_toast = Some((text, kind, with_undo));
         self.refresh_memory(false);
         if let Some(export_error) = done.export_error {
             self.memory.notice = Some(format!(
@@ -423,17 +429,18 @@ impl State {
     pub fn bulk_undo_finished(&mut self, mut done: UndoDone) {
         self.memory.bulk_busy = false;
         let left = done.remaining.len();
-        let text = match &done.reason {
-            None => format!("Restored {}.", done.restored),
-            Some(reason) => {
+        let (kind, text) = match &done.reason {
+            None => (ToastKind::Done, format!("Restored {}.", done.restored)),
+            Some(reason) => (
+                ToastKind::Problem,
                 format!(
                     "Restored {}. {left} could not be restored: {reason}",
                     done.restored
-                )
-            }
+                ),
+            ),
         };
         self.memory.last_decision = std::mem::take(&mut done.remaining);
-        self.memory.bulk_pending_toast = Some((text, left > 0));
+        self.memory.bulk_pending_toast = Some((text, kind, left > 0));
         self.refresh_memory(false);
         if let Some(export_error) = done.export_error {
             self.memory.notice = Some(format!(
@@ -625,14 +632,14 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let store = write_store(root.path());
         let mut memory = MemState {
-            bulk_pending_toast: Some(("Accepted 3.".into(), true)),
+            bulk_pending_toast: Some(("Accepted 3.".into(), ToastKind::Done, true)),
             ..Default::default()
         };
         let undo = store.reject_proposal_commit("p7").unwrap().undo;
         remember(&mut memory, undo);
         assert_eq!(
             memory.bulk_pending_toast,
-            Some(("Accepted 3.".to_string(), false))
+            Some(("Accepted 3.".to_string(), ToastKind::Done, false))
         );
         assert_eq!(memory.last_decision.len(), 1);
     }

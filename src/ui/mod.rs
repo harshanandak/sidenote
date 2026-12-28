@@ -73,6 +73,7 @@ mod updates;
 mod widgets;
 mod window;
 
+use more::ToastKind;
 use rune::{AppSpec, Cx, El, Key, KeyEvent, TextEdit, Tx, Waker, col, row};
 use sidenote::core::{self, AskProgress, Meeting, Message, Runner, Saved, SearchHit, StateStore};
 use sidenote::desktop::startup;
@@ -567,6 +568,8 @@ pub struct State {
     delete_ui: meeting_delete::DeleteUi,
     /// A confirmation such as "Copied summary", and when it goes away.
     pub toast: Option<(String, Instant)>,
+    /// A copy of `toast` when that toast reports a problem; see `toast_kind`.
+    toast_problem: Option<(String, Instant)>,
     /// The chat whose toast action hands a running answer to the newly picked agent.
     pub ask_switch_toast: Option<String>,
     /// The Ctrl+K palette, and what is typed in its box.
@@ -1143,6 +1146,7 @@ impl State {
             more_menu: None,
             delete_ui: meeting_delete::DeleteUi::default(),
             toast: None,
+            toast_problem: None,
             ask_switch_toast: None,
             finder_index: None,
             finder_fallback: None,
@@ -2477,8 +2481,10 @@ impl State {
                 && self.runner_found.contains(&new_runner)
         };
         if !configured {
-            self.show_toast(
+            self.show_toast_as(
+                ToastKind::Problem,
                 format!("{new} is not available. {old} is still answering."),
+                more::TOAST_FOR,
                 tx,
             );
             return;
@@ -2493,8 +2499,10 @@ impl State {
             })
         });
         let Some((message_id, text)) = question else {
-            self.show_toast(
+            self.show_toast_as(
+                ToastKind::Problem,
                 format!("That question is no longer saved. {old} is still answering."),
+                more::TOAST_FOR,
                 tx,
             );
             return;
@@ -3971,9 +3979,9 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     if s.toast_slot_free()
-        && let Some((message, action)) = s.memory.bulk_pending_toast.take()
+        && let Some((message, kind, action)) = s.memory.bulk_pending_toast.take()
     {
-        s.show_toast_for(message, std::time::Duration::from_secs(30), tx);
+        s.show_toast_as(kind, message, std::time::Duration::from_secs(30), tx);
         s.memory.bulk_toast_action = action;
         changed = true;
     }
@@ -4880,6 +4888,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         let bottom = toast_bottom(s, cx);
         app = app.child(widgets::toast(
             text,
+            s.toast_kind(),
             action,
             (s.app_w.get(), bottom),
             p,

@@ -4,7 +4,7 @@
 //! meetings by the same search the Home list uses, pages and actions by name. Tab hands the query
 //! to the Ask bar. A feature that is switched off in Settings never appears here.
 use super::{
-    State, hex,
+    State, ToastKind, hex,
     kit::motion,
     list::{excerpt, flat, flat_ranges, people_line, snippet},
     nav::Page,
@@ -690,7 +690,12 @@ impl State {
                 {
                     self.finder_apply_new_meeting_block(Some(reason.clone()));
                 }
-                self.show_toast_for(reason, std::time::Duration::from_secs(4), tx);
+                self.show_toast_as(
+                    ToastKind::Problem,
+                    reason,
+                    std::time::Duration::from_secs(4),
+                    tx,
+                );
                 return;
             }
             self.close_finder();
@@ -1198,6 +1203,84 @@ mod tests {
         assert_eq!(rt.state.finder_query.text, "note");
         assert_eq!(f.entries[f.cursor].target, Target::NewMeeting);
         assert!(f.pending.is_none());
+    }
+
+    #[test]
+    fn a_blocked_new_note_toast_has_no_tick_and_the_next_success_has_one() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        super::super::updates::settings_fixture(&mut state);
+        state.listener_probed(
+            Some(sidenote::updates::ListenerStatus {
+                ready: false,
+                preparing: true,
+                error: None,
+            }),
+            None,
+        );
+        let mut rt = rune::Runtime::new(
+            state,
+            super::super::view,
+            (1280.0, 900.0),
+            rune::Env::default(),
+        );
+        rt.on_key = Some(super::super::on_key);
+        rt.update(|s, _| s.open_finder());
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let row = rt
+            .state
+            .finder
+            .as_ref()
+            .and_then(|f| {
+                f.entries
+                    .iter()
+                    .position(|e| e.target == Target::NewMeeting)
+            })
+            .expect("New note listed while blocked");
+        rt.update(|s, tx| {
+            for _ in 0..row {
+                s.finder_move(1, tx);
+            }
+        });
+        let refuse = |rt: &mut rune::Runtime<State>| {
+            rt.key(KeyEvent {
+                key: Key::Enter,
+                mods: rune::Mods::default(),
+            });
+        };
+        let ticked = |rt: &mut rune::Runtime<State>, message: &str| {
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let toast = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("toast"))
+                .expect("toast");
+            let mut shown = elements
+                .iter()
+                .filter(|e| !e.exiting && e.path.starts_with(&toast.path));
+            assert!(
+                shown.clone().any(|e| e.text.as_deref() == Some(message)),
+                "{message}"
+            );
+            shown.any(|e| e.key.as_deref() == Some("toast-tick"))
+        };
+
+        let reason = "Checking the meeting listener";
+        refuse(&mut rt);
+        assert!(!ticked(&mut rt, reason));
+        rt.update(|s, tx| s.show_toast("Copied summary", tx));
+        assert!(ticked(&mut rt, "Copied summary"));
+
+        refuse(&mut rt);
+        assert!(!ticked(&mut rt, reason));
+        rt.update(|s, _| {
+            s.toast = Some(("Device paired.".into(), std::time::Instant::now()));
+        });
+        assert!(ticked(&mut rt, "Device paired."));
     }
 
     #[test]

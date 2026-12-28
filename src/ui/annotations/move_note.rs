@@ -1,6 +1,7 @@
 //! Move one capture (with all its steps) to another saved meeting or personal note.
 use super::{Event, Msg, State};
 use crate::ui::{
+    ToastKind,
     kit::{
         Kit as DialogKit,
         button::{ButtonVariant, button},
@@ -73,7 +74,7 @@ pub(in crate::ui) struct Ui {
     pub(super) picker: Option<Picker>,
     opened: u64,
     pub(in crate::ui) undo: Option<Undo>,
-    pending_toast: Option<(String, Option<Undo>)>,
+    pending_toast: Option<(ToastKind, String, Option<Undo>)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -313,8 +314,8 @@ impl State {
             show_cursor(picker, tx);
             changed = true;
         }
-        if let Some((message, undo)) = self.annotations.move_note.pending_toast.take() {
-            self.show_toast_for(message, TOAST_FOR, tx);
+        if let Some((kind, message, undo)) = self.annotations.move_note.pending_toast.take() {
+            self.show_toast_as(kind, message, TOAST_FOR, tx);
             self.annotations.move_note.undo = undo;
             changed = true;
         }
@@ -418,6 +419,7 @@ impl State {
                     *picker = None;
                 }
                 self.annotations.move_note.pending_toast = Some((
+                    ToastKind::Done,
                     message,
                     Some(Undo {
                         capture_id,
@@ -430,11 +432,13 @@ impl State {
                     picker.busy = false;
                     picker.error = Some(message);
                 } else {
-                    self.annotations.move_note.pending_toast = Some((message, None));
+                    self.annotations.move_note.pending_toast =
+                        Some((ToastKind::Problem, message, None));
                 }
             }
             Reply::UndoFailed(undo) => {
-                self.annotations.move_note.pending_toast = Some((UNDO_ERROR.into(), Some(undo)));
+                self.annotations.move_note.pending_toast =
+                    Some((ToastKind::Problem, UNDO_ERROR.into(), Some(undo)));
             }
         }
     }
@@ -970,7 +974,10 @@ mod tests {
         assert!(picker.busy);
         assert!(picker.error.is_none());
         let toast = s.annotations.move_note.pending_toast.take();
-        assert_eq!(toast, Some((TARGET_GONE.to_owned(), None)));
+        assert_eq!(
+            toast,
+            Some((ToastKind::Problem, TARGET_GONE.to_owned(), None))
+        );
 
         let done = Reply::Done {
             capture_id: "cap-old".to_owned(),
