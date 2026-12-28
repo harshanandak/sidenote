@@ -52,6 +52,12 @@ const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(3);
 /// The polling path's buffer: one second, which the Intel Smart Sound
 /// driver accepted without event callbacks in a standalone probe.
 const POLLING_BUFFER_HNS: i64 = 10_000_000;
+/// The first attempt's buffer is this many frames' worth of the endpoint's
+/// rate per 200 ms, i.e. `rate / 5`, so bursty remote audio fits without the
+/// engine's default period.
+const SHORT_BUFFER_DIVISOR: u32 = 5;
+/// 100 ns units per second, the unit `Initialize` takes its buffer in.
+const HNS_PER_SECOND: i64 = 10_000_000;
 /// Shared mode requires a zero periodicity.
 const PERIODICITY_HNS: i64 = 0;
 /// The format the engine converts to on the auto-convert path.
@@ -547,6 +553,9 @@ fn build_stream<T: SizedSample>(
 /// One way of activating and initializing the endpoint, tried in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Path {
+    /// `IAudioClient::Initialize` in the mix format at its own rate, event
+    /// callback, a 200 ms buffer. Tried first; refused, it falls to `Event`.
+    ShortBuffer,
     /// `IAudioClient::Initialize` in the mix format, event callback, buffer 0.
     Event,
     /// `IAudioClient::Initialize` in the mix format, no flags, one-second
@@ -566,7 +575,8 @@ enum Path {
     AutoConvert,
 }
 
-const PATHS: [Path; 6] = [
+const PATHS: [Path; 7] = [
+    Path::ShortBuffer,
     Path::Event,
     Path::Polling,
     Path::SharedAudioStream,
@@ -588,9 +598,12 @@ impl Path {
         }
     }
 
-    fn buffer_hns(self) -> i64 {
+    /// The buffer this path asks for, in 100 ns units. `rate` is the mix
+    /// format's rate, when it is known.
+    fn buffer_hns(self, rate: Option<u32>) -> i64 {
         match self {
             Self::Polling => POLLING_BUFFER_HNS,
+            Self::ShortBuffer => rate.map_or(0, short_buffer_hns),
             _ => 0,
         }
     }
@@ -598,6 +611,16 @@ impl Path {
     fn polls(self) -> bool {
         self == Self::Polling
     }
+}
+
+/// Frames in the 200 ms first-attempt buffer at `rate`, and at least one.
+fn short_buffer_frames(rate: u32) -> u32 {
+    (rate / SHORT_BUFFER_DIVISOR).max(1)
+}
+
+/// The first-attempt buffer at `rate`, in 100 ns units.
+fn short_buffer_hns(rate: u32) -> i64 {
+    i64::from(short_buffer_frames(rate)) * HNS_PER_SECOND / i64::from(rate.max(1))
 }
 
 /// Opens `id` through WASAPI directly and starts capture on a thread.
@@ -690,25 +713,40 @@ fn open_wasapi(id: &str, stop: &AtomicBool) -> Result<Opened, String> {
     let device = endpoint(id)
         .map_err(|error| format!("could not find the microphone: {}", hresult(&error)))?;
     let is_default = default_capture_id().is_some_and(|default| default == id);
+    try_paths(&PATHS, is_default, stop, |path| {
+        open_with(&device, id, path)
+    })
+}
+
+/// Calls `attempt` for each of `paths` in order until one opens, skipping
+/// the default-only interface path unless `is_default`. The error names the
+/// mix format and every path tried.
+fn try_paths<T>(
+    paths: &[Path],
+    is_default: bool,
+    stop: &AtomicBool,
+    mut attempt: impl FnMut(Path) -> Result<T, Failure>,
+) -> Result<T, String> {
     let mut failures = Vec::new();
     let mut format_text = None;
-    for path in PATHS {
+    for &path in paths {
         if stop.load(Ordering::Acquire) {
             return Err("opening the microphone through wasapi was stopped".to_owned());
         }
         if path == Path::DefaultInterfaceActivation && !is_default {
             continue;
         }
-        match open_with(&device, id, path) {
+        match attempt(path) {
             Ok(opened) => return Ok(opened),
             Err(failure) => {
+                let rate = failure.mix.map(|format| format.sample_rate);
                 if let Some(format) = failure.mix {
                     format_text = Some(format.to_string());
                 }
                 failures.push(format!(
                     "{path:?} (flags {:#x}, buffer {} hns): {}",
                     path.flags(),
-                    path.buffer_hns(),
+                    path.buffer_hns(rate),
                     failure.error
                 ));
             }
@@ -799,7 +837,7 @@ fn open_with(device: &IMMDevice, id: &str, path: Path) -> std::result::Result<Op
             client.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
                 path.flags(),
-                path.buffer_hns(),
+                path.buffer_hns(Some(format.sample_rate)),
                 PERIODICITY_HNS,
                 format_ptr,
                 None,
@@ -1090,6 +1128,85 @@ mod tests {
             fixed_buffer_sizes(48_000, &SupportedBufferSize::Unknown),
             vec![BufferSize::Fixed(960), BufferSize::Fixed(4_800)]
         );
+    }
+
+    fn refused(step: &str) -> Failure {
+        Failure {
+            mix: None,
+            error: format!("{step}: refused"),
+        }
+    }
+
+    #[test]
+    fn the_first_buffer_is_two_hundred_milliseconds_at_the_actual_rate() {
+        assert_eq!(short_buffer_frames(44_100), 8_820);
+        assert_eq!(short_buffer_frames(48_000), 9_600);
+        assert_eq!(short_buffer_frames(1), 1);
+        assert_eq!(short_buffer_hns(44_100), 2_000_000);
+        assert_eq!(short_buffer_hns(48_000), 2_000_000);
+        assert_eq!(Path::ShortBuffer.buffer_hns(Some(48_000)), 2_000_000);
+        assert_eq!(Path::ShortBuffer.buffer_hns(None), 0);
+        assert_eq!(Path::Event.buffer_hns(Some(48_000)), 0);
+    }
+
+    #[test]
+    fn the_short_buffer_is_tried_before_the_default_buffer() {
+        assert_eq!(PATHS[0], Path::ShortBuffer);
+        assert_eq!(PATHS[1], Path::Event);
+    }
+
+    #[test]
+    fn an_accepted_short_buffer_stops_the_search() {
+        let stop = AtomicBool::new(false);
+        let mut tried = Vec::new();
+        let opened = try_paths(&PATHS, false, &stop, |path| {
+            tried.push(path);
+            Ok::<Path, Failure>(path)
+        });
+        assert_eq!(opened, Ok(Path::ShortBuffer));
+        assert_eq!(tried, vec![Path::ShortBuffer]);
+    }
+
+    #[test]
+    fn a_refused_short_buffer_falls_back_to_the_default_buffer() {
+        let stop = AtomicBool::new(false);
+        let mut tried = Vec::new();
+        let opened = try_paths(&PATHS, false, &stop, |path| {
+            tried.push(path);
+            match path {
+                Path::ShortBuffer => Err(refused("Initialize")),
+                _ => Ok(path),
+            }
+        });
+        assert_eq!(opened, Ok(Path::Event));
+        assert_eq!(tried, vec![Path::ShortBuffer, Path::Event]);
+    }
+
+    #[test]
+    fn the_search_recovers_after_the_short_and_default_buffers_both_fail() {
+        let stop = AtomicBool::new(false);
+        let mut tried = Vec::new();
+        let opened = try_paths(&PATHS, false, &stop, |path| {
+            tried.push(path);
+            match path {
+                Path::ShortBuffer | Path::Event => Err(refused("Initialize")),
+                _ => Ok(path),
+            }
+        });
+        assert_eq!(opened, Ok(Path::Polling));
+        assert_eq!(tried, vec![Path::ShortBuffer, Path::Event, Path::Polling]);
+    }
+
+    #[test]
+    fn when_every_path_fails_the_error_names_each_one() {
+        let stop = AtomicBool::new(false);
+        let error = try_paths::<()>(&PATHS, false, &stop, |_| Err(refused("Initialize")))
+            .expect_err("every path refused");
+        assert!(error.contains("mix format unknown"), "{error}");
+        assert!(error.contains("ShortBuffer"), "{error}");
+        assert!(error.contains("Event"), "{error}");
+        assert!(error.contains("Polling"), "{error}");
+        assert!(!error.contains("DefaultInterfaceActivation"), "{error}");
     }
 
     #[test]
