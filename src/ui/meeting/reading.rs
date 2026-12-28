@@ -2379,7 +2379,10 @@ mod tests {
         std::fs::write(jobs.join(format!("{plain}.json")), record("")).unwrap();
         let open_at = |id: &str| {
             let mut rt = reading_page_at(Some(id), (1280.0, 900.0), None);
-            rt.update(|s, _| await_next_steps(s));
+            rt.update(|s, _| {
+                await_next_steps(s);
+                s.ai_notes.jobs = notes_status::read(&core::state_dir(), &s.meetings);
+            });
             settle_reading(&mut rt);
             rt
         };
