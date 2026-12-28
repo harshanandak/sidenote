@@ -6727,7 +6727,7 @@ mod tests {
     }
 
     #[test]
-    fn a_full_folder_keeps_a_journal_with_unique_content() -> io::Result<()> {
+    fn cleanup_keeps_a_journal_with_unique_content() -> io::Result<()> {
         let summaries = super::super::summary_edits::FILE;
         let edit = |name: &str, at: u64, history: Vec<Value>| Change {
             key: vec!["edits".into(), name.into()],
@@ -6770,29 +6770,20 @@ mod tests {
             let id = |index: u64| format!("{index:032x}");
             write_journal_sources(root.path(), &own, &id(1), store, unique, unique_sources);
             write_journal(root.path(), &own, &id(2), store, held.clone());
-            write_journal(root.path(), &own, &id(3), store, held.clone());
-            fill_folder(&folder)?;
+            write_journal(root.path(), &own, &id(3), store, held);
             let baseline = read_view(root.path(), store, &own)?;
-            let mut session = Session::open(root.path(), store)?;
-            let mut change = held[0].clone();
-            change.key[1] = "m:next".into();
-            change.at = session.view.next_time()?;
-            session.publish(vec![change.clone()], BTreeSet::new())?;
-            drop(session);
-            let names = folder_names(&folder)?;
-            assert!(names.contains(&format!("{}.json", id(1))));
-            assert!(!names.contains(&format!("{}.json", id(2))));
-            assert!(names.contains(&format!("{}.json", id(3))));
-            let mut after = read_view(root.path(), store, &own)?;
-            assert!(after.items.remove(&change.key).is_some());
-            after.summary_history.remove(&change.key);
-            assert_same_view(&after, &baseline);
+            assert!(Session::open(root.path(), store)?.remove_held_journals(None)?);
+            assert_eq!(
+                folder_names(&folder)?,
+                BTreeSet::from([1, 3].map(|index| format!("{}.json", id(index))))
+            );
+            assert_same_view(&read_view(root.path(), store, &own)?, &baseline);
         }
         Ok(())
     }
 
     #[test]
-    fn a_full_folder_keeps_the_winner_of_equal_times() -> io::Result<()> {
+    fn cleanup_keeps_the_winner_of_equal_times() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let own = DeviceSettings::load_in(root.path())?.id;
         let folder = root.path().join("state").join(&own).join(hash(b"all.json"));
@@ -6805,20 +6796,16 @@ mod tests {
                 vec![checked_change("tie", at, value)],
             );
         }
-        fill_folder(&folder)?;
         let key = vec!["checked".to_owned(), "tie".to_owned()];
         let before = read_view(root.path(), "all.json", &own)?;
         assert_eq!(before.items[&key].value, Some(json!("winner")));
-        let mut session = Session::open(root.path(), "all.json")?;
-        let at = session.view.next_time()?;
-        session.publish(vec![checked_change("next", at, "next")], BTreeSet::new())?;
-        drop(session);
+        assert!(Session::open(root.path(), "all.json")?.remove_held_journals(None)?);
         let after = read_view(root.path(), "all.json", &own)?;
         assert!(after.items[&key] == before.items[&key]);
-        let names = folder_names(&folder)?;
-        assert!(!names.contains(&format!("{:032x}.json", 1)));
-        assert!(names.contains(&format!("{:032x}.json", 2)));
-        assert!(!names.contains(&format!("{:032x}.json", 3)));
+        assert_eq!(
+            folder_names(&folder)?,
+            BTreeSet::from([format!("{:032x}.json", 2)])
+        );
         Ok(())
     }
 
@@ -6861,7 +6848,7 @@ mod tests {
     }
 
     #[test]
-    fn a_full_enrolled_folder_removes_held_journals_only_without_version_2() -> io::Result<()> {
+    fn enrolled_cleanup_removes_held_journals_only_without_version_2() -> io::Result<()> {
         for with_v2 in [true, false] {
             let root = tempfile::tempdir()?;
             let own = DeviceSettings::load_in(root.path())?.id;
@@ -6886,21 +6873,51 @@ mod tests {
                     vec![checked_change("same", 10, "saved")],
                 )?;
             }
-            fill_folder(&folder)?;
             let before = folder_names(&folder)?;
+            let baseline = read_view(root.path(), "all.json", &own)?;
+            let trust = super::super::workspace_trust::load_if_enrolled(root.path())?;
             let mut session = Session::open(root.path(), "all.json")?;
-            let at = session.view.next_time()?;
-            let result = session.publish(vec![checked_change("next", at, "next")], BTreeSet::new());
+            assert_eq!(session.remove_held_journals(trust.as_ref())?, !with_v2);
             if with_v2 {
-                let err = result.unwrap_err();
-                assert!(err.to_string().contains("Store entry limit exceeded"));
                 assert_eq!(folder_names(&folder)?, before);
             } else {
-                result?;
-                assert_eq!(own_journal_paths(root.path(), &own, "all.json").len(), 2);
-                assert_eq!(session.view.items.len(), 2);
+                assert_eq!(
+                    folder_names(&folder)?,
+                    BTreeSet::from([format!("{:032x}.json", 3)])
+                );
             }
+            assert_same_view(&read_view(root.path(), "all.json", &own)?, &baseline);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_revoked_device_keeps_its_held_journals() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let ws = wt::enroll(a.path())?;
+        let _ = pair_peer(a.path(), b.path())?;
+        let b_id = DeviceSettings::load_in(b.path())?.id;
+        let mut originals = Vec::new();
+        for id in 1..=2 {
+            let path = write_signed_v3_changes(
+                b.path(),
+                Some(b.path()),
+                ws,
+                &b_id,
+                id,
+                vec![checked_change("same", 10, "saved")],
+            )?;
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            store_io::publish(&journal_path(a.path(), &b_id, &name), &fs::read(&path)?)?;
+            originals.push(path);
+        }
+        let mut session = Session::open(b.path(), "all.json")?;
+        let roster = wt::revoke_device(a.path(), &b_id)?;
+        wt::apply_roster_update(b.path(), &roster)?;
+        let trust = wt::load_if_enrolled(b.path())?;
+        assert!(!session.remove_held_journals(trust.as_ref())?);
+        assert!(originals.iter().all(|path| path.exists()));
         Ok(())
     }
 
