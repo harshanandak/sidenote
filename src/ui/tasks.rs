@@ -1,6 +1,6 @@
 //! The Tasks view: every to-do from every meeting (and the ones added by hand) in one grouped
 //! list, one dense line each. A row opens a panel on the right, which also holds the add form.
-use super::kit::tokens::{Size, corner, row_height};
+use super::kit::tokens::{Elevation, Radius, Size, Space, corner, row_height};
 use super::{
     PendingScroll, State, cards,
     edit_worker::{Job, SaveError},
@@ -9,7 +9,7 @@ use super::{
     roles,
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
-        SIDE_GUTTER, hairline, label, menu_row, menu_surface, page_notices, page_shell, pane_edge,
+        SIDE_GUTTER, label, menu_row, menu_surface, page_notices, page_shell, pane_edge,
         pane_layout, pane_open, panel_frame, panel_top, pressable, quiet_button, spaced_caps,
         state::empty_state,
     },
@@ -2333,6 +2333,7 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
                 if s.tasks.panel.is_some() {
                     s.close_panel();
                 } else if s.tasks.filters_menu
+                    || s.tasks.filter_menu.is_some()
                     || s.tasks.status_menu
                     || s.tasks.board_menu.is_some()
                 {
@@ -2674,7 +2675,7 @@ fn group_control(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
 
 fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let t = &s.tasks;
-    let search = TextInput::new(&t.search)
+    let mut search = TextInput::new(&t.search)
         .leading_icon(&super::icons::SEARCH)
         .leading_icon_size(icons::INLINE)
         .plain()
@@ -2682,32 +2683,36 @@ fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         .on_line_edit(|s: &mut State| &mut s.tasks.search)
         .on_change(|s: &mut State, _| s.tasks.cancel_hidden_rename())
         .on_key(search_key)
-        .height(28.0)
-        .width(Some(180.0))
+        .height(Size::CONTROL)
+        .width(Some(170.0))
         .build(k)
         .key("task-search")
-        .border(1.0, if t.search.focused { p.accent } else { p.line })
-        .radius(corner(8.0))
-        .fill(p.card);
+        .radius(corner(Radius::ROW))
+        .fill(p.chip);
+    if t.search.focused {
+        search = search.border(Elevation::RING_SPREAD, p.accent);
+    } else if p.is_dark() {
+        search = search.border(Elevation::RING_SPREAD, p.field_line);
+    }
     let any_scope = t.person.is_some() || t.area.is_some() || t.meeting.is_some();
     row()
         .key("task-toolbar")
         .w_full()
         .flex_wrap()
         .items_center()
-        .gaps(6.0, 8.0)
-        .mb(10.0)
-        .child(search)
+        .gaps(Space::X6, Space::X8)
+        .mb(Space::X10)
         .child(status_filter(s, k, p, layer))
-        .children(board::filter_controls(s, k, p, layer))
-        .child(filters_menu(s, k, p, layer))
-        .children((t.layout == core::TasksLayout::List).then(|| group_control(s, k, p, layer)))
         .children(any_scope.then(|| {
             button("Clear", "tasks-filters-clear", false, p)
-                .h(28.0)
+                .h(Size::CONTROL)
                 .label("Clear person, area and meeting")
                 .on_press(|s: &mut State| s.tasks.clear_scope())
         }))
+        .child(el().grow(1.0).min_w(Space::X0))
+        .child(filters_menu(s, k, p, layer))
+        .children((t.layout == core::TasksLayout::List).then(|| group_control(s, k, p, layer)))
+        .child(search)
 }
 
 fn menu_trigger(name: &str, key: &str, p: Palette) -> El {
@@ -2762,6 +2767,7 @@ fn status_filter(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
 }
 
 fn filters_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
+    let open = s.tasks.filters_menu || s.tasks.filter_menu.is_some();
     let mut menu = Menu::new("tasks-filters-menu")
         .trigger(
             menu_trigger(
@@ -2776,17 +2782,17 @@ fn filters_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                 p,
             )
             .on_press(|s: &mut State| {
-                let open = !s.tasks.filters_menu;
+                let open = !s.tasks.filters_menu && s.tasks.filter_menu.is_none();
                 s.tasks.close_menus();
                 s.tasks.filters_menu = open;
             }),
         )
-        .open(s.tasks.filters_menu)
+        .open(open)
         .placement(Placement::BottomEnd)
-        .min_width(240.0);
-    if s.tasks.filters_menu {
+        .min_width(Size::SEARCH_W);
+    if open {
         menu = menu
-            .on_close(|s: &mut State| s.tasks.filters_menu = false)
+            .on_close(|s: &mut State| s.tasks.close_menus())
             .group_label("Owner");
         for (name, who) in [("Everyone", Who::Everyone), ("Mine", Who::Mine)] {
             menu = menu.item(MenuItem::new(name).checked(s.tasks.who == who).on_select(
@@ -2807,6 +2813,11 @@ fn filters_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                         s.save_task_filters();
                     }),
             )
+            .separator();
+        for item in board::filter_submenus(s) {
+            menu = menu.item(item);
+        }
+        menu = menu
             .separator()
             .item(MenuItem::new("Clear filters").on_select(|s: &mut State| {
                 s.tasks.who = Who::Everyone;
@@ -2826,14 +2837,14 @@ fn filters_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                 MenuItem::new("Show hidden tasks")
                     .checked(s.tasks.show_cleared)
                     .on_select(|s: &mut State| {
-                        s.tasks.filters_menu = false;
+                        s.tasks.close_menus();
                         s.tasks.show_cleared = !s.tasks.show_cleared;
                         s.rebuild_tasks();
                     }),
             );
         }
     }
-    menu.build(k, layer)
+    menu.build(&super::theme::menu_kit(k.clone()), layer)
 }
 
 // ---- a task row ------------------------------------------------------------------------
@@ -2903,43 +2914,37 @@ fn date_chip_text(t: &TaskItem, today: NaiveDate) -> Option<(String, String, Urg
     Some((shown, phrase, urgency))
 }
 
-/// The due date as a short pill: late in amber, today in the accent. A date the summary
-/// guessed is drawn softer than one somebody chose.
+/// The due date as plain right-aligned text: late in amber, today in the accent. A date the
+/// summary guessed is drawn softer than one somebody chose.
 fn date_chip(t: &TaskItem, today: NaiveDate, p: Palette) -> Option<El> {
     let (shown, phrase, urgency) = date_chip_text(t, today)?;
     let guessed = t.due_default;
-    let (ink, weight, fill) = match urgency {
-        Urgency::Late => (p.warn, 600.0, Some(p.warnbg)),
-        Urgency::Today if guessed => (p.task_status, 500.0, None),
-        Urgency::Today => (p.task_status, 600.0, Some(p.chip)),
-        Urgency::Soon if guessed => (p.faint, 500.0, None),
-        Urgency::Soon => (p.soft, 500.0, None),
-        Urgency::Calm => (p.faint, 400.0, None),
+    let (ink, weight) = match urgency {
+        Urgency::Late => (p.warn, 600.0),
+        Urgency::Today if guessed => (p.task_status, 500.0),
+        Urgency::Today => (p.task_status, 600.0),
+        Urgency::Soon if guessed => (p.faint, 500.0),
+        Urgency::Soon => (p.soft, 500.0),
+        Urgency::Calm => (p.faint, 400.0),
     };
-    let chip = text(shown)
-        .font(
-            roles::Role {
-                weight,
-                ..roles::META
-            }
-            .style(),
-        )
-        .color(ink)
-        .truncate()
-        .min_w(0.0)
-        .help(if guessed {
-            format!("{phrase}. Guessed date.")
-        } else {
-            phrase
-        })
-        .px(8.0)
-        .py(1.0)
-        .radius(999.0);
-    let chip = match fill {
-        Some(f) => chip.fill(f),
-        None => chip,
-    };
-    Some(chip)
+    Some(
+        text(shown)
+            .font(
+                roles::Role {
+                    weight,
+                    ..roles::META
+                }
+                .style(),
+            )
+            .color(ink)
+            .truncate()
+            .min_w(0.0)
+            .help(if guessed {
+                format!("{phrase}. Guessed date.")
+            } else {
+                phrase
+            }),
+    )
 }
 
 fn due_chip(t: &TaskItem, today: NaiveDate, p: Palette) -> Option<El> {
@@ -3379,6 +3384,7 @@ fn group_header(s: &State, k: &Kit, g: &TaskGroup, n: usize, p: Palette) -> El {
     let open = !s.tasks.collapsed.contains(&g.key);
     let key = g.key.clone();
     let mut fold = row()
+        .w_full()
         .gap(8.0)
         .items_center()
         .min_w(0.0)
@@ -3395,6 +3401,16 @@ fn group_header(s: &State, k: &Kit, g: &TaskGroup, n: usize, p: Palette) -> El {
     if let Some(d) = &g.detail {
         fold = fold.child(roles::META.wrap(d, p.faint).ml(4.0));
     }
+    fold = fold.child(
+        el().key(format!("tgroup-rule-{n}"))
+            .h(Elevation::RING_SPREAD)
+            .grow(1.0)
+            .min_w(Space::X0)
+            .ml(Space::X6)
+            .fill(p.line)
+            .opacity(0.7)
+            .a11y_hidden(),
+    );
     let toggle = pressable(fold)
         .key(format!("tgroup-fold-{n}"))
         .label(format!(
@@ -3463,9 +3479,7 @@ fn group_card(s: &State, k: &Kit, g: &TaskGroup, n: usize, lay: RowLayout<'_>, p
         return card;
     }
     for &row_index in &g.rows {
-        card = card
-            .child(hairline(p))
-            .child(task_row(s, &s.tasks.items[row_index], lay, p));
+        card = card.child(task_row(s, &s.tasks.items[row_index], lay, p));
     }
     card
 }
@@ -7709,33 +7723,30 @@ mod tests {
         assert!(toolbar[1] >= header[1] + header[3]);
         let search = rect("task-search");
         let status = rect("task-status-filter");
-        let person = rect("tasks-filter-person");
-        let area = rect("tasks-filter-area");
-        let meeting = rect("tasks-filter-meeting");
         let filters = rect("task-filters");
+        let grouping = rect("task-grouping");
         for (name, r) in [
-            ("task-search", search),
             ("task-status-filter", status),
-            ("tasks-filter-person", person),
-            ("tasks-filter-area", area),
-            ("tasks-filter-meeting", meeting),
             ("task-filters", filters),
-            ("task-grouping", rect("task-grouping")),
+            ("task-grouping", grouping),
+            ("task-search", search),
         ] {
             assert!(
-                same_row(search, r),
-                "{name} should share Row 2 with search: {r:?} vs {search:?}"
+                same_row(status, r),
+                "{name} should share Row 2 with status: {r:?} vs {status:?}"
             );
             assert!(
                 r[1] >= toolbar[1] && r[1] + r[3] <= toolbar[1] + toolbar[3] + 0.5,
                 "{name} outside task-toolbar: {r:?} vs {toolbar:?}"
             );
         }
-        assert!(search[0] + search[2] <= status[0]);
-        assert!(status[0] + status[2] <= person[0]);
-        assert!(person[0] + person[2] <= area[0]);
-        assert!(area[0] + area[2] <= meeting[0]);
-        assert!(meeting[0] + meeting[2] <= filters[0]);
+        assert!(status[0] + status[2] < filters[0]);
+        assert!(filters[0] + filters[2] <= grouping[0]);
+        assert!(grouping[0] + grouping[2] <= search[0]);
+        assert_eq!(search[2], 170.0);
+        assert!(rt.find("tasks-filter-person").is_none());
+        assert!(rt.find("tasks-filter-area").is_none());
+        assert!(rt.find("tasks-filter-meeting").is_none());
 
         let elements = rt.elements();
         let top_idx = elements
@@ -7752,6 +7763,125 @@ mod tests {
             top_children,
             vec![Some("tasks-header"), Some("task-toolbar"), Some("tgroup-0"),]
         );
+    }
+
+    #[test]
+    fn task_rows_omit_dividers_and_draw_plain_dates_in_both_themes() {
+        use crate::ui::kit::tokens::set_shape_prefs;
+        use sidenote::core::{DEFAULT_CORNERS, RowHeight};
+
+        for dark in [false, true] {
+            let p = super::super::theme::palette(dark);
+            for height in [RowHeight::Compact, RowHeight::Roomy] {
+                let mut rt = Box::new(tasks_page());
+                rt.set_system_dark(dark);
+                rt.update(|s, _| {
+                    s.row_height = height;
+                    s.tasks.today = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
+                    s.tasks.grouping = TaskGrouping::Project;
+                    seed_task_rows(
+                        &mut s.tasks,
+                        r#"[
+                        {"id":"late","task":"Pack samples","due":"2026-11-22"},
+                        {"id":"today","task":"Check samples","due":"2026-11-23"}
+                    ]"#,
+                    );
+                });
+                rt.settle_all();
+                rt.frame(0.0);
+                let elements = rt.elements();
+                let group = task_element(&rt, "tgroup-0").rect;
+                let rules: Vec<_> = elements
+                    .iter()
+                    .filter(|e| {
+                        e.rect[3] == 1.0
+                            && e.rect[2] > 50.0
+                            && e.fill == p.line
+                            && e.rect[1] >= group[1]
+                            && e.rect[1] < group[1] + group[3]
+                    })
+                    .collect();
+                assert_eq!(rules.len(), 1, "expected only group header rule");
+                assert_eq!(rules[0].key.as_deref(), Some("tgroup-rule-0"));
+                for (label, ink) in [("1 day late", p.warn), ("Today", p.task_status)] {
+                    let date = elements
+                        .iter()
+                        .find(|e| e.text.as_deref() == Some(label))
+                        .unwrap_or_else(|| panic!("missing {label}"));
+                    assert_eq!(date.text_color, Some(ink));
+                    assert_eq!(date.effective_fill, None);
+                    assert_eq!(date.radius, 0.0);
+                }
+            }
+        }
+        set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
+    }
+
+    #[test]
+    fn tasks_filters_menu_and_submenus_use_32px_rows_and_keyboard() {
+        for dark in [false, true] {
+            let p = super::super::theme::palette(dark);
+            for width in [1320.0, 360.0] {
+                let mut rt = Box::new(tasks_page());
+                rt.set_system_dark(dark);
+                rt.set_viewport((width, 900.0), 1.0);
+                rt.update(|s, _| {
+                    s.sidebar_sized.set(true);
+                    s.sidebar_open.set(width > 820.0);
+                    seed_task_rows(
+                        &mut s.tasks,
+                        r#"[{"id":"a","task":"Pack samples","owner":"Morgan Lee"}]"#,
+                    );
+                });
+                rt.settle_all();
+                rt.frame(0.0);
+                let search = task_element(&rt, "task-search");
+                assert_eq!((search.rect[2], search.fill), (170.0, p.chip));
+                rt.update(|_, tx| tx.focus("task-filters", true));
+                rt.frame(0.0);
+                rt.key(Key::Enter.into());
+                rt.settle_all();
+                rt.frame(0.0);
+                for key in [
+                    "tasks-filter-person",
+                    "tasks-filter-area",
+                    "tasks-filter-meeting",
+                ] {
+                    let row = task_element(&rt, key);
+                    assert_eq!(row.rect[3], 32.0, "{key} at {width}");
+                    assert!(row.rect[0] >= 0.0 && row.rect[0] + row.rect[2] <= width + 0.5);
+                }
+                for (trigger, choice) in [
+                    ("tasks-filter-person", "tasks-filter-person-any"),
+                    ("tasks-filter-meeting", "tasks-filter-meeting-any"),
+                ] {
+                    rt.update(|_, tx| tx.focus(trigger, true));
+                    rt.frame(0.0);
+                    rt.key(Key::Right.into());
+                    rt.settle_all();
+                    rt.frame(0.0);
+                    assert_eq!(
+                        task_element(&rt, choice).rect[3],
+                        32.0,
+                        "{choice} at {width}"
+                    );
+                    rt.key(Key::Left.into());
+                    rt.settle_all();
+                    rt.frame(0.0);
+                }
+                rt.update(|_, tx| tx.focus("tasks-filter-meeting", true));
+                rt.frame(0.0);
+                rt.key(Key::Right.into());
+                rt.settle_all();
+                rt.frame(0.0);
+                rt.key(Key::Down.into());
+                rt.key(Key::Enter.into());
+                rt.settle_all();
+                rt.frame(0.0);
+                assert!(rt.state.tasks.meeting.is_some());
+                assert!(!rt.state.tasks.filters_menu && rt.state.tasks.filter_menu.is_none());
+            }
+        }
     }
 
     #[test]
@@ -7772,13 +7902,10 @@ mod tests {
             "task-add",
             "tasks-layout",
             "redo-meeting-open",
-            "task-search",
             "task-status-filter",
-            "tasks-filter-person",
-            "tasks-filter-area",
-            "tasks-filter-meeting",
             "task-filters",
             "task-grouping",
+            "task-search",
         ] {
             let (rect, opacity) = rt
                 .presented(key)

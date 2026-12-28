@@ -1542,6 +1542,27 @@ pub fn short_menu_kit(mut kit: Kit) -> Kit {
     kit
 }
 
+/// `kit` with 32 pt menu rows matching the benchmark.
+pub fn menu_kit(mut kit: Kit) -> Kit {
+    kit.metrics.popup_row = Some(rune_kit::PopupRowMetrics {
+        height: super::kit::tokens::Space::X32,
+        ..rune_kit::PopupRowMetrics::kit(&kit)
+    });
+    kit
+}
+
+/// Attaches submenu items to a `MenuItem`.
+pub fn menu_submenu(
+    item: rune_kit::MenuItem,
+    entries: Vec<rune_kit::MenuItem>,
+    open: bool,
+) -> rune_kit::MenuItem {
+    item.submenu(
+        entries.into_iter().map(rune_kit::MenuEntry::item).collect(),
+        open,
+    )
+}
+
 /// Reading text: summary points, to-dos and answers.
 pub const BODY: f32 = 13.5;
 pub const BODY_LH: f32 = 22.0;
