@@ -2236,7 +2236,13 @@ impl State {
                     left: 3,
                 });
             }
-            Err(_) => self.tasks.ui.error = Some(SAVE_FAILED.into()),
+            Err(e) => {
+                self.tasks.ui.error = Some(super::project::save_notice_for(
+                    "tasks add manual",
+                    &e,
+                    SAVE_FAILED,
+                ));
+            }
         }
     }
 
