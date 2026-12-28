@@ -384,12 +384,19 @@ mod put {
 
     #[test]
     fn stalled_writer_stops_before_total_budget() {
-        let (status, elapsed, timing) = upload(&vec![0; 32 * 1024 * 1024], 1500, 15_000, false);
-        assert_eq!(status, None, "returned at {elapsed:?}, {timing:?}");
-        assert!(
-            (Duration::from_millis(1200)..Duration::from_secs(5)).contains(&elapsed),
-            "returned at {elapsed:?}, {timing:?}"
-        );
+        for sample in 1..=2 {
+            let (status, elapsed, timing) = upload(&vec![0; 32 * 1024 * 1024], 1500, 15_000, false);
+            // Write directly so libtest also exposes passing samples in Windows CI.
+            let _ = writeln!(
+                std::io::stderr(),
+                "stalled_writer_stops_before_total_budget sample={sample} returned at {elapsed:?}, {timing:?}"
+            );
+            assert_eq!(status, None, "returned at {elapsed:?}, {timing:?}");
+            assert!(
+                (Duration::from_millis(1200)..Duration::from_secs(5)).contains(&elapsed),
+                "returned at {elapsed:?}, {timing:?}"
+            );
+        }
     }
 
     #[test]
