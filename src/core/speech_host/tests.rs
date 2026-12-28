@@ -386,7 +386,6 @@ mod put {
     fn stalled_writer_stops_before_total_budget() {
         for sample in 1..=2 {
             let (status, elapsed, timing) = upload(&vec![0; 32 * 1024 * 1024], 1500, 15_000, false);
-            // Write directly so libtest also exposes passing samples in Windows CI.
             let _ = writeln!(
                 std::io::stderr(),
                 "stalled_writer_stops_before_total_budget sample={sample} returned at {elapsed:?}, {timing:?}"
