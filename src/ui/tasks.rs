@@ -7899,6 +7899,8 @@ mod tests {
         rt.frame(0.0);
 
         tap_task_control(&mut rt, "task-status-filter");
+        rt.settle_all();
+        rt.frame(0.0);
         let trigger = task_element(&rt, "task-status-filter");
         let status = rt
             .presented("tasks-status-menu-menu")
@@ -7914,11 +7916,15 @@ mod tests {
         rt.update(|s, _| s.tasks.close_menus());
         rt.frame(0.0);
         tap_task_control(&mut rt, "task-filters");
+        rt.settle_all();
+        rt.frame(0.0);
         assert_eq!(task_element(&rt, "tasks-filter-person").rect[3], 32.0);
 
         rt.update(|s, _| s.tasks.close_menus());
         rt.frame(0.0);
         tap_task_control(&mut rt, "task-grouping");
+        rt.settle_all();
+        rt.frame(0.0);
         assert_eq!(
             task_element(&rt, "task-group-choice-due-date").rect[3],
             32.0
@@ -7927,10 +7933,10 @@ mod tests {
 
     #[test]
     fn tasks_filters_menu_stays_bounded_with_a_long_meeting_filter() {
-        let root = tempfile::tempdir().unwrap();
         let title =
             "Quarterly Cross-Functional Architecture & Reliability Alignment Review Session";
         for (width, height) in [(1280.0, 900.0), (390.0, 844.0)] {
+            let root = tempfile::tempdir().unwrap();
             let mut rt = tasks_page();
             rt.set_viewport((width, height), 1.0);
             rt.update(|s, _| {
@@ -7950,6 +7956,8 @@ mod tests {
             rt.settle_all();
             rt.frame(0.0);
             tap_task_control(&mut rt, "task-filters");
+            rt.settle_all();
+            rt.frame(0.0);
             let menu = rt
                 .presented("tasks-filters-menu-menu")
                 .expect("filters menu")
