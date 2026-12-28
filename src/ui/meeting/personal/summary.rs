@@ -1,8 +1,9 @@
 use super::*;
 use crate::ui::kit::dialog::field_frame;
+use crate::ui::kit::line_input::LineInput;
 use crate::ui::widgets::menu_row;
 use serde_json::Value;
-use sidenote::core::summary_edits::{Field, Line, STALE, Save, Store, SummaryVersion};
+use sidenote::core::summary_edits::{Field, Line, PARAGRAPH, STALE, Save, Store, SummaryVersion};
 
 struct Entry {
     field: Field,
@@ -169,7 +170,7 @@ impl Draft {
                                 .w_full()
                                 .min_h(roles::READ.lh)
                                 .color(p.body)
-                                .on_edit(move |s: &mut State| {
+                                .on_line_edit(move |s: &mut State| {
                                     &mut s.personal.summary.as_mut().unwrap().entries[i].inputs[j]
                                 })
                                 .read_only(locked),
@@ -203,7 +204,7 @@ pub(super) fn save(s: &mut State) {
             .iter()
             .map(|v| v.text.as_str())
             .collect::<Vec<_>>()
-            .join(" ");
+            .join(PARAGRAPH);
         if entry
             .inputs
             .iter()

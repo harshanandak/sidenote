@@ -737,6 +737,10 @@ jobs:
         shell: bash
         run: |
           export SIDENOTE_DATA_DIR=$(cygpath -w "$RUNNER_TEMP/sidenote-integration")
+          # Synced writes on the runner's C: drive can stall for over a second (#735).
+          mkdir -p "$RUNNER_TEMP/integration-tmp"
+          export TEMP=$(cygpath -w "$RUNNER_TEMP/integration-tmp")
+          export TMP="$TEMP"
           inventory() { python -I tools/ci_test_inventory.py "$@"; }
           SIDENOTE_SYNC_TEST_ARTIFACT_DIR="$(cygpath -aw "target/$CARGO_BUILD_TARGET/debug")" \
             inventory run sync --locked -p sidenote-sync --lib -- worker::tests::

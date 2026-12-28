@@ -401,6 +401,45 @@ fn request(
     token: &[u8],
     call: Request<'_>,
     clock: &dyn Fn() -> i64,
+    read_body: impl FnMut(u32, &[u8]) -> bool,
+) -> Option<u32> {
+    request_with_upload_limit(url, token, call, clock, 10_000, read_body)
+}
+
+fn request_timeout(deadline: i64, clock: &dyn Fn() -> i64) -> impl Fn(i64) -> Option<i32> {
+    move |cap| {
+        let ms = deadline.saturating_sub(clock()).clamp(0, cap);
+        (ms > 0).then_some(ms as i32)
+    }
+}
+
+/// One full write needs about 820 bytes/s at the ten-second stall limit.
+const UPLOAD_CHUNK: usize = 8192;
+
+fn write_upload(
+    body: &[u8],
+    stall_ms: i64,
+    timeout: impl Fn(i64) -> Option<i32>,
+    mut write: impl FnMut(&[u8], i32) -> Option<usize>,
+) -> Option<()> {
+    for mut chunk in body.chunks(UPLOAD_CHUNK) {
+        while !chunk.is_empty() {
+            let written = write(chunk, timeout(stall_ms)?)?;
+            if written == 0 {
+                return None;
+            }
+            chunk = chunk.get(written..)?;
+        }
+    }
+    Some(())
+}
+
+fn request_with_upload_limit(
+    url: &url::Url,
+    token: &[u8],
+    call: Request<'_>,
+    clock: &dyn Fn() -> i64,
+    stall_ms: i64,
     mut read_body: impl FnMut(u32, &[u8]) -> bool,
 ) -> Option<u32> {
     use std::{ffi::c_void, ptr};
@@ -437,10 +476,7 @@ fn request(
     let deadline = call
         .deadline
         .map_or(default, |deadline| deadline.at_ms.min(default));
-    let timeout = |cap| {
-        let ms = deadline.saturating_sub(clock()).clamp(0, cap);
-        (ms > 0).then_some(ms as i32)
-    };
+    let timeout = request_timeout(deadline, clock);
     // These buffers outlive the synchronous calls; each handle is closed in reverse order.
     unsafe {
         let handle = |raw| ptr::NonNull::new(raw).map(Handle);
@@ -452,8 +488,7 @@ fn request(
             0,
         ))?;
         let ms = timeout(5000)?;
-        let send_ms = if upload { timeout(100_000)? } else { ms };
-        if WinHttpSetTimeouts(session.0.as_ptr(), ms, ms, send_ms, ms) == 0 {
+        if WinHttpSetTimeouts(session.0.as_ptr(), ms, ms, ms, ms) == 0 {
             return None;
         }
         let connection = handle(WinHttpConnect(
@@ -475,27 +510,45 @@ fn request(
         let disabled =
             WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
         let option_bytes = std::mem::size_of::<u32>() as u32;
+        let inline = if upload { 0 } else { len };
         if WinHttpSetOption(
             raw,
             WINHTTP_OPTION_DISABLE_FEATURE,
             ptr::from_ref(&disabled).cast(),
             option_bytes,
         ) == 0
+            || (upload && WinHttpSetTimeouts(raw, ms, ms, timeout(stall_ms)?, ms) == 0)
             || WinHttpSendRequest(
                 raw,
                 auth.as_ptr(),
                 auth.len() as u32,
-                if len == 0 {
+                if inline == 0 {
                     ptr::null()
                 } else {
                     call.body.as_ptr().cast()
                 },
-                len,
+                inline,
                 len,
                 0,
             ) == 0
         {
             return None;
+        }
+        if upload {
+            write_upload(call.body, stall_ms, &timeout, |chunk, ms| {
+                let mut written = 0;
+                if WinHttpSetTimeouts(raw, ms, ms, ms, ms) == 0
+                    || WinHttpWriteData(
+                        raw,
+                        chunk.as_ptr().cast(),
+                        chunk.len() as u32,
+                        &mut written,
+                    ) == 0
+                {
+                    return None;
+                }
+                Some(written as usize)
+            })?;
         }
         let ms = timeout(if upload { 100_000 } else { 5000 })?;
         if WinHttpSetTimeouts(raw, ms, ms, ms, ms) == 0

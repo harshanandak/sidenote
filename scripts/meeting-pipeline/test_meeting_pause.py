@@ -17,6 +17,25 @@ def fixture_cli(scripts, overrides):
 
 
 class MeetingPause(unittest.TestCase):
+    def test_busy_watcher_returns_a_distinct_exit_code(self):
+        with tempfile.TemporaryDirectory(prefix='sidenote-busy-') as tmp:
+            root = Path(tmp)
+            (root / 'hex' / 'meetings').mkdir(parents=True)
+            fixture_cli(root, "function Get-ScriptsNotesEngine { 'scripts' }\n")
+            name = 'Local\\' + root.name
+            watcher = root / SOURCE.name
+            watcher.write_text(SOURCE.read_text().replace(r'Local\HexMeetingWatch', name))
+            env = os.environ | dict(APPDATA=tmp, LOCALAPPDATA=tmp, SIDENOTE_DATA_DIR=tmp,
+                                    TEST_MUTEX=name, TEST_WATCHER=str(watcher))
+            command = (
+                "$m = New-Object Threading.Mutex($true, $env:TEST_MUTEX); "
+                "try { & powershell.exe -NoProfile -NonInteractive -File $env:TEST_WATCHER; "
+                "exit $LASTEXITCODE } finally { $m.ReleaseMutex(); $m.Dispose() }"
+            )
+            result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive',
+                                     '-Command', command], env=env, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 75, result.stderr.decode(errors='replace'))
+
     def test_paused_parts_are_held_and_explicit_joined_folder_is_used(self):
         with tempfile.TemporaryDirectory(prefix='sidenote-pause-script-') as tmp:
             root = Path(tmp)

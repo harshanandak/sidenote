@@ -276,10 +276,7 @@ pub(super) const HEADER_RESERVE: usize = 256 + super::ask::NOTES_OMITTED.len();
 pub(super) fn fit_block(block: &mut String, meeting: &Meeting, remaining: usize) -> Option<usize> {
     let base = block.chars().count() + 1;
     let available = remaining.checked_sub(base)?;
-    let notes = super::ask::personal_notes(
-        &meeting.notes,
-        available.max(super::ask::NOTES_OMITTED.len()),
-    );
+    let notes = super::ask::personal_notes(&meeting.notes, available);
     block.push_str(&notes);
     Some(base + notes.chars().count())
 }
