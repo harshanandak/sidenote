@@ -132,16 +132,34 @@ pub(super) fn event_until(phase: &'static str, reason: &'static str, deadline: I
     record_until(format!("{} reason={reason}\n", line.trim_end()), deadline);
 }
 
+fn log_version(version: &semver::Version) -> String {
+    let mut value = format!("{}.{}.{}", version.major, version.minor, version.patch);
+    let pre = version.pre.as_str();
+    if !pre.is_empty() {
+        value.push('-');
+        value.push_str(&pre[..pre.len().min(32)]);
+    }
+    value
+}
+
+pub(super) fn current_version() -> &'static str {
+    static CURRENT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        log_version(&semver::Version::parse(VERSION).expect("valid app version"))
+    });
+    CURRENT.as_str()
+}
+
 fn event_line(
     phase: &'static str,
     target: Option<&semver::Version>,
     os_error: Option<i32>,
 ) -> String {
-    let target = target.map(ToString::to_string);
+    let target = target.map(log_version);
     let os_error = os_error.map(|code| code.to_string());
     format!(
-        "phase={phase} pid={} current={VERSION} target={} os_error={}\n",
+        "phase={phase} pid={} current={} target={} os_error={}\n",
         process::id(),
+        current_version(),
         target.as_deref().unwrap_or("-"),
         os_error.as_deref().unwrap_or("-"),
     )
@@ -240,6 +258,20 @@ mod tests {
             .env(ROOT, root)
             .env("LOCALAPPDATA", root);
         command
+    }
+
+    #[test]
+    fn log_versions_keep_channel_tags_and_bound_prereleases() {
+        for version in ["2.3.4", "2.3.4-dev.5", "2.3.4-dev.5.main.135"] {
+            assert_eq!(log_version(&version.parse().unwrap()), version);
+        }
+        let version = "2.3.4+northwind".parse().unwrap();
+        assert_eq!(log_version(&version), "2.3.4");
+        let long = "2.3.4-abcdefghijklmnopqrstuvwxyz123456extra+contoso";
+        assert_eq!(
+            log_version(&long.parse().unwrap()),
+            "2.3.4-abcdefghijklmnopqrstuvwxyz123456"
+        );
     }
 
     #[test]
