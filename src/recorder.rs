@@ -188,6 +188,10 @@ impl RecorderBackend for HandoffRecorder {
         self.inner.levels()
     }
 
+    fn computer_silent(&self, id: &sidenote_recorder::RecordingId) -> bool {
+        self.inner.computer_silent(id)
+    }
+
     fn warning(&self) -> Option<sidenote_recorder::warning::TrackWarning> {
         self.inner.warning()
     }

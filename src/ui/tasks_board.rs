@@ -1133,16 +1133,13 @@ struct Filter<T: 'static> {
     set: fn(&mut State, Option<T>),
 }
 
-/// One filter menu: "Any", then a choice per value present in the tasks.
+/// One submenu row: "Any", then a choice per value present in the tasks.
 fn filter_menu<T: Clone + PartialEq + 'static>(
     s: &State,
-    k: &Kit,
     spec: Filter<T>,
     current: Option<&T>,
     choices: &[Choice<T>],
-    p: Palette,
-    layer: &mut Vec<El>,
-) -> El {
+) -> MenuItem {
     let Filter {
         which,
         title,
@@ -1157,55 +1154,48 @@ fn filter_menu<T: Clone + PartialEq + 'static>(
             .find(|x| x.value.as_ref() == Some(c))
             .map(|x| x.name.clone())
     });
-    let name = match &chosen {
-        Some(n) => format!("{title}: {n}"),
-        None => title.to_string(),
-    };
-    let mut menu = Menu::new(format!("{key}-menu"))
-        .trigger(
-            super::menu_trigger(&name, &key, p).on_press(move |s: &mut State| {
-                let now = s.tasks.filter_menu != Some(which);
+    let name = chosen.map_or_else(|| title.to_string(), |n| format!("{title}: {n}"));
+    let mut entries = vec![
+        MenuItem::new(any)
+            .key(format!("{key}-any"))
+            .checked(current.is_none())
+            .on_select(move |s: &mut State| {
                 s.tasks.close_menus();
-                s.tasks.filter_menu = now.then_some(which);
-            }),
-        )
-        .open(open)
-        .placement(Placement::BottomStart)
-        .min_width(200.0);
-    if open {
-        menu = menu.on_close(|s: &mut State| s.tasks.filter_menu = None);
-        menu = menu.item(MenuItem::new(any).checked(current.is_none()).on_select(
-            move |s: &mut State| {
-                s.tasks.filter_menu = None;
                 set(s, None);
                 s.tasks.cancel_hidden_rename();
-            },
-        ));
-        for choice in choices {
-            let value = choice.value.clone();
-            menu = menu.item(
-                MenuItem::new(choice.name.clone())
-                    .checked(value.as_ref() == current)
-                    .on_select(move |s: &mut State| {
-                        s.tasks.filter_menu = None;
-                        set(s, value.clone());
-                        s.tasks.cancel_hidden_rename();
-                    }),
-            );
-        }
+            }),
+    ];
+    for (i, choice) in choices.iter().enumerate() {
+        let value = choice.value.clone();
+        entries.push(
+            MenuItem::new(choice.name.clone())
+                .key(format!("{key}-{i}"))
+                .checked(value.as_ref() == current)
+                .on_select(move |s: &mut State| {
+                    s.tasks.close_menus();
+                    set(s, value.clone());
+                    s.tasks.cancel_hidden_rename();
+                }),
+        );
     }
-    menu.build(k, layer)
+    crate::ui::theme::menu_submenu(MenuItem::new(name).key(key), entries, open).on_submenu(
+        move |s: &mut State, show| {
+            if show {
+                s.tasks.filters_menu = true;
+                s.tasks.filter_menu = Some(which);
+            } else if s.tasks.filter_menu == Some(which) {
+                s.tasks.filter_menu = None;
+            }
+        },
+    )
 }
 
-/// Person, area and meeting, for the list and the board alike. These three are for this visit
-/// only, so the page never opens filtered by something forgotten.
-pub fn filter_controls(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> Vec<El> {
-    let t = &s.tasks;
-    let options = options(s);
+/// Person, area and meeting submenus for the Filters menu, shared by list and board.
+pub fn filter_submenus(s: &State) -> Vec<MenuItem> {
+    let (t, options) = (&s.tasks, options(s));
     vec![
         filter_menu(
             s,
-            k,
             Filter {
                 which: FilterMenu::Person,
                 title: "Person",
@@ -1214,12 +1204,9 @@ pub fn filter_controls(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> V
             },
             t.person.as_ref(),
             &options.people,
-            p,
-            layer,
         ),
         filter_menu(
             s,
-            k,
             Filter {
                 which: FilterMenu::Area,
                 title: "Area",
@@ -1228,12 +1215,9 @@ pub fn filter_controls(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> V
             },
             t.area.as_ref(),
             &options.areas,
-            p,
-            layer,
         ),
         filter_menu(
             s,
-            k,
             Filter {
                 which: FilterMenu::Meeting,
                 title: "Meeting",
@@ -1242,8 +1226,6 @@ pub fn filter_controls(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> V
             },
             t.meeting.as_ref(),
             &options.meetings,
-            p,
-            layer,
         ),
     ]
 }

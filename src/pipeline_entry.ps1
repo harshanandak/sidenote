@@ -39,3 +39,4 @@ try {
     throw "pipeline-failure stage=pipeline category=$category deadline_seconds=0 elapsed_seconds=$elapsed"
 }
 & $entry @PSBoundParameters @args
+if (!$?) { exit $LASTEXITCODE }

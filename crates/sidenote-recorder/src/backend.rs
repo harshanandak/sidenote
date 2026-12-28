@@ -182,6 +182,10 @@ pub trait RecorderBackend: Send + Sync {
     fn status(&self) -> Result<RecorderStatus, RecorderError>;
     /// Live levels of the active recording; `None` while idle.
     fn levels(&self) -> Result<Option<Levels>, RecorderError>;
+    /// Whether the active computer track has never had sound in five recorded minutes.
+    fn computer_silent(&self, _id: &RecordingId) -> bool {
+        false
+    }
     /// A problem with the active recording's microphone, while it lasts.
     fn warning(&self) -> Option<TrackWarning> {
         None
