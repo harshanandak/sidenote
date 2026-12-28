@@ -833,7 +833,7 @@ fn narrative(
                 ))
             || s.notes_blocked_by_parts(&m.id)
             || notes_status::job_in_progress(s, m)
-            || error_first
+            || above_summary
         {
             return body;
         }
