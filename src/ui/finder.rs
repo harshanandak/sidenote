@@ -448,7 +448,33 @@ impl State {
         }
         if refresh || rebuild {
             f.tasks = Arc::new(if self.config.features.tasks {
-                self.tasks.all.clone()
+                let mut tasks = self.tasks.all.clone();
+                for task in &mut tasks {
+                    if task.manual || task.description.is_empty() {
+                        continue;
+                    }
+                    if let Some(todo) = self
+                        .meetings
+                        .get(task.meeting_rank.saturating_sub(1))
+                        .filter(|m| m.id == task.meeting_id)
+                        .and_then(|m| m.summary.todo.get(task.index))
+                        && todo.id == task.stable_id
+                        && todo.description.trim().is_empty()
+                        && task.description == todo.full_title()
+                        && task.title == todo.title()
+                        && (!task.edited
+                            || self
+                                .tasks
+                                .overrides
+                                .match_task(&task.meeting_id, &todo.id, todo.text(), task.index)
+                                .is_none_or(|edit| {
+                                    edit.title.is_none() && edit.description.is_none()
+                                }))
+                    {
+                        task.title = std::mem::take(&mut task.description);
+                    }
+                }
+                tasks
             } else {
                 Vec::new()
             });
@@ -1938,11 +1964,82 @@ mod tests {
     fn task_rows_highlight_the_matching_field_and_open_with_enter() {
         crate::test_paths::isolate();
         let long = format!("{}cobalt export", "Review ".repeat(30));
-        for (title, description, field) in [
+        let explicit = [
             ("Ship cobalt", "", core::TaskField::Title),
             ("Ship report", "Check cobalt", core::TaskField::Description),
+            (
+                "Review cobalt details details details details tomorrow",
+                "",
+                core::TaskField::Title,
+            ),
+            (
+                "One two three four five six cobalt",
+                "",
+                core::TaskField::Title,
+            ),
+            (
+                "Review international documentation requirements cobalt",
+                "",
+                core::TaskField::Title,
+            ),
             (long.as_str(), "", core::TaskField::Title),
-        ] {
+        ]
+        .into_iter()
+        .map(|(title, description, field)| {
+            let todo = core::Todo {
+                title: title.into(),
+                description: description.into(),
+                ..Default::default()
+            };
+            (todo, None, title, description, field)
+        });
+        let legacy = core::Todo {
+            task: "One two three four five six cobalt".into(),
+            ..Default::default()
+        };
+        let edited = core::TaskOverride {
+            title: Some("Ship report".into()),
+            description: Some("Check cobalt draft".into()),
+            ..Default::default()
+        };
+        let saved_title = core::TaskOverride {
+            title: Some(legacy.title().into()),
+            ..Default::default()
+        };
+        let saved_description = core::TaskOverride {
+            description: Some(legacy.task.clone()),
+            ..Default::default()
+        };
+        for (mut todo, edit, title, description, field) in explicit.chain([
+            (
+                legacy.clone(),
+                None,
+                legacy.text(),
+                "",
+                core::TaskField::Title,
+            ),
+            (
+                legacy.clone(),
+                Some(edited),
+                "Ship report",
+                "Check cobalt draft",
+                core::TaskField::Description,
+            ),
+            (
+                legacy.clone(),
+                Some(saved_title),
+                legacy.title(),
+                legacy.text(),
+                core::TaskField::Description,
+            ),
+            (
+                legacy.clone(),
+                Some(saved_description),
+                legacy.title(),
+                legacy.text(),
+                core::TaskField::Description,
+            ),
+        ]) {
             let mut state = State::new();
             state.config.features.tasks = true;
             let mut meeting = super::super::perf_meeting(
@@ -1951,21 +2048,29 @@ mod tests {
                 chrono::Local::now(),
                 Default::default(),
             );
-            meeting.summary.todo.push(core::Todo {
-                task: "Ship report".into(),
-                id: "mistvale-task".into(),
-                ..Default::default()
-            });
+            todo.id = "mistvale-task".into();
+            let edited = edit.is_some();
+            if let Some(mut edit) = edit {
+                edit.task = Some(todo.text().into());
+                let key = core::task_override_key(&meeting.id, &todo.id, todo.text(), 0);
+                state
+                    .tasks
+                    .overrides
+                    .tasks
+                    .entry(meeting.id.clone())
+                    .or_default()
+                    .insert(key, edit);
+            }
+            meeting.summary.todo.push(todo);
             state.meetings = vec![meeting];
             state.tasks.all = core::build_tasks(
                 &state.meetings,
                 &Default::default(),
                 &Default::default(),
-                &Default::default(),
+                &state.tasks.overrides,
                 &Default::default(),
             );
-            state.tasks.all[0].title = title.into();
-            state.tasks.all[0].description = description.into();
+            assert_eq!(state.tasks.all[0].edited, edited);
             state.open_finder();
             state.finder_query.text = "cobalt".into();
             state.finder_changed();
