@@ -1339,7 +1339,7 @@ impl State {
                     .as_ref()
                     .is_none_or(|m| m.pending_start_ms.is_none() && !self.hex_has_finishing(&m.id))
         }) {
-            self.generate_live_notes();
+            self.generate_live_notes(false);
         }
     }
 
@@ -1436,7 +1436,7 @@ impl State {
         if saved.notes == NotesIntent::Generate && missing.is_none() {
             let retry = restored && meeting.phase == SavedPhase::Ended;
             return !self.pending_notes_submissions.contains_key(id)
-                && self.submit_parts_notes(meeting, retry, false, Some(saved.stop));
+                && self.submit_parts_notes(meeting, retry, false, Some(saved.stop), None);
         }
         let _ = meeting_completion::clear_summary(&root, &saved.stop);
         if meeting.phase == SavedPhase::Ended {
@@ -1762,7 +1762,7 @@ impl State {
             self.pause_meeting(true, |s| s.hex_submit_stop(hex::recording_id(s), true));
             return;
         }
-        self.generate_live_notes();
+        self.generate_live_notes(true);
     }
 
     /// Generate notes for the meeting whose control was rendered. Unlike
@@ -1861,7 +1861,37 @@ impl State {
             );
             return;
         }
+        if matches!(source, hex::StopSource::Page) && self.needs_live_check(&meeting) {
+            self.check_live_edits(meeting.id);
+            return;
+        }
         self.generate_meeting_notes(meeting, true);
+    }
+
+    fn needs_live_check(&self, meeting: &Meeting) -> bool {
+        meeting.requested_parts > 0
+            || self
+                .meetings
+                .iter()
+                .any(|m| m.id == meeting.id && m.has_summary())
+    }
+
+    pub(in crate::ui) fn generate_checked_notes(
+        &mut self,
+        meeting: Meeting,
+        consent: Option<String>,
+    ) {
+        if self.hex_stop_pending() {
+            return;
+        }
+        if meeting.phase == SavedPhase::Recording
+            || self.recorded_part(&meeting).is_some()
+            || meeting.pending_start_ms.is_some()
+            || meeting.parts.is_empty()
+        {
+            return;
+        }
+        self.submit_parts_notes(meeting, true, false, None, consent);
     }
 
     fn track_notes_request(&mut self, pending: &std::sync::Weak<()>) {
@@ -1870,7 +1900,7 @@ impl State {
         self.live_notes_requests.push(pending.clone());
     }
 
-    fn generate_live_notes(&mut self) {
+    fn generate_live_notes(&mut self, manual: bool) {
         let Some(live) = &self.live else {
             return;
         };
@@ -1878,6 +1908,10 @@ impl State {
             return;
         };
         if live.notes_request.strong_count() > 0 {
+            return;
+        }
+        if manual && self.needs_live_check(m) {
+            self.check_live_edits(m.id.clone());
             return;
         }
         self.generate_meeting_notes(m.clone(), live.generate_after_pause);
@@ -1896,12 +1930,12 @@ impl State {
             && core::recording_guard::receipt(&core::state_dir(), id)
                 == core::recording_guard::Eligibility::Short
         {
-            self.submit_parts_notes(meeting, true, true, None);
+            self.submit_parts_notes(meeting, true, true, None, None);
         }
     }
 
     fn generate_meeting_notes(&mut self, prepared: Meeting, retry: bool) -> bool {
-        self.submit_parts_notes(prepared, retry, false, None)
+        self.submit_parts_notes(prepared, retry, false, None, None)
     }
 
     fn submit_parts_notes(
@@ -1910,6 +1944,7 @@ impl State {
         retry: bool,
         anyway: bool,
         stop: Option<meeting_completion::Stop>,
+        consent: Option<String>,
     ) -> bool {
         if self.updates.applying {
             return false;
@@ -1961,7 +1996,7 @@ impl State {
                     let result = (if anyway {
                         sidenote::listener::generate_short_meeting(&meeting)
                     } else {
-                        sidenote::listener::generate_meeting(&meeting)
+                        sidenote::listener::generate_meeting(&meeting, consent)
                     })
                     .map_err(|_| {
                         use sidenote::hex_engine::{CompatibilityReason, HexError};
@@ -2482,11 +2517,11 @@ mod left_out_tests {
     }
 
     #[test]
-    fn short_banner_offers_generation_only_on_the_queue_engine() {
+    fn short_banner_offers_generation_unless_notes_are_off() {
         let _scope = crate::test_paths::scoped();
         let (mut state, _, _work) = skipped_short_state();
         state.ai_notes.settings = Some(core::notes::NotesSettings {
-            engine: "scripts".into(),
+            engine: "off".into(),
             script: Some("hex-meeting-watch.ps1".into()),
             ..Default::default()
         });
@@ -2500,10 +2535,12 @@ mod left_out_tests {
             .element
         };
         let mut rt = rune::Runtime::new(state, view, (360.0, 480.0), rune::Env::default());
-        for (time, offered) in [(0.0, false), (1.0, true)] {
-            if offered {
-                rt.update(|s, _| s.ai_notes.settings.as_mut().unwrap().engine = "app".into());
-            }
+        for (time, engine, offered) in [
+            (0.0, "off", false),
+            (1.0, "scripts", true),
+            (2.0, "app", true),
+        ] {
+            rt.update(|s, _| s.ai_notes.settings.as_mut().unwrap().engine = engine.into());
             rt.frame(time);
             assert!(
                 rt.elements()
@@ -2532,6 +2569,12 @@ mod left_out_tests {
         state.generate_short_notes(&id);
         assert!(work.try_recv().is_err());
         assert!(!core::recording_guard::is_kept(&root, &id));
+        state.ai_notes.settings = Some(core::notes::NotesSettings {
+            engine: "scripts".into(),
+            script: Some(root.join("notes.ps1")),
+            ..Default::default()
+        });
+        assert!(crate::ui::notes_status::short_override(&state, &id));
         state.ai_notes.settings = Some(core::notes::NotesSettings {
             engine: "app".into(),
             ..Default::default()

@@ -31,7 +31,13 @@ impl Part {
     fn text(self, m: &Meeting) -> String {
         match self {
             Self::Notes => export::notes_markdown(m),
-            Self::Decisions => export::decisions_markdown(m),
+            Self::Decisions => {
+                let mut decisions = export::decisions_markdown(m);
+                if m.summary.edited_raw.is_some() && !decisions.is_empty() {
+                    decisions.insert_str(0, "Summary edited by you\n\n");
+                }
+                decisions
+            }
             Self::Todos => export::todos_markdown(m),
         }
     }
@@ -309,4 +315,46 @@ pub(super) fn live_delete_menu(
         let same = s.more_menu.as_deref() == Some(key.as_str());
         s.more_menu = (!same).then(|| key.clone());
     })
+}
+
+#[test]
+fn summary_and_decision_copy_follow_saved_points() {
+    use sidenote::core::{
+        scan_catalog,
+        summary_edits::{Field, Store},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let local = root.join("meetings");
+    let folder = local.join("100-200");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("english-summary.json"),
+        br#"{"topics":[{"points":[{"type":"decided","text":"Northwind"}]}]}"#,
+    )
+    .unwrap();
+    let copy = || {
+        let (meetings, warnings) = scan_catalog(root, &local, &root.join("peers"));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        [Part::Notes, Part::Decisions].map(|part| part.text(&meetings[0]))
+    };
+    let original = copy();
+    for text in &original {
+        assert!(text.contains("Northwind"));
+        assert!(!text.contains("Summary edited by you"));
+    }
+    let store = Store::new(root, &folder, "100-200");
+    let field = Field::Point(0, 0);
+    store
+        .save(field, &store.current(field).unwrap(), "Contoso")
+        .unwrap();
+    for text in copy() {
+        assert!(text.contains("Contoso"));
+        assert!(!text.contains("Northwind"));
+        assert!(text.contains("Summary edited by you"));
+    }
+    store
+        .revert_to_original(&[(field, store.current(field).unwrap())])
+        .unwrap();
+    assert_eq!(copy(), original);
 }

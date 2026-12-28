@@ -15,6 +15,10 @@ fn enable_app_notes(state: &mut State) {
 
 fn catalog_request(state: &mut State, mode: Request) -> Event {
     state.request_notes(ID.into(), mode);
+    next_notes_reply(state)
+}
+
+pub(super) fn next_notes_reply(state: &State) -> Event {
     assert!(state.ai_notes.pending.is_some());
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -630,4 +634,80 @@ fn catalog_admission_preserves_paused_save_warning() {
 
     assert_eq!(state.ai_notes.jobs[ID].state, JobState::Queued);
     assert_eq!(state.hex.notes_error, warning);
+}
+
+fn edited_paused(state: &mut State) {
+    use sidenote::core::summary_edits::{Field, Store};
+
+    prepare();
+    let root = core::state_dir();
+    assert!(
+        meeting_parts::pause_failed_submission(&root, ID, 2)
+            .unwrap()
+            .is_some()
+    );
+    let folder = meeting_parts::inputs(&root).join(ID);
+    fs::write(
+        folder.join("english-summary.json"),
+        r#"{"title":"Project plan"}"#,
+    )
+    .unwrap();
+    let store = Store::new(&root, &folder, ID);
+    store
+        .save(
+            Field::Title,
+            &store.current(Field::Title).unwrap(),
+            "Updated plan",
+        )
+        .unwrap();
+    enable_app_notes(state);
+    state.select(ID, &mut Tx::default());
+    assert!(state.parts_select());
+}
+
+#[test]
+fn paused_write_again_asks_before_preparing() {
+    if isolated_api_test("summary_admission::paused_write_again_asks_before_preparing") {
+        return;
+    }
+    let (_api, mut state) = summary_fixture();
+    edited_paused(&mut state);
+    let work = state.capture_live_work();
+    let reply = catalog_request(&mut state, Request::TryAgain);
+    state.apply_event(reply);
+    assert!(state.ai_notes.regenerate_confirm.is_some());
+    assert_eq!(
+        meeting_parts::read(&core::state_dir(), ID)
+            .unwrap()
+            .unwrap()
+            .phase,
+        meeting_parts::Phase::Paused
+    );
+    assert!(work.try_recv().is_err());
+    crate::ui::ai_notes::confirm_regenerate(&mut state);
+    let reply = next_notes_reply(&state);
+    state.apply_event(reply);
+    work.try_recv().unwrap()();
+    assert!(work.try_recv().is_err());
+    assert_eq!(notes::status(ID), Some(JobState::Queued));
+}
+
+#[test]
+fn automatic_generate_keeps_edits_without_prompting() {
+    if isolated_api_test("summary_admission::automatic_generate_keeps_edits_without_prompting") {
+        return;
+    }
+    let (_api, mut state) = summary_fixture();
+    edited_paused(&mut state);
+    let work = state.capture_live_work();
+    state.meeting_generate_from(ID, crate::ui::hex::StopSource::Automatic);
+    work.try_recv().unwrap()();
+    let reply = state
+        .events_rx
+        .try_iter()
+        .find(|event| matches!(event, Event::Hex(Msg::NotesRequested { .. })))
+        .unwrap();
+    state.apply_event(reply);
+    assert!(state.ai_notes.regenerate_confirm.is_none());
+    assert_eq!(notes::status(ID), Some(JobState::NeedsClick));
 }

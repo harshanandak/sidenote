@@ -1393,7 +1393,7 @@ fn summary_fixture() -> (Fixture, State) {
     }
     fs::write(
         root.join("config.json"),
-        r#"{"version":1,"notes":{"engine":"off","auto":false}}"#,
+        r#"{"version":1,"features":{},"notes":{"engine":"off","auto":false}}"#,
     )
     .unwrap();
 
@@ -1408,6 +1408,9 @@ fn capture_summary(state: &mut State, id: &str) -> Box<dyn FnOnce() + Send> {
     assert!(state.parts_select());
     let work = state.capture_live_work();
     state.meeting_generate();
+    if state.ai_notes.pending.is_some() {
+        state.apply_event(summary_admission::next_notes_reply(state));
+    }
     assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
     let submit = work.try_recv().expect("summary submission");
     state.live_writer = None;
@@ -1582,6 +1585,7 @@ fn pending_generate_refuses_summary_writes_until_its_reply() {
 
     let work = state.capture_live_work();
     state.request_notes(id.into(), Request::MakeNotes);
+    state.apply_event(summary_admission::next_notes_reply(&state));
     work.try_recv()
         .expect("Write summary is accepted after Generate resolves")();
     assert_eq!(notes::status(id), Some(notes::JobState::Queued));

@@ -2086,6 +2086,7 @@ mod tests {
             s.set_view(View::Tasks);
         });
         settle(&mut rt);
+        tap(&mut rt, "task-filters");
         tap(&mut rt, "tasks-filter-person");
         let anyone = |rt: &rune::Runtime<State>| {
             rt.elements()

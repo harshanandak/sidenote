@@ -1519,6 +1519,9 @@ impl Pipeline {
         if packet.resumed {
             self.resampler_stale = true;
         }
+        if self.source == Source::System {
+            levels.observe_system(&packet.samples);
+        }
         self.meter.push(&packet.samples);
         levels.store(self.source, self.meter.level());
         if self.resampler_stale {
@@ -1652,6 +1655,9 @@ fn run_capture(sources: SourcePair, context: CaptureContext) {
     let _progress_done = progress.finish_guard();
     progress.monitor(Arc::clone(&paused), Arc::clone(&stop), diagnostic);
     let SourcePair { microphone, system } = sources;
+    levels
+        .recording_system
+        .store(system.is_some(), Ordering::Release);
     progress
         .mic_live
         .store(microphone.is_some(), Ordering::Release);

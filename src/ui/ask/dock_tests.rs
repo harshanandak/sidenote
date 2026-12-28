@@ -1836,6 +1836,7 @@ fn citation_in_a_running_scoped_answer_opens_its_meeting() {
             .scoped_threads
             .insert(format!("scope-{}", scope.hash()), thread_id.clone());
         s.set_ask_target(scope);
+        s.finish_meeting_switch();
         s.chats.running = Some(crate::ui::chats::ChatRun {
             thread_id,
             generation: 7,
@@ -1979,6 +1980,7 @@ fn scoped_ask_stop_clear_poll_and_late_answer_isolation() {
             .scoped_threads
             .insert(key_two.clone(), tid_two.clone());
         s.set_ask_target(scope_one.clone());
+        s.finish_meeting_switch();
     });
     settle(&mut rt);
     assert_eq!(
@@ -2014,6 +2016,7 @@ fn scoped_ask_stop_clear_poll_and_late_answer_isolation() {
 
     rt.update(|s, _| {
         s.set_ask_target(scope_two.clone());
+        s.finish_meeting_switch();
         s.apply_chat_progress(tid_one.clone(), 7, sidenote::core::AskProgress::Finished);
     });
     settle(&mut rt);
