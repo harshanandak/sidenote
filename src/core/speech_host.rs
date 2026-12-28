@@ -403,7 +403,16 @@ fn request(
     clock: &dyn Fn() -> i64,
     read_body: impl FnMut(u32, &[u8]) -> bool,
 ) -> Option<u32> {
-    request_with_upload_limit(url, token, call, clock, 10_000, read_body)
+    request_with_upload_limit(
+        url,
+        token,
+        call,
+        clock,
+        10_000,
+        #[cfg(test)]
+        None,
+        read_body,
+    )
 }
 
 fn request_timeout(deadline: i64, clock: &dyn Fn() -> i64) -> impl Fn(i64) -> Option<i32> {
@@ -434,12 +443,27 @@ fn write_upload(
     Some(())
 }
 
+#[cfg(test)]
+#[derive(Debug, Default)]
+struct UploadTiming {
+    accepted: Option<Duration>,
+    first_body_byte: Option<Duration>,
+    setup_done_ms: Option<i64>,
+    sent_headers_ms: Option<i64>,
+    last_progress_ms: Option<i64>,
+    bytes_written: usize,
+    last_write_start_ms: Option<i64>,
+    last_write_budget_ms: Option<i32>,
+    last_write_end_ms: Option<i64>,
+}
+
 fn request_with_upload_limit(
     url: &url::Url,
     token: &[u8],
     call: Request<'_>,
     clock: &dyn Fn() -> i64,
     stall_ms: i64,
+    #[cfg(test)] mut timing: Option<&mut UploadTiming>,
     mut read_body: impl FnMut(u32, &[u8]) -> bool,
 ) -> Option<u32> {
     use std::{ffi::c_void, ptr};
@@ -511,6 +535,10 @@ fn request_with_upload_limit(
             WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
         let option_bytes = std::mem::size_of::<u32>() as u32;
         let inline = if upload { 0 } else { len };
+        #[cfg(test)]
+        if let Some(t) = timing.as_deref_mut() {
+            t.setup_done_ms = Some(clock());
+        }
         if WinHttpSetOption(
             raw,
             WINHTTP_OPTION_DISABLE_FEATURE,
@@ -535,16 +563,33 @@ fn request_with_upload_limit(
             return None;
         }
         if upload {
+            #[cfg(test)]
+            if let Some(t) = timing.as_deref_mut() {
+                t.sent_headers_ms = Some(clock());
+            }
             write_upload(call.body, stall_ms, &timeout, |chunk, ms| {
                 let mut written = 0;
-                if WinHttpSetTimeouts(raw, ms, ms, ms, ms) == 0
+                #[cfg(test)]
+                if let Some(t) = timing.as_deref_mut() {
+                    t.last_write_start_ms = Some(clock());
+                    t.last_write_budget_ms = Some(ms);
+                }
+                let failed = WinHttpSetTimeouts(raw, ms, ms, ms, ms) == 0
                     || WinHttpWriteData(
                         raw,
                         chunk.as_ptr().cast(),
                         chunk.len() as u32,
                         &mut written,
-                    ) == 0
-                {
+                    ) == 0;
+                #[cfg(test)]
+                if let Some(t) = timing.as_deref_mut() {
+                    t.last_write_end_ms = Some(clock());
+                    if !failed && written > 0 {
+                        t.last_progress_ms = t.last_write_end_ms;
+                        t.bytes_written += written as usize;
+                    }
+                }
+                if failed {
                     return None;
                 }
                 Some(written as usize)
