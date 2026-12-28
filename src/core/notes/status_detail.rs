@@ -137,7 +137,7 @@ pub struct TranslationStatus {
 pub struct StatusDetail {
     #[serde(flatten)]
     pub state: JobState,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::queue::saved_message")]
     pub message: String,
     #[serde(default)]
     pub generation: Option<super::Generation>,
