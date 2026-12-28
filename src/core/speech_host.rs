@@ -2,12 +2,17 @@
 use super::{provider, store_io};
 use serde::{Deserialize, Serialize};
 use sidenote_sync::identity::{protect, unprotect};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{
+    ffi::c_void,
     fs, io,
     path::{Path, PathBuf},
-    sync::{OnceLock, mpsc},
+    ptr,
+    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc},
     time::{Duration, Instant},
 };
+use windows_sys::{Win32::Networking::WinHttp::*, core::w};
 use zeroize::Zeroizing;
 
 pub mod journal;
@@ -455,8 +460,186 @@ struct UploadTiming {
     last_write_start_ms: Option<i64>,
     last_write_budget_ms: Option<i32>,
     last_write_end_ms: Option<i64>,
+    /// HANDLE_CLOSING callbacks received for this call's request handle.
+    closings: Arc<AtomicUsize>,
 }
 
+struct Handle(ptr::NonNull<c_void>);
+
+impl Handle {
+    fn new(raw: *mut c_void) -> Option<Self> {
+        ptr::NonNull::new(raw).map(Self)
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // SAFETY: this is the only owner of an open WinHTTP handle.
+        unsafe { WinHttpCloseHandle(self.0.as_ptr()) };
+    }
+}
+
+#[derive(Default)]
+struct Progress {
+    /// Completion status and its byte count.
+    completion: Option<(u32, usize)>,
+    closed: bool,
+}
+
+/// What the status callback shares with the calling thread.
+#[derive(Default)]
+struct Exchange {
+    progress: Mutex<Progress>,
+    changed: Condvar,
+    #[cfg(test)]
+    closings: Arc<AtomicUsize>,
+}
+
+impl Exchange {
+    /// Never hold this across a WinHTTP call: the callback can run inside it.
+    fn lock(&self) -> MutexGuard<'_, Progress> {
+        self.progress.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The callback owns one `Arc<Exchange>` count and releases it on HANDLE_CLOSING, so the
+/// waiting thread cannot free the lock while this thread is still notifying it.
+/// A panic here aborts: `extern "system"` does not unwind.
+unsafe extern "system" fn on_status(
+    _handle: *mut c_void,
+    context: usize,
+    status: u32,
+    info: *mut c_void,
+    info_len: u32,
+) {
+    let context = context as *const Exchange;
+    if context.is_null() {
+        return;
+    }
+    if status == WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING {
+        // SAFETY: this is the handle's last callback, so the count is taken back once.
+        let exchange = unsafe { Arc::from_raw(context) };
+        #[cfg(test)]
+        exchange.closings.fetch_add(1, Ordering::SeqCst);
+        exchange.lock().closed = true;
+        exchange.changed.notify_all();
+        return;
+    }
+    let count = match status {
+        // SAFETY: WinHTTP passes a DWORD that is valid during this callback.
+        WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE if !info.is_null() => unsafe {
+            info.cast::<u32>().read_unaligned() as usize
+        },
+        WINHTTP_CALLBACK_STATUS_READ_COMPLETE => info_len as usize,
+        WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE
+        | WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE
+        | WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE
+        | WINHTTP_CALLBACK_STATUS_REQUEST_ERROR => 0,
+        _ => return,
+    };
+    // SAFETY: the callback's count is held until HANDLE_CLOSING.
+    let exchange = unsafe { &*context };
+    exchange.lock().completion = Some((status, count));
+    exchange.changed.notify_all();
+}
+
+/// An asynchronous request handle. Dropping it cancels any operation and returns only after
+/// HANDLE_CLOSING, so buffers given to WinHTTP must be declared before it.
+struct AsyncRequest {
+    raw: *mut c_void,
+    exchange: Arc<Exchange>,
+}
+
+impl AsyncRequest {
+    /// Sets the context here, not only in WinHttpSendRequest, so HANDLE_CLOSING arrives even if
+    /// the send fails at once. windows-sys 0.59 lacks WINHTTP_CALLBACK_FLAG_HANDLES (the two
+    /// HANDLE_ statuses together) and WINHTTP_INVALID_STATUS_CALLBACK (all bits set).
+    ///
+    /// # Safety
+    /// `handle` must be a request handle of an asynchronous session with no callback yet.
+    unsafe fn new(handle: Handle, exchange: Exchange) -> Option<Self> {
+        let raw = handle.0.as_ptr();
+        let exchange = Arc::new(exchange);
+        let context = Arc::into_raw(exchange.clone());
+        let value = context as usize;
+        // SAFETY: the handle is open and `value` is read during the call.
+        let ready = unsafe {
+            WinHttpSetOption(
+                raw,
+                WINHTTP_OPTION_CONTEXT_VALUE,
+                ptr::from_ref(&value).cast(),
+                std::mem::size_of::<usize>() as u32,
+            ) != 0
+                && !WinHttpSetStatusCallback(
+                    raw,
+                    Some(on_status),
+                    WINHTTP_CALLBACK_FLAG_SENDREQUEST_COMPLETE
+                        | WINHTTP_CALLBACK_FLAG_WRITE_COMPLETE
+                        | WINHTTP_CALLBACK_FLAG_HEADERS_AVAILABLE
+                        | WINHTTP_CALLBACK_FLAG_READ_COMPLETE
+                        | WINHTTP_CALLBACK_FLAG_REQUEST_ERROR
+                        | WINHTTP_CALLBACK_STATUS_HANDLE_CREATED
+                        | WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING,
+                    0,
+                )
+                .is_some_and(|previous| previous as usize == usize::MAX)
+        };
+        if !ready {
+            // SAFETY: no callback was installed, so nothing else will take this count back.
+            drop(unsafe { Arc::from_raw(context) });
+            return None;
+        }
+        std::mem::forget(handle);
+        Some(Self { raw, exchange })
+    }
+
+    fn context(&self) -> usize {
+        Arc::as_ptr(&self.exchange) as usize
+    }
+
+    /// Starts one operation and waits up to `ms` for `expected`, returning its byte count.
+    /// A completion that arrives together with the limit still counts.
+    ///
+    /// # Safety
+    /// `start` must begin exactly the operation `expected` completes, with buffers that
+    /// outlive `self`. After `None` the operation may still be running: only drop `self`.
+    unsafe fn run(
+        &self,
+        expected: u32,
+        ms: i32,
+        start: impl FnOnce(*mut c_void) -> i32,
+    ) -> Option<usize> {
+        let limit = Duration::from_millis(ms.max(0) as u64);
+        let started = Instant::now();
+        self.exchange.lock().completion = None;
+        if start(self.raw) == 0 {
+            return None;
+        }
+        let left = limit.saturating_sub(started.elapsed());
+        let (mut progress, _) = self
+            .exchange
+            .changed
+            .wait_timeout_while(self.exchange.lock(), left, |p| p.completion.is_none())
+            .unwrap_or_else(PoisonError::into_inner);
+        let (status, count) = progress.completion.take()?;
+        (status == expected).then_some(count)
+    }
+}
+
+/// The wait is unbounded on purpose: until HANDLE_CLOSING, WinHTTP may use the borrowed body.
+impl Drop for AsyncRequest {
+    fn drop(&mut self) {
+        // SAFETY: `new` took over the open handle, and no lock is held here.
+        unsafe { WinHttpCloseHandle(self.raw) };
+        let _closed = self
+            .exchange
+            .changed
+            .wait_while(self.exchange.lock(), |p| !p.closed)
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
+/// The send wait allows for all four phases WinHTTP times apart: resolve, connect, send, receive.
 fn request_with_upload_limit(
     url: &url::Url,
     token: &[u8],
@@ -466,15 +649,6 @@ fn request_with_upload_limit(
     #[cfg(test)] mut timing: Option<&mut UploadTiming>,
     mut read_body: impl FnMut(u32, &[u8]) -> bool,
 ) -> Option<u32> {
-    use std::{ffi::c_void, ptr};
-    use windows_sys::{Win32::Networking::WinHttp::*, core::w};
-
-    struct Handle(ptr::NonNull<c_void>);
-    impl Drop for Handle {
-        fn drop(&mut self) {
-            unsafe { WinHttpCloseHandle(self.0.as_ptr()) };
-        }
-    }
     let host: Vec<u16> = url
         .host_str()?
         .trim_matches(['[', ']'])
@@ -501,27 +675,27 @@ fn request_with_upload_limit(
         .deadline
         .map_or(default, |deadline| deadline.at_ms.min(default));
     let timeout = request_timeout(deadline, clock);
-    // These buffers outlive the synchronous calls; each handle is closed in reverse order.
+    let mut bytes = Zeroizing::new([0u8; 4096]);
+    // SAFETY: each buffer WinHTTP uses is declared before `request`, whose drop waits for it.
     unsafe {
-        let handle = |raw| ptr::NonNull::new(raw).map(Handle);
-        let session = handle(WinHttpOpen(
+        let session = Handle::new(WinHttpOpen(
             w!("Sidenote"),
             WINHTTP_ACCESS_TYPE_NO_PROXY,
             ptr::null(),
             ptr::null(),
-            0,
+            WINHTTP_FLAG_ASYNC,
         ))?;
         let ms = timeout(5000)?;
         if WinHttpSetTimeouts(session.0.as_ptr(), ms, ms, ms, ms) == 0 {
             return None;
         }
-        let connection = handle(WinHttpConnect(
+        let connection = Handle::new(WinHttpConnect(
             session.0.as_ptr(),
             host.as_ptr(),
             url.port_or_known_default()?,
             0,
         ))?;
-        let request = handle(WinHttpOpenRequest(
+        let request = Handle::new(WinHttpOpenRequest(
             connection.0.as_ptr(),
             method.as_ptr(),
             path.as_ptr(),
@@ -546,58 +720,82 @@ fn request_with_upload_limit(
             option_bytes,
         ) == 0
             || (upload && WinHttpSetTimeouts(raw, ms, ms, timeout(stall_ms)?, ms) == 0)
-            || WinHttpSendRequest(
-                raw,
-                auth.as_ptr(),
-                auth.len() as u32,
-                if inline == 0 {
-                    ptr::null()
-                } else {
-                    call.body.as_ptr().cast()
-                },
-                inline,
-                len,
-                0,
-            ) == 0
         {
             return None;
         }
+        let send_ms = timeout(15_000 + if upload { stall_ms } else { 5000 })?;
+        let request = AsyncRequest::new(
+            request,
+            Exchange {
+                #[cfg(test)]
+                closings: timing
+                    .as_deref()
+                    .map(|t| t.closings.clone())
+                    .unwrap_or_default(),
+                ..Exchange::default()
+            },
+        )?;
+        let context = request.context();
+        request.run(
+            WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
+            send_ms,
+            |raw| {
+                WinHttpSendRequest(
+                    raw,
+                    auth.as_ptr(),
+                    auth.len() as u32,
+                    if inline == 0 {
+                        ptr::null()
+                    } else {
+                        call.body.as_ptr().cast()
+                    },
+                    inline,
+                    len,
+                    context,
+                )
+            },
+        )?;
         if upload {
             #[cfg(test)]
             if let Some(t) = timing.as_deref_mut() {
                 t.sent_headers_ms = Some(clock());
             }
             write_upload(call.body, stall_ms, &timeout, |chunk, ms| {
-                let mut written = 0;
                 #[cfg(test)]
                 if let Some(t) = timing.as_deref_mut() {
                     t.last_write_start_ms = Some(clock());
                     t.last_write_budget_ms = Some(ms);
                 }
-                let failed = WinHttpSetTimeouts(raw, ms, ms, ms, ms) == 0
-                    || WinHttpWriteData(
-                        raw,
-                        chunk.as_ptr().cast(),
-                        chunk.len() as u32,
-                        &mut written,
-                    ) == 0;
+                let written = if WinHttpSetTimeouts(raw, ms, ms, ms, ms) == 0 {
+                    None
+                } else {
+                    request.run(WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE, ms, |raw| {
+                        WinHttpWriteData(
+                            raw,
+                            chunk.as_ptr().cast(),
+                            chunk.len() as u32,
+                            ptr::null_mut(),
+                        )
+                    })
+                };
                 #[cfg(test)]
                 if let Some(t) = timing.as_deref_mut() {
                     t.last_write_end_ms = Some(clock());
-                    if !failed && written > 0 {
+                    if let Some(count) = written.filter(|&count| count > 0) {
                         t.last_progress_ms = t.last_write_end_ms;
-                        t.bytes_written += written as usize;
+                        t.bytes_written += count;
                     }
                 }
-                if failed {
-                    return None;
-                }
-                Some(written as usize)
+                written
             })?;
         }
         let ms = timeout(if upload { 100_000 } else { 5000 })?;
         if WinHttpSetTimeouts(raw, ms, ms, ms, ms) == 0
-            || WinHttpReceiveResponse(raw, ptr::null_mut()) == 0
+            || request
+                .run(WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE, ms, |raw| {
+                    WinHttpReceiveResponse(raw, ptr::null_mut())
+                })
+                .is_none()
             || clock() >= deadline
         {
             return None;
@@ -617,25 +815,26 @@ fn request_with_upload_limit(
         if !matches!(status, 200 | 201) {
             return Some(status);
         }
-        let mut bytes = Zeroizing::new([0u8; 4096]);
         loop {
-            let mut read = 0;
             let ms = timeout(5000)?;
-            if WinHttpSetTimeouts(raw, ms, ms, ms, ms) == 0
-                || WinHttpReadData(
+            if WinHttpSetTimeouts(raw, ms, ms, ms, ms) == 0 {
+                return None;
+            }
+            let read = request.run(WINHTTP_CALLBACK_STATUS_READ_COMPLETE, ms, |raw| {
+                WinHttpReadData(
                     raw,
                     bytes.as_mut_ptr().cast(),
                     bytes.len() as u32,
-                    &mut read,
-                ) == 0
-                || clock() >= deadline
-            {
+                    ptr::null_mut(),
+                )
+            })?;
+            if clock() >= deadline {
                 return None;
             }
             if read == 0 {
                 return Some(status);
             }
-            if !read_body(status, &bytes[..read as usize]) {
+            if !read_body(status, bytes.get(..read)?) {
                 return None;
             }
         }
