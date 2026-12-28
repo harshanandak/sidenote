@@ -503,7 +503,8 @@ impl Exchange {
 }
 
 /// The callback owns one `Arc<Exchange>` count and releases it on HANDLE_CLOSING, so the
-/// waiting thread cannot free the lock while this thread is still notifying it.
+/// waiting thread cannot free the lock while this thread is still notifying it. Completions
+/// notify under the lock: once the caller runs, it may close the handle and end that count.
 /// A panic here aborts: `extern "system"` does not unwind.
 unsafe extern "system" fn on_status(
     _handle: *mut c_void,
@@ -541,7 +542,6 @@ unsafe extern "system" fn on_status(
     let exchange = unsafe { &*context };
     let mut signals = exchange.lock();
     signals.completion = Some((status, count));
-    // Notify under the lock: once the caller can run, it may close the handle and free this.
     exchange.changed.notify_all();
 }
 
@@ -641,6 +641,7 @@ impl Drop for AsyncRequest {
     }
 }
 
+/// The send wait allows for all four phases WinHTTP times apart: resolve, connect, send, receive.
 fn request_with_upload_limit(
     url: &url::Url,
     token: &[u8],
@@ -724,7 +725,6 @@ fn request_with_upload_limit(
         {
             return None;
         }
-        // One send covers four phases WinHTTP times apart: resolve, connect, send, receive.
         let send_ms = timeout(15_000 + if upload { stall_ms } else { 5000 })?;
         let request = AsyncRequest::new(
             request,
