@@ -465,7 +465,7 @@ fn task_rows(tasks: &[&TaskItem], with_owner: bool, date: NaiveDate, p: Palette)
             .hover(p.chip)
             .on_press(move |s: &mut State| {
                 s.check.diary_selected = Some(date);
-                s.diary_task(&id, &stable, index);
+                s.open_task_by_identity(&id, &stable, index);
             }),
         );
     }
@@ -912,7 +912,7 @@ impl State {
         self.check.done_on = done_on;
     }
 
-    pub(super) fn diary_task(&mut self, id: &str, stable: &str, index: usize) {
+    pub(super) fn open_task_by_identity(&mut self, id: &str, stable: &str, index: usize) {
         let matches: Vec<_> = self
             .tasks
             .all
@@ -938,7 +938,11 @@ impl State {
                 Some("Your task draft is kept. Save or cancel it in Tasks first.".into());
             return;
         }
-        self.remember_diary();
+        if self.on_check() && !self.check.report_open {
+            self.remember_diary();
+        } else {
+            self.check.diary_return = None;
+        }
         self.set_view(super::tasks::View::Tasks);
         if !self
             .tasks
@@ -1091,7 +1095,7 @@ impl State {
                 meeting,
                 stable,
                 index,
-            } => self.diary_task(meeting, stable, *index),
+            } => self.open_task_by_identity(meeting, stable, *index),
             Route::Memory(id) => {
                 let Some(record) = self.memory.records.iter().find(|r| r.id == *id) else {
                     self.check.notice =
@@ -2095,6 +2099,7 @@ mod tests {
             state.check.report_open = false;
             state.check.shown = PAGE;
             state.check.today = today;
+            state.check.diary_selected = Some(today);
             state.app_w.set(1320.0);
             state.tasks.all = names
                 .iter()
@@ -2178,6 +2183,7 @@ mod tests {
                     rt.state.tasks.edit_item.as_ref().map(|t| t.title.as_str()),
                     Some("Ring the courier on 9876543210")
                 );
+                assert_eq!(rt.state.check.diary_return, Some(format!("diary-{today}")));
             }
         }
     }
