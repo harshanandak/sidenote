@@ -2357,6 +2357,7 @@ fn meeting_ticks_keep_the_all_meetings_chat() {
     assert_eq!(rt.state.saved.checked, rt.state.tasks.checked[MEETING]);
     let checked = element(&rt, "tick-0").fill;
     rt.update(|s, _| s.set_ask_scope(true));
+    rt.update(|s, _| s.finish_meeting_switch());
     rt.frame(0.0);
     assert_eq!(element(&rt, "tick-0").fill, checked);
     tick(&mut rt, 1);
@@ -5885,9 +5886,8 @@ fn ask_pending_run_survives_a_settings_round_trip() {
     assert!(rt.find("ask-overlay").is_none());
     assert!(rt.state.asks.contains_key(MEETING));
     tap(&mut rt, "settings-back");
-    rt.settle_all();
-    rt.frame(0.0);
     rt.update_if(|s, tx| poll(s, 0.0, tx));
+    rt.update(|s, _| s.finish_meeting_switch());
     rt.settle_all();
     rt.frame(0.0);
     assert_eq!(rt.state.selected.as_deref(), Some(MEETING));
@@ -6009,6 +6009,7 @@ fn citation_back_returns_to_origin() {
         rt.frame(0.0);
         assert_eq!(rt.state.selected.as_deref(), Some(MEETING), "{name}");
         tap(&mut rt, "back-to-summary");
+        rt.update(|s, _| s.finish_meeting_switch());
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.state.page() == want, "{name}");
@@ -6203,6 +6204,7 @@ fn save_citation_answer(rt: &mut Runtime<State>, citations: &str) {
 }
 
 fn tap_ask_citation(rt: &mut Runtime<State>, target: &str) {
+    rt.update(|s, _| s.finish_meeting_switch());
     rt.settle_all();
     rt.frame(0.0);
     rt.update(|_, tx| tx.scroll_to_bottom_instant("thread-scroll"));
@@ -6212,6 +6214,7 @@ fn tap_ask_citation(rt: &mut Runtime<State>, target: &str) {
 }
 
 fn assert_citation_answer_visible(rt: &mut Runtime<State>) {
+    rt.update(|s, _| s.finish_meeting_switch());
     rt.settle_all();
     rt.frame(0.0);
     assert_eq!(rt.state.ask_key(), core::ALL_KEY);
@@ -9507,6 +9510,7 @@ fn another_ask_scope_or_chat_never_gets_the_kept_place() {
         s.store.save(MEETING, &saved).unwrap();
         s.select(MEETING, tx);
         s.set_ask_scope(false);
+        s.finish_meeting_switch();
         s.pending_thread = None;
     });
     settle_ask_bar(&mut rt);
@@ -10380,4 +10384,163 @@ fn meeting_switch_drops_late_answer_for_closed_meeting() {
     assert!(rt.state.transcribe.status.is_none());
     assert!(rt.state.saved.checked.is_empty());
     assert_eq!(rt.state.question.text, "Home draft");
+}
+
+#[test]
+fn home_and_scope_reads_keep_drafts_and_new_saves() {
+    if in_parent("home_and_scope_reads_keep_drafts_and_new_saves") {
+        return;
+    }
+    for home in [true, false] {
+        let mut rt = page();
+        let s = &mut rt.state;
+        s.store
+            .save(
+                core::ALL_KEY,
+                &Saved {
+                    messages: vec![Message {
+                        role: "assistant".into(),
+                        text: "Earlier answer".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        {
+            let reads = core::file_reads::Scope::begin();
+            if home {
+                s.go_home();
+            } else {
+                s.set_ask_scope(true);
+            }
+            assert_eq!(reads.stats().reads, 0);
+        }
+        s.question = TextEdit::new("Keep this draft");
+        s.store
+            .append_message(
+                core::ALL_KEY,
+                Message {
+                    role: "assistant".into(),
+                    text: "Later answer".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        s.finish_meeting_switch();
+        assert_eq!(s.saved.messages.last().unwrap().text, "Later answer");
+        assert_eq!(s.question.text, "Keep this draft");
+    }
+}
+
+#[test]
+fn switching_back_discards_the_all_meetings_reply() {
+    if in_parent("switching_back_discards_the_all_meetings_reply") {
+        return;
+    }
+    let mut rt = page();
+    let s = &mut rt.state;
+    s.store
+        .save(
+            core::ALL_KEY,
+            &Saved {
+                messages: vec![Message {
+                    role: "assistant".into(),
+                    text: "Only on Home".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    s.set_ask_scope(true);
+    s.set_ask_scope(false);
+    s.question = TextEdit::new("Meeting draft");
+    s.finish_meeting_switch();
+    assert_eq!(s.ask_key(), MEETING);
+    assert!(s.saved.messages.is_empty());
+    assert_eq!(s.question.text, "Meeting draft");
+}
+
+#[test]
+fn a_refresh_while_a_meeting_opens_still_shows_its_notes() {
+    if in_parent("a_refresh_while_a_meeting_opens_still_shows_its_notes") {
+        return;
+    }
+    let mut rt = page();
+    core::meeting_parts::Meeting {
+        id: MEETING.into(),
+        ..Default::default()
+    }
+    .save(&core::state_dir())
+    .unwrap();
+    let s = &mut rt.state;
+    let meeting = s.meetings.iter_mut().find(|m| m.id == MEETING).unwrap();
+    meeting.notes = "Bring paper maps.".into();
+    meeting.summary_raw = Default::default();
+    assert!(!meeting.has_summary());
+    s.meeting_tab = meeting::Tab::Summary;
+    s.begin_meeting_switch(MEETING);
+    s.reload_saved();
+    s.finish_meeting_switch();
+    assert!(s.meeting_tab == meeting::Tab::Notes);
+}
+
+#[test]
+fn citation_return_survives_a_second_read_of_the_same_chat_only() {
+    if in_parent("citation_return_survives_a_second_read_of_the_same_chat_only") {
+        return;
+    }
+    let mut rt = page();
+    let s = &mut rt.state;
+    s.store
+        .save(
+            MEETING,
+            &Saved {
+                messages: long_ask_thread("first")
+                    .into_iter()
+                    .chain(long_ask_thread("second"))
+                    .collect(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    s.begin_meeting_switch(MEETING);
+    let key = s.msg_key(1);
+    s.return_to_answer(key.clone());
+    s.reload_saved();
+    s.finish_meeting_switch();
+    assert_eq!(s.saved.messages.len(), 4);
+    assert_eq!(s.pending_thread.as_ref().unwrap().key, key);
+
+    s.begin_meeting_switch(MEETING);
+    s.return_to_answer(key.clone());
+    s.set_ask_scope(true);
+    s.pending_thread = None;
+    s.finish_meeting_switch();
+    assert!(s.pending_thread.as_ref().is_none_or(|p| p.key != key));
+}
+
+#[test]
+fn citation_return_survives_a_refresh_before_the_saved_read_finishes() {
+    if in_parent("citation_return_survives_a_refresh_before_the_saved_read_finishes") {
+        return;
+    }
+    let mut rt = page();
+    let s = &mut rt.state;
+    s.begin_meeting_switch(MEETING);
+    let key = s.msg_key(0);
+    s.return_to_answer(key.clone());
+    s.pending_thread = None;
+    s.saved.messages = vec![Message {
+        role: "assistant".into(),
+        text: CITATION_REVIEW_ANSWER.into(),
+        ..Default::default()
+    }];
+    let refreshed = [(s.ask_key(), s.saved.clone())].into();
+    s.meeting_switch
+        .remember(refreshed, core::mutation_generation());
+    s.finish_meeting_switch();
+    assert_eq!(s.pending_thread.as_ref().unwrap().key, key);
+    assert_eq!(s.saved.messages[0].text, CITATION_REVIEW_ANSWER);
 }

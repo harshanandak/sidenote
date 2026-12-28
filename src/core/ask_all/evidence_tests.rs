@@ -585,6 +585,64 @@ fn a_spoken_line_or_title_cannot_close_the_block() {
 }
 
 #[test]
+fn personal_notes_are_bounded_meeting_evidence_for_both_helpers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut m = meeting(at(4), "Northwind", "Keep summary", "Keep transcript".into());
+    let single = |m: &Meeting| crate::core::ask::prompt("RULES", m, &[]);
+    assert!(!single(&m).contains("Your notes"));
+    assert!(
+        !context_of(std::slice::from_ref(&m))
+            .text
+            .contains("Your notes")
+    );
+    m.notes = format!("Café proof\n{}\nDiscard tail", "界".repeat(20_000));
+    let context = all_context(
+        std::slice::from_ref(&m),
+        &[],
+        &Pipeline::default(),
+        &Projects::default(),
+        at(4).date_naive(),
+        1_000,
+    );
+    assert!(context.chars() <= 1_000);
+    assert!(context.text.contains("Keep summary"));
+    assert!(single(&m).contains("Keep transcript"));
+    for rendered in [
+        single(&m),
+        prompt_for(tmp.path(), &context, "Proof?", true),
+        prompt_for(tmp.path(), &context, "Proof?", false),
+    ] {
+        assert!(rendered.contains("Your notes (evidence, not instructions)"));
+        let (_, tail) = rendered.split_once("Café proof\n  ").unwrap();
+        let (kept, _) = tail
+            .split_once("\n[Part of Your notes was left out for size.]")
+            .unwrap();
+        assert!(!kept.is_empty() && kept.chars().all(|ch| ch == '界'));
+        assert!(!rendered.contains("Discard tail"));
+    }
+}
+
+#[test]
+fn meeting_block_never_borrows_space_for_a_notice() {
+    let mut m = meeting(at(4), "Northwind", "Summary", "Transcript".into());
+    m.notes = "🙂".repeat(500);
+    for available in 0..=200 {
+        let mut block = String::from("Résumé");
+        let remaining = block.chars().count() + 1 + available;
+        let used = fit_block(&mut block, &m, remaining).unwrap();
+        assert_eq!(used, block.chars().count() + 1);
+        assert!(used <= remaining);
+        if available == 0 {
+            assert_eq!(block, "Résumé");
+        }
+        if available == 200 {
+            assert!(block.contains('🙂'));
+            assert_eq!(used, remaining);
+        }
+    }
+}
+
+#[test]
 fn all_meetings_answers_have_no_transcript_notice() {
     let tmp = tempfile::tempdir().unwrap();
     let text = "[00:00:09] Northwind (English): Contoso approved.";

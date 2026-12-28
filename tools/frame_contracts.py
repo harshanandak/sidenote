@@ -141,7 +141,7 @@ def png_chunk(stream):
     return tag, payload
 
 
-def png_pixels(path, size):
+def png_filtered_rows(path, size):
     with BytesIO(path.read_bytes()) as stream:
         require(stream.read(8) == b"\x89PNG\r\n\x1a\n", f"{path.name}: invalid PNG signature")
         require(png_chunk(stream) == (b"IHDR", struct.pack(">IIBBBBB", *size, 8, 6, 0, 0, 0)),
@@ -165,7 +165,11 @@ def png_pixels(path, size):
         raise ValueError("invalid PNG image data") from error
     require(decoder.eof and not decoder.unused_data and len(rows) == length
             and max(rows[::stride]) <= 4, "invalid PNG image data")
-    return list(unfilter(rows, stride))
+    return rows
+
+
+def png_pixels(path, size):
+    return list(unfilter(png_filtered_rows(path, size), 1 + size[0] * 4))
 
 
 def paeth(left, up, corner):

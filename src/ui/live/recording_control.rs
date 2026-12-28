@@ -15,6 +15,8 @@ use sidenote::core::{
     notes::JobState,
 };
 
+const COMPUTER_SILENT: &str = "No computer sound for 5 minutes";
+
 #[path = "recording_control/highlights.rs"]
 pub(super) mod highlights;
 #[cfg(any(windows, test))]
@@ -1028,6 +1030,12 @@ pub(in crate::ui) fn live_status_line(s: &State, p: Palette) -> El {
                 roles::SMALL
                     .wrap(with_time("Microphone is silent"), p.warn)
                     .key("live-microphone-silent")
+                    .role("status"),
+            ),
+            meeting_state::MeetingState::Recording if s.on_live() && s.computer_silent() => Some(
+                roles::SMALL
+                    .wrap(with_time(COMPUTER_SILENT), p.warn)
+                    .key("live-computer-silent")
                     .role("status"),
             ),
             meeting_state::MeetingState::Recording => None,
