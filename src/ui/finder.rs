@@ -713,7 +713,7 @@ impl State {
                     tx.scroll_to_y("meeting-scroll", 0.0);
                 }
             }
-            Target::Task(id, stable) => self.diary_task(&id, &stable, 0),
+            Target::Task(id, stable) => self.open_task_by_identity(&id, &stable, 0),
             Target::Transcript(id, line, _) => {
                 self.select(&id, tx);
                 if self
@@ -2071,6 +2071,8 @@ mod tests {
                 &Default::default(),
             );
             assert_eq!(state.tasks.all[0].edited, edited);
+            state.go_home();
+            state.check.diary_return = Some("diary-stale".into());
             state.open_finder();
             state.finder_query.text = "cobalt".into();
             state.finder_changed();
@@ -2118,6 +2120,7 @@ mod tests {
                 assert!(key(s, &Key::Enter.into(), tx));
                 assert!(s.finder.is_none());
                 assert!(matches!(&s.tasks.panel, Some(super::super::tasks::Panel::Task((id, 0))) if id == "mistvale"));
+                assert!(s.check.diary_return.is_none());
             });
         }
     }
