@@ -47,6 +47,7 @@ const CLICK_SLOP: f32 = 4.0;
 const TICK: f64 = 0.5;
 const FAILED_FOR: f64 = 6.0;
 const DONE_FOR: f64 = 2.0;
+const CAPTURE_UNSAVED: &str = "Couldn\u{2019}t save the setting";
 
 /// Where the nub rests: a screen, its left or right side, and how far down it sits (0 top, 1 bottom).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -452,6 +453,18 @@ impl Nub {
         });
     }
 
+    fn capture_unsaved(&mut self) {
+        if self.shown {
+            self.said = Some(Said {
+                text: CAPTURE_UNSAVED,
+                reason: None,
+                good: false,
+                lasts: FAILED_FOR,
+                until: None,
+            });
+        }
+    }
+
     fn fail(&mut self, act: Act, reason: Option<String>) {
         self.said = Some(Said {
             text: act.failed(self.face.marking().is_some()),
@@ -640,18 +653,34 @@ fn show_ask(s: &mut State, tx: &mut Tx) {
     s.set_ask_scope(false);
 }
 
-fn toggle_capture(nub: &mut Nub) {
+/// Saves the choice the row's label named, even if the file changed after it was drawn.
+fn choose_capture(nub: &mut Nub, visible: bool) {
     nub.menu = false;
+    nub.said = None;
     if let Some(app) = window::handle() {
-        app.update(|s: &mut State, _: &mut Tx| {
-            match core::Config::toggle_meeting_icon_capture(&s.store.root) {
-                Ok(config) => s.config = config,
-                Err(_) => {
-                    s.feature_error =
-                        Some("Could not save the floating pill setting. Try again.".into())
-                }
+        app.update(move |s: &mut State, _: &mut Tx| {
+            if !save_capture(s, visible)
+                && let Some(nub) = made()
+            {
+                nub.update(|nub, _| nub.capture_unsaved());
             }
         });
+    }
+}
+
+/// Returns whether it was saved. The app's notice says a failure while the nub is hidden.
+fn save_capture(s: &mut State, visible: bool) -> bool {
+    match core::Config::set_meeting_icon_capture(&s.store.root, visible) {
+        Ok(config) => {
+            s.config = config;
+            true
+        }
+        Err(_) => {
+            if SEEN.with_borrow(Option::is_none) {
+                s.notice = Some(format!("{CAPTURE_UNSAVED}. Try again."));
+            }
+            false
+        }
     }
 }
 

@@ -679,6 +679,16 @@ impl Config {
         Ok(config)
     }
 
+    /// Saves a named choice, whatever the file held before.
+    #[cfg(feature = "desktop")]
+    pub fn set_meeting_icon_capture(root: &Path, visible: bool) -> io::Result<Self> {
+        let _lock = lock(root)?;
+        let mut config = Self::load_existing(root)?;
+        config.meeting_icon_in_captures = visible;
+        config.save_locked(root)?;
+        Ok(config)
+    }
+
     #[cfg(feature = "desktop")]
     pub fn toggle_meeting_icon_capture(root: &Path) -> io::Result<Self> {
         let _lock = lock(root)?;
@@ -1257,6 +1267,74 @@ mod tests {
         assert_eq!(Config::meeting_icon_settings(root), (true, true));
         std::fs::write(path, b"invalid").unwrap();
         assert_eq!(Config::meeting_icon_settings(root), (false, false));
+    }
+
+    #[test]
+    #[cfg(feature = "desktop")]
+    fn pill_shows_in_captures_unless_hidden_after_the_rename() {
+        for (old, expected) in [
+            (r#","meeting_icon_in_captures":false"#, true),
+            (r#","meeting_icon_in_captures":true"#, true),
+            ("", true),
+            (
+                r#","meeting_icon_in_captures":true,"floating_pill_in_captures":false"#,
+                false,
+            ),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let file = format!(r#"{{"version":1,"features":{{}}{old}}}"#);
+            std::fs::write(root.join("config.json"), file).unwrap();
+            assert_eq!(Config::meeting_icon_settings(root).1, expected, "{old}");
+            let loaded = load_fixture(root).unwrap();
+            assert_eq!(loaded.meeting_icon_in_captures, expected, "{old}");
+            assert_eq!(Config::meeting_icon_settings(root).1, expected, "{old}");
+        }
+        let temp = tempfile::tempdir().unwrap();
+        assert!(Config::meeting_icon_settings(temp.path()).1);
+        assert!(load_fixture(temp.path()).unwrap().meeting_icon_in_captures);
+    }
+
+    #[test]
+    #[cfg(feature = "desktop")]
+    fn hiding_the_pill_survives_reload_and_other_writers() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let path = root.join("config.json");
+        std::fs::write(
+            &path,
+            r#"{"version":1,"features":{},"notes":{},"meeting_icon_in_captures":true}"#,
+        )
+        .unwrap();
+        let mut stale = Config::load_in(root).unwrap();
+        let hidden = Config::set_meeting_icon_capture(root, false).unwrap();
+        assert!(!hidden.meeting_icon_in_captures);
+        assert!(stale.meeting_icon_in_captures);
+        stale.features.daily_check = true;
+        stale.save(root).unwrap();
+        assert!(!stale.meeting_icon_in_captures);
+        let saved = Config::load_in(root).unwrap();
+        assert!(!saved.meeting_icon_in_captures);
+        assert!(saved.features.daily_check);
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(file["floating_pill_in_captures"], false);
+        assert_eq!(
+            file["meeting_icon_in_captures"], true,
+            "the old name stays unread"
+        );
+
+        Config::set_meeting_icon_capture(root, false).unwrap();
+        assert!(
+            !Config::meeting_icon_settings(root).1,
+            "a repeat is no flip"
+        );
+        let writer = lock(root).unwrap();
+        assert!(Config::set_meeting_icon_capture(root, true).is_err());
+        drop(writer);
+        assert!(!Config::meeting_icon_settings(root).1);
+        Config::set_meeting_icon_capture(root, true).unwrap();
+        assert!(Config::meeting_icon_settings(root).1);
     }
 
     #[test]

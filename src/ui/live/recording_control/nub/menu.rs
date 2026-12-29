@@ -3,7 +3,7 @@ use super::super::{Palette, roles};
 use super::{
     Nub, ask_live,
     bar::{BUTTON, PANEL, button, shade},
-    share_live,
+    choose_capture, share_live,
 };
 use crate::ui::{
     icons,
@@ -78,12 +78,14 @@ pub(super) fn menu(nub: &Nub, p: Palette) -> Option<El> {
         let label = "Share live with an agent";
         item("meeting-nub-share", label, Some(more), &icons::COPY, p).on_press(share_live)
     });
-    let (label, icon) = if nub.face.in_captures {
+    let visible = nub.face.in_captures;
+    let (label, icon) = if visible {
         ("Hide from screenshots and recordings", &*icons::EYE_OFF)
     } else {
         ("Show in screenshots and recordings", &*icons::EYE)
     };
-    let capture = item("meeting-nub-capture", label, None, icon, p).on_press(super::toggle_capture);
+    let capture = item("meeting-nub-capture", label, None, icon, p)
+        .on_press(move |nub: &mut Nub| choose_capture(nub, !visible));
     Some(
         col()
             .key("meeting-nub-menu")

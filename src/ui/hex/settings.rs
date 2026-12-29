@@ -1438,7 +1438,7 @@ fn app_index() -> Vec<Destination> {
         ),
         entry(
             "meeting-icon-capture-row",
-            "Show the floating pill in screenshots and recordings",
+            PILL_IN_CAPTURES,
             "hide screen captures recording meeting icon",
             Page::Hex,
             3,
@@ -1545,6 +1545,8 @@ fn searchable_hex_key(st: &Setting) -> bool {
 }
 /// Whether this app can tell that a call is on.
 const LOOKS_FOR_CALLS: bool = cfg!(any(windows, test));
+/// Whether this app has the floating pill.
+const SHOWS_PILL: bool = cfg!(any(windows, test));
 
 fn index(s: &State) -> Vec<Destination> {
     index_for_channel(s, CHANNEL)
@@ -1599,12 +1601,13 @@ fn index_for_channel(s: &State, channel: Channel) -> Vec<Destination> {
             }
             _ => None,
         };
-        let calls = match dest.key.as_str() {
+        let available = match dest.key.as_str() {
             "offer-calls-row" => LOOKS_FOR_CALLS,
             "call-end-row" => LOOKS_FOR_CALLS && s.config.offer_to_record_calls,
+            "meeting-icon-capture-row" => SHOWS_PILL,
             _ => true,
         };
-        calls
+        available
             && (dest.page != Page::People || s.config.features.people)
             && tab_visible(s, dest.page, dest.tab)
             && required.is_none_or(|feature| s.config.features.enabled(feature))
@@ -2556,6 +2559,28 @@ fn recording_label_speakers(s: &State, k: &Kit, p: Palette) -> El {
         .w_full()
         .child(switch)
         .children(super::super::models::voice_model_row(s, p))
+}
+
+const PILL_IN_CAPTURES: &str = "Show the floating pill in screenshots and recordings";
+
+fn recording_pill_captures(s: &State, k: &Kit, p: Palette) -> El {
+    let visible = s.config.meeting_icon_in_captures;
+    setting_row(
+        s,
+        "meeting-icon-capture-row",
+        PILL_IN_CAPTURES,
+        "Turn this off to keep the pill out of screen captures.",
+        Switch::new(visible)
+            .label(PILL_IN_CAPTURES)
+            .hide_label()
+            .on_toggle(move |s: &mut State| {
+                save_recorder_config(s, |config| config.meeting_icon_in_captures = !visible);
+            })
+            .build(k)
+            .key("meeting-icon-capture-toggle"),
+        true,
+        p,
+    )
 }
 
 /// The two questions about calls. Only the Windows app can look for calls.
@@ -3699,26 +3724,7 @@ fn body(
                     .child(recording_no_speech(s, k, p))
                     .child(recording_label_speakers(s, k, p))
                     .child(recording_live_transcript(s, k, p))
-                    .child({
-                        let label = "Show the floating pill in screenshots and recordings";
-                        let visible = s.config.meeting_icon_in_captures;
-                        setting_row(
-                            s,
-                            "meeting-icon-capture-row",
-                            label,
-                            "Turn this off to keep the pill out of screen captures.",
-                            Switch::new(visible)
-                                .label(label)
-                                .hide_label()
-                                .on_toggle(move |s: &mut State| {
-                                    save_recorder_config(s, |config| config.meeting_icon_in_captures = !visible)
-                                })
-                                .build(k)
-                                .key("meeting-icon-capture-toggle"),
-                            true,
-                            p,
-                        )
-                    }),
+                    .children(SHOWS_PILL.then(|| recording_pill_captures(s, k, p))),
                 p,
             ))
             .children(has_hex_rows(s, page, tab, false).then(|| {
@@ -5346,14 +5352,38 @@ pub(in crate::ui) mod tests {
         navigate(&mut s, Page::Hex, 3);
         let mut rt = settings_runtime(s, (1280.0, 900.0));
         assert!(rt.find("meeting-icon-visibility-toggle").is_none());
+        let listed: Vec<_> = index(&rt.state)
+            .into_iter()
+            .filter(|entry| entry.key.starts_with("meeting-icon-"))
+            .map(|entry| entry.key)
+            .collect();
+        assert_eq!(listed, ["meeting-icon-capture-row"]);
+        assert!(rt.state.config.meeting_icon_in_captures);
+        for visible in [false, true] {
+            tap_key(&mut rt, "meeting-icon-capture-toggle");
+            assert_eq!(rt.state.config.meeting_icon_in_captures, visible);
+            let saved = sidenote::core::Config::load_in(&rt.state.store.root).unwrap();
+            assert_eq!(saved.meeting_icon_in_captures, visible);
+            assert_eq!(rt.state.feature_error, None);
+            rt.settle_all();
+        }
+        rt.update(|s, _| navigate(s, Page::General, 0));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("meeting-icon-visibility-toggle").is_none());
+    }
+
+    #[test]
+    fn pill_capture_switch_stays_put_when_the_save_fails() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("config.json")).unwrap();
+        let mut rt = live_transcript_runtime(root.path(), (1334.0, 900.0));
         assert!(rt.state.config.meeting_icon_in_captures);
         tap_key(&mut rt, "meeting-icon-capture-toggle");
-        assert!(!rt.state.config.meeting_icon_in_captures);
-        assert!(
-            !sidenote::core::Config::load_in(&rt.state.store.root)
-                .unwrap()
-                .meeting_icon_in_captures
-        );
+        assert!(rt.state.config.meeting_icon_in_captures);
+        let failed = "Could not save recorder settings. Try again.";
+        let elements = rt.elements();
+        assert!(elements.iter().any(|e| e.text.as_deref() == Some(failed)));
     }
 
     #[test]

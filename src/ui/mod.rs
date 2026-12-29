@@ -1020,10 +1020,14 @@ impl State {
         };
         let (config, feature_error) = match core::Config::load_in(&store.root) {
             Ok(config) => (config, None),
-            Err(error) => (
-                core::Config::default(),
-                Some(edit_worker::SaveError::from(&error).message().into()),
-            ),
+            Err(error) => {
+                let mut config = core::Config::default();
+                config.meeting_icon_in_captures = false;
+                (
+                    config,
+                    Some(edit_worker::SaveError::from(&error).message().into()),
+                )
+            }
         };
         let known = (!previewing).then_some(meetings.as_slice());
         let tasks = tasks::TasksState::load(known, store.root.clone());
