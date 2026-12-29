@@ -490,6 +490,10 @@ fn parse_timed_line_with_ms(raw: &str) -> Option<(Line, Option<u16>)> {
 }
 
 pub(super) fn parse_transcript_with_ms(raw: &str) -> Vec<(Line, Option<u16>)> {
+    parse_slots(raw, false)
+}
+
+fn parse_slots(raw: &str, keep_empty: bool) -> Vec<(Line, Option<u16>)> {
     let mut lines: Vec<(Line, Option<u16>)> = Vec::new();
     for raw in raw.lines() {
         if let Some(line) = parse_timed_line_with_ms(raw) {
@@ -503,7 +507,7 @@ pub(super) fn parse_transcript_with_ms(raw: &str) -> Vec<(Line, Option<u16>)> {
         }
     }
     if lines.is_empty() {
-        return parse_untimed(raw)
+        return parse_untimed(raw, keep_empty)
             .into_iter()
             .map(|line| (line, None))
             .collect();
@@ -516,6 +520,88 @@ pub fn parse_transcript(raw: &str) -> Vec<Line> {
         .into_iter()
         .map(|(line, _)| line)
         .collect()
+}
+
+/// A target belongs to one ordered snapshot of original text within a meeting or part.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SegmentTarget {
+    meeting: Arc<str>,
+    part: Option<Arc<str>>,
+    revision: blake3::Hash,
+    ordinal: usize,
+}
+
+impl SegmentTarget {
+    pub fn ordinal(&self) -> usize {
+        self.ordinal
+    }
+}
+
+pub struct SegmentSource {
+    lines: Arc<[Line]>,
+    meeting: Arc<str>,
+    part: Option<Arc<str>>,
+    revision: blake3::Hash,
+}
+
+impl SegmentSource {
+    /// Unlike the reading view, retain empty labelled untimed slots.
+    pub fn parse(meeting: &str, part: Option<&str>, raw: &str) -> Self {
+        let lines = parse_slots(raw, true)
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect();
+        Self::new(meeting, part, lines)
+    }
+
+    pub fn new(meeting: &str, part: Option<&str>, lines: Arc<[Line]>) -> Self {
+        let mut hash = blake3::Hasher::new();
+        for line in lines.iter() {
+            hash.update(&(line.text.len() as u64).to_le_bytes());
+            hash.update(line.text.as_bytes());
+        }
+        Self {
+            lines,
+            meeting: meeting.into(),
+            part: part.map(Arc::from),
+            revision: hash.finalize(),
+        }
+    }
+
+    pub fn lines(&self) -> &[Line] {
+        &self.lines
+    }
+
+    /// Share the displayed snapshot only when it preserves every original text slot.
+    pub fn with_display_lines(self, lines: &Arc<[Line]>) -> Option<Self> {
+        self.lines
+            .iter()
+            .map(|l| &l.text)
+            .eq(lines.iter().map(|l| &l.text))
+            .then(|| Self {
+                lines: Arc::clone(lines),
+                ..self
+            })
+    }
+
+    pub fn target(&self, ordinal: usize) -> Option<SegmentTarget> {
+        self.lines.get(ordinal)?;
+        Some(SegmentTarget {
+            meeting: self.meeting.clone(),
+            part: self.part.clone(),
+            revision: self.revision,
+            ordinal,
+        })
+    }
+
+    pub fn resolve(&self, target: &SegmentTarget, expected_original: &str) -> Option<&Line> {
+        let line = self.lines.get(target.ordinal)?;
+        (target.meeting == self.meeting
+            && target.part == self.part
+            && target.revision == self.revision
+            && line.text == expected_original)
+            .then_some(line)
+    }
 }
 
 fn untimed_label(line: &str) -> Option<(String, String, String)> {
@@ -568,7 +654,7 @@ fn language_tail(text: &str) -> Option<(&str, &str)> {
 
 /// A transcript with no times. When any line names a speaker, an unlabelled line continues the
 /// one before it; when none does, every non-empty line is its own.
-fn parse_untimed(raw: &str) -> Vec<Line> {
+fn parse_untimed(raw: &str, keep_empty: bool) -> Vec<Line> {
     let body: Vec<&str> = raw
         .lines()
         .map(str::trim)
@@ -576,11 +662,13 @@ fn parse_untimed(raw: &str) -> Vec<Line> {
         .collect();
     let labelled = body.iter().any(|l| untimed_label(l).is_some());
     let mut lines: Vec<Line> = Vec::new();
+    let mut last_visible: Option<usize> = None;
     for l in body {
         let (who, mut language, text) = match untimed_label(l) {
             Some(parsed) => parsed,
             None if labelled => {
-                if let Some(last) = lines.last_mut() {
+                if let Some(i) = last_visible {
+                    let last = &mut lines[i];
                     last.text.push(' ');
                     last.text.push_str(l);
                     continue;
@@ -594,7 +682,9 @@ fn parse_untimed(raw: &str) -> Vec<Line> {
             language = tail.to_string();
             text.truncate(before.len());
         }
-        if text.is_empty() {
+        if !text.is_empty() {
+            last_visible = Some(lines.len());
+        } else if !keep_empty {
             continue;
         }
         lines.push(Line {
@@ -1942,6 +2032,74 @@ fn original_speaker_rename_changes_catalog_revision_without_english_transcript()
 #[cfg(test)]
 mod transcript_parse_tests {
     use super::*;
+
+    #[test]
+    fn targets_ignore_timing_and_speakers_but_check_scope_and_original() {
+        let raw = "[00:00:01.100] You (en): echo\n[00:00:01.900] You (en): echo";
+        let source = SegmentSource::parse("m", Some("a"), raw);
+        let target = source.target(1).unwrap();
+        assert_ne!(source.target(0).unwrap(), target);
+        for changed in [raw.replace("01.900", "45.001"), raw.replace("You", "Maya")] {
+            let updated = SegmentSource::parse("m", Some("a"), &changed);
+            assert_eq!(updated.target(1).unwrap(), target);
+            assert!(updated.resolve(&target, "echo").is_some());
+        }
+        for (meeting, part) in [("other", Some("a")), ("m", None), ("m", Some("b"))] {
+            assert!(
+                SegmentSource::parse(meeting, part, raw)
+                    .resolve(&target, "echo")
+                    .is_none()
+            );
+        }
+        assert!(source.resolve(&target, "wrong").is_none());
+        assert!(source.target(2).is_none());
+        assert!(
+            source
+                .resolve(
+                    &SegmentTarget {
+                        ordinal: usize::MAX,
+                        ..target
+                    },
+                    "echo"
+                )
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn empty_untimed_slots_do_not_steal_continuations() {
+        let raw = "Speaker A: first\nSpeaker B:\ncontinued\nSpeaker C: last";
+        let source = SegmentSource::parse("m", None, raw);
+        assert_eq!(source.lines()[0].text, "first continued");
+        assert_eq!(source.lines()[1].text, "");
+        assert_eq!(source.lines()[2].text, "last");
+        assert_eq!(parse_transcript(raw)[0].text, source.lines()[0].text);
+    }
+
+    #[test]
+    fn revisions_cover_slot_boundaries_order_and_empty_text() {
+        let source = SegmentSource::parse("m", None, "ab\nc\nend");
+        let target = source.target(2).unwrap();
+        for stale in ["a\nbc\nend", "c\nab\nend", "ab\nd\nend"] {
+            assert!(
+                SegmentSource::parse("m", None, stale)
+                    .resolve(&target, "end")
+                    .is_none()
+            );
+        }
+        let long = "नमस्ते🌿".repeat(500);
+        let untimed = format!("Speaker A:  \n \t\nSpeaker A: {long}");
+        let timed = format!("[00:00:01] You (en):\n  \n[00:00:02] You (en): {long}");
+        assert_eq!(parse_transcript(&untimed).len(), 1);
+        assert_eq!(parse_transcript(&timed).len(), 2);
+        for raw in [untimed, timed] {
+            let source = SegmentSource::parse("m", None, &raw);
+            assert_eq!(source.lines().len(), 2);
+            assert_eq!(source.lines()[0].text, "");
+            let target = source.target(1).unwrap();
+            assert!(source.resolve(&target, &long).is_some());
+        }
+    }
 
     fn tuples(lines: Vec<Line>) -> Vec<(String, Option<u64>, String, String, String)> {
         lines

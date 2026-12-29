@@ -1,6 +1,8 @@
 //! Speech comes in short fragments ("what data", "okay", "you need there"). The transcript shows
 //! a run from one speaker as one paragraph, under one time and one name.
-use sidenote::core::{Line, meeting_parts::Part, meeting_router::Transcript};
+use sidenote::core::{
+    Line, SegmentSource, SegmentTarget, meeting_parts::Part, meeting_router::Transcript,
+};
 use std::{borrow::Cow, ops::Range, sync::Arc};
 
 /// A fragment more than this many seconds after the one before starts a new paragraph.
@@ -16,9 +18,91 @@ pub struct Paragraph {
     pub text: String,
     pub resumed: bool,
     pub matches_filter: bool,
+    source: Option<Arc<SourceMap>>,
+}
+
+struct SourceMap {
+    source: SegmentSource,
+    /// Present only when parsing the export omitted empty untimed slots from the display.
+    ordinals: Option<Vec<usize>>,
+}
+
+impl SourceMap {
+    fn verified(
+        input: &TranscriptInput<'_>,
+        lines: &Arc<[Line]>,
+        routed: Option<&Transcript>,
+        export: &str,
+    ) -> Option<Self> {
+        let part = match input.parts.as_ref() {
+            [] => None,
+            [part] if !part.id.is_empty() => Some(part.id.as_str()),
+            _ => return None,
+        };
+        if input.id.is_empty() {
+            return None;
+        }
+        if input.original && routed.is_some() {
+            return Some(Self {
+                source: SegmentSource::new(&input.id, part, Arc::clone(lines)),
+                ordinals: None,
+            });
+        }
+        if lines.iter().any(|l| l.language.ends_with(", translated")) {
+            return None;
+        }
+        if let Some(routed) = routed
+            && !routed
+                .segments
+                .iter()
+                .map(|s| &s.text_original)
+                .eq(lines.iter().map(|l| &l.text))
+        {
+            return None;
+        }
+        let source = SegmentSource::parse(&input.id, part, export);
+        let slots = source.lines();
+        if slots.len() == lines.len() {
+            return Some(Self {
+                source: source.with_display_lines(lines)?,
+                ordinals: None,
+            });
+        }
+        let ordinals: Vec<_> = slots
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.seconds.is_some() || !l.text.is_empty())
+            .map(|(i, _)| i)
+            .collect();
+        if !ordinals
+            .iter()
+            .map(|&i| &slots[i].text)
+            .eq(lines.iter().map(|l| &l.text))
+        {
+            return None;
+        }
+        Some(Self {
+            source,
+            ordinals: Some(ordinals),
+        })
+    }
 }
 
 impl Paragraph {
+    /// Each verified source slot and its UTF-8 byte range, excluding the inserted spaces.
+    pub fn source_spans(&self) -> impl Iterator<Item = (SegmentTarget, Range<usize>)> + '_ {
+        let mut start = 0;
+        (self.first..=self.last).map_while(move |line| {
+            let map = self.source.as_ref()?;
+            let ordinal = map.ordinals.as_ref().map_or(line, |indices| indices[line]);
+            let target = map.source.target(ordinal)?;
+            let end = start + map.source.lines()[ordinal].text.trim().len();
+            let range = start..end;
+            start = end + 1;
+            Some((target, range))
+        })
+    }
+
     /// The first line's time, speaker and language stand for the paragraph.
     pub fn line<'a>(&self, lines: &'a [Line]) -> &'a Line {
         &lines[self.first]
@@ -77,7 +161,7 @@ struct StructuralTranscript {
 }
 
 impl StructuralTranscript {
-    fn new(input: &TranscriptInput<'_>, routed: Option<&Transcript>) -> Self {
+    fn new(input: &TranscriptInput<'_>, routed: Option<&Transcript>, export: Option<&str>) -> Self {
         let lines = routed.filter(|_| input.original).map_or_else(
             || Arc::clone(&input.lines),
             |routed| routed.original_lines().into(),
@@ -94,7 +178,10 @@ impl StructuralTranscript {
                     .position(|line| line.seconds.is_some_and(|s| s >= offset / 1000))
             })
             .collect();
-        let paragraphs = paragraphs_between(&lines, input.cited_line, &boundaries);
+        let source = export
+            .and_then(|raw| SourceMap::verified(input, &lines, routed, raw))
+            .map(Arc::new);
+        let paragraphs = paragraphs_between(&lines, input.cited_line, &boundaries, source);
         Self {
             has_speaker: lines.iter().any(|line| !line.who.is_empty()),
             lines,
@@ -115,8 +202,15 @@ impl StructuralTranscript {
             for paragraph in &self.paragraphs {
                 let start = buf.len();
                 push_lowercase(&mut buf, &paragraph.line(&self.lines).who);
-                buf.push(' ');
-                push_lowercase(&mut buf, &paragraph.text);
+                if paragraph.source.is_some() {
+                    for (_, span) in paragraph.source_spans() {
+                        buf.push(' ');
+                        push_lowercase(&mut buf, &paragraph.text[span]);
+                    }
+                } else {
+                    buf.push(' ');
+                    push_lowercase(&mut buf, &paragraph.text);
+                }
                 ranges.push(start..buf.len());
             }
             (buf, ranges)
@@ -158,6 +252,7 @@ pub(super) struct PreparedTranscript {
 
 #[derive(Default)]
 pub(super) struct ParagraphCache {
+    export: Option<String>,
     structural: Option<Box<(TranscriptInput<'static>, StructuralTranscript)>>,
     entry: Option<Box<(TranscriptInput<'static>, Arc<PreparedTranscript>)>>,
     #[cfg(test)]
@@ -167,11 +262,26 @@ pub(super) struct ParagraphCache {
 }
 
 impl ParagraphCache {
+    #[cfg(test)]
     pub fn prepare(
         &mut self,
         routed: Option<&Transcript>,
         input: TranscriptInput<'_>,
     ) -> Arc<PreparedTranscript> {
+        self.prepare_with_export(routed, None, input)
+    }
+
+    pub fn prepare_with_export(
+        &mut self,
+        routed: Option<&Transcript>,
+        export: Option<&str>,
+        input: TranscriptInput<'_>,
+    ) -> Arc<PreparedTranscript> {
+        if self.export.as_deref() != export {
+            self.export = export.map(str::to_owned);
+            self.structural = None;
+            self.entry = None;
+        }
         if let Some(cached) = &self.entry
             && cached.0.matches(&input)
         {
@@ -186,7 +296,7 @@ impl ParagraphCache {
             {
                 self.structural_builds += 1;
             }
-            let structural = StructuralTranscript::new(&input, routed);
+            let structural = StructuralTranscript::new(&input, routed, export);
             let owned = TranscriptInput {
                 filter: Cow::Borrowed(""),
                 ..input.clone().into_owned()
@@ -216,7 +326,12 @@ fn char_len(text: &str) -> usize {
 
 /// Groups consecutive lines of one speaker and language. `apart` is a line that must stand on its
 /// own, such as the one a summary point cites: it is found by its own key and highlight.
-fn paragraphs_between(lines: &[Line], apart: Option<usize>, breaks: &[usize]) -> Vec<Paragraph> {
+fn paragraphs_between(
+    lines: &[Line],
+    apart: Option<usize>,
+    breaks: &[usize],
+    source: Option<Arc<SourceMap>>,
+) -> Vec<Paragraph> {
     let mut out: Vec<Paragraph> = Vec::with_capacity(lines.len().min(256));
     let mut open_chars: usize = 0;
     for (i, line) in lines.iter().enumerate() {
@@ -250,6 +365,7 @@ fn paragraphs_between(lines: &[Line], apart: Option<usize>, breaks: &[usize]) ->
             text,
             resumed,
             matches_filter: true,
+            source: source.clone(),
         });
     }
     out
@@ -260,7 +376,16 @@ mod tests {
     use super::*;
 
     fn paragraphs(lines: &[Line], apart: Option<usize>) -> Vec<Paragraph> {
-        paragraphs_between(lines, apart, &[])
+        let source = SegmentSource::new("meeting", None, lines.to_vec().into());
+        paragraphs_between(
+            lines,
+            apart,
+            &[],
+            Some(Arc::new(SourceMap {
+                source,
+                ordinals: None,
+            })),
+        )
     }
 
     fn line(seconds: u64, who: &str, text: &str) -> Line {
@@ -271,6 +396,109 @@ mod tests {
             language: "English".into(),
             text: text.into(),
         }
+    }
+
+    #[test]
+    fn source_spans_survive_citation_breaks_and_filtering() {
+        let lines = [
+            line(1, "You", "  猫🌿 "),
+            line(1, "You", "  "),
+            line(1, "You", "猫🌿"),
+            line(2, "You", " é "),
+        ];
+        let grouped = paragraphs(&lines, None);
+        let p = &grouped[0];
+        assert_eq!(p.text, "猫🌿  猫🌿 é");
+        let cited = paragraphs(&lines, Some(1));
+        assert_eq!(cited.len(), 3);
+        assert_eq!(cited[1].source_spans().count(), 1);
+        let mut cited_spans = cited.iter().flat_map(Paragraph::source_spans);
+        for (i, expected) in [0..7, 8..8, 9..16, 17..19].into_iter().enumerate() {
+            let (target, range) = p.source_spans().nth(i).unwrap();
+            assert_eq!(target.ordinal(), i);
+            assert_eq!(range, expected);
+            assert_eq!(&p.text[range], lines[i].text.trim());
+            let row = &cited[i.min(2)];
+            let (after, bytes) = cited_spans.next().unwrap();
+            assert_eq!(after, target);
+            assert_eq!(&row.text[bytes], lines[i].text.trim());
+            assert!(
+                row.source
+                    .as_ref()
+                    .unwrap()
+                    .source
+                    .resolve(&target, &lines[i].text)
+                    .is_some()
+            );
+        }
+        let mut structure = StructuralTranscript {
+            lines: lines.to_vec().into(),
+            paragraphs: grouped,
+            has_speaker: true,
+            haystacks: None,
+        };
+        assert!(structure.apply_filter("猫🌿  猫🌿 é").paragraphs[0].matches_filter);
+        let filtered = structure.apply_filter("absent");
+        let row = &filtered.paragraphs[0];
+        assert!(!row.matches_filter);
+        assert!(Arc::ptr_eq(
+            row.source.as_ref().unwrap(),
+            structure.paragraphs[0].source.as_ref().unwrap()
+        ));
+        assert_eq!(
+            row.source_spans().nth(2).unwrap().0,
+            cited[2].source_spans().next().unwrap().0
+        );
+    }
+
+    #[test]
+    fn export_changes_remap_hidden_slots_without_changing_the_reading() {
+        let raw = "Speaker A: first\nSpeaker A:\nSpeaker A: last";
+        let lines: Arc<[Line]> = sidenote::core::parse_transcript(raw).into();
+        assert_eq!(lines.len(), 2);
+        let input = TranscriptInput {
+            id: "meeting".into(),
+            routed_revision: "".into(),
+            lines,
+            parts: Cow::Borrowed(&[]),
+            original: false,
+            filter: "".into(),
+            cited_line: None,
+        };
+        let mut cache = ParagraphCache::default();
+        let grouped = cache.prepare_with_export(None, Some(raw), input.clone());
+        let p = &grouped.paragraphs[0];
+        assert_eq!(p.text, "first last");
+        let (target, span) = p.source_spans().nth(1).unwrap();
+        assert_eq!(target.ordinal(), 2);
+        assert_eq!(&p.text[span], "last");
+        assert!(
+            SegmentSource::parse("meeting", None, raw)
+                .resolve(&target, "last")
+                .is_some()
+        );
+        assert!(Arc::ptr_eq(
+            &grouped,
+            &cache.prepare_with_export(None, Some(raw), input.clone())
+        ));
+        assert_eq!(cache.structural_builds, 1);
+
+        let changed = "Speaker A: first\nSpeaker A: last";
+        let fresh = cache.prepare_with_export(None, Some(changed), input.clone());
+        let (after, _) = fresh.paragraphs[0].source_spans().nth(1).unwrap();
+        assert_eq!(after.ordinal(), 1);
+        assert_ne!(target, after);
+        for raw in [Some("Speaker A: unrelated\nSpeaker A: last"), None] {
+            let unverified = cache.prepare_with_export(None, raw, input.clone());
+            assert_eq!(unverified.paragraphs[0].text, "first last");
+            assert!(unverified.paragraphs[0].source_spans().next().is_none());
+        }
+        let translated = "[00:00:01] You (Hindi, translated): hello";
+        let mut input = input;
+        input.lines = sidenote::core::parse_transcript(translated).into();
+        let reading = cache.prepare_with_export(None, Some(translated), input);
+        assert_eq!(reading.paragraphs[0].text, "hello");
+        assert!(reading.paragraphs[0].source_spans().next().is_none());
     }
 
     #[test]
