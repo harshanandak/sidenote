@@ -1129,8 +1129,9 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
             Cow::Borrowed(saved_parts.as_ref())
         }
     };
-    let prepared = s.meeting_ui.transcript.borrow_mut().prepare(
+    let prepared = s.meeting_ui.transcript.borrow_mut().prepare_with_export(
         m.routed.as_ref(),
+        m.device.is_none().then_some(m.transcript_raw.as_str()),
         paragraphs::TranscriptInput {
             id: Cow::Borrowed(&m.id),
             routed_revision: Cow::Borrowed(&m.routed_revision),
