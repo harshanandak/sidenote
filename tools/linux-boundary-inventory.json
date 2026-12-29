@@ -549,7 +549,7 @@
 
   "src/platform/user_runner.rs": "4b8c58b928f7731f10f4540f22f8356ccf3b220703978276b6bb5a9bc1b850b4",
 
-  "src/platform/windows.rs": "63b16d280bb459fa5fddf3b9414ced3005cda4dbeebf3842d1b03aa9a6da479f",
+  "src/platform/windows.rs": "0abe4a56b8958f55ffdd20d2f6bacd8a0a4d1e29abbbd063abac6d31552258e1",
 
   "src/platform/windows/job_process.rs": "ebd7b1e2b7c307999510b4f31bb07a57c42ca6c9992b3d976e94af079148f249",
 

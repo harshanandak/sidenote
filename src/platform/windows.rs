@@ -186,7 +186,12 @@ fn replace_open_file(
         }
     }
     // WRITE_THROUGH flushes rename metadata; sync_all (FlushFileBuffers) completes before success.
-    published.insert(source).sync_all()
+    let source = published.insert(source);
+    #[cfg(test)]
+    if let Some(code) = tests::FAILED_FLUSH.take() {
+        return Err(io::Error::from_raw_os_error(code));
+    }
+    source.sync_all()
 }
 fn move_file(from: &Path, to: &Path, flags: u32) -> io::Result<()> {
     let from = rename_path(from)?;
@@ -197,6 +202,10 @@ fn move_file(from: &Path, to: &Path, flags: u32) -> io::Result<()> {
         &to,
         flags,
         || {
+            #[cfg(test)]
+            if tests::FAILED_FLUSH.get().is_some() {
+                return Err(io::Error::from_raw_os_error(5));
+            }
             if unsafe {
                 MoveFileExW(
                     wide(from.as_os_str()).as_ptr(),
@@ -532,8 +541,15 @@ pub fn open_video_file(file: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
     use std::fs;
     use std::io::Read;
+
+    thread_local! {
+        /// The error code for this thread's next flush after a rename through the open handle.
+        /// While it is set, MoveFileExW is refused with access denied, so the rename is reached.
+        pub(super) static FAILED_FLUSH: Cell<Option<i32>> = const { Cell::new(None) };
+    }
 
     #[test]
     fn powershell_children_drop_the_inherited_module_path() {
@@ -630,6 +646,47 @@ mod tests {
         assert!(!from.exists());
         replace_open_file(&from, &to, &mut published).unwrap();
         assert_eq!(fs::read(to).unwrap(), b"synthetic publication");
+    }
+
+    #[test]
+    fn a_failed_flush_after_the_rename_reports_the_file_as_written() {
+        let root = tempfile::tempdir().unwrap();
+        let from = root.path().join("source.tmp");
+        let to = root.path().join("target.json");
+        fs::write(&from, b"new").unwrap();
+        fs::write(&to, b"old").unwrap();
+        let code = windows_sys::Win32::Foundation::ERROR_IO_DEVICE as i32;
+        FAILED_FLUSH.set(Some(code));
+        let error = replace_file(&from, &to).unwrap_err();
+        assert!(FAILED_FLUSH.take().is_none());
+        assert_eq!(fs::read(&to).unwrap(), b"new");
+        assert!(!from.exists());
+        assert!(crate::core::store_io::is_written_not_durable(&error));
+        let original = std::error::Error::source(&error)
+            .and_then(|source| source.downcast_ref::<io::Error>())
+            .unwrap();
+        assert_eq!(original.raw_os_error(), Some(code));
+        assert_eq!(error.kind(), original.kind());
+    }
+
+    #[test]
+    fn a_refused_replacement_keeps_the_old_file_and_is_not_reported_as_written() {
+        let root = tempfile::tempdir().unwrap();
+        let from = root.path().join("source.tmp");
+        let to = root.path().join("target.json");
+        fs::write(&from, b"new").unwrap();
+        fs::write(&to, b"old").unwrap();
+        let writable = fs::metadata(&to).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&to, read_only).unwrap();
+        let result = replace_file(&from, &to);
+        fs::set_permissions(&to, writable).unwrap();
+        let error = result.unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(5));
+        assert!(!crate::core::store_io::is_written_not_durable(&error));
+        assert_eq!(fs::read(&to).unwrap(), b"old");
+        assert_eq!(fs::read(&from).unwrap(), b"new");
     }
 
     #[test]
