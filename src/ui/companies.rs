@@ -2920,6 +2920,8 @@ mod tests {
         );
     }
 
+    /// Applying a refresh saves a launch snapshot from a worker, which creates the state folder
+    /// when it is missing. The worker must finish before the saved folder moves back.
     fn assert_catalog_retry(company: Option<&str>) {
         let root = tempfile::tempdir().unwrap();
         let catalog = root.path().join("state");
@@ -2948,6 +2950,7 @@ mod tests {
         assert!(shows(&rt, "Could not read companies"));
         assert!(!shows(&rt, "No companies yet"));
 
+        rt.update(|s, _| s.launch_writer.finish());
         fs::remove_file(&catalog).unwrap();
         fs::rename(&saved, &catalog).unwrap();
         tap(&mut rt, "company-read-retry");
