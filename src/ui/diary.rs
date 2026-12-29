@@ -913,6 +913,17 @@ impl State {
     }
 
     pub(super) fn open_task_by_identity(&mut self, id: &str, stable: &str, index: usize) {
+        if let Err(reason) = self.try_open_task_by_identity(id, stable, index) {
+            self.check.notice = Some(reason.into());
+        }
+    }
+
+    pub(super) fn try_open_task_by_identity(
+        &mut self,
+        id: &str,
+        stable: &str,
+        index: usize,
+    ) -> Result<(), &'static str> {
         let matches: Vec<_> = self
             .tasks
             .all
@@ -928,15 +939,11 @@ impl State {
             .cloned()
             .collect();
         if matches.len() != 1 {
-            self.check.notice =
-                Some("Source unavailable. Open Tasks to browse current work.".into());
-            return;
+            return Err("Source unavailable. Open Tasks to browse current work.");
         }
         let t = matches.into_iter().next().unwrap();
         if !self.leave_panel() {
-            self.check.notice =
-                Some("Your task draft is kept. Save or cancel it in Tasks first.".into());
-            return;
+            return Err("Your task draft is kept. Save or cancel it in Tasks first.");
         }
         if self.on_check() && !self.check.report_open {
             self.remember_diary();
@@ -956,6 +963,7 @@ impl State {
         self.tasks.diary_filter = None;
         self.tasks.diary_label = None;
         self.open_task(&t.meeting_id, t.index);
+        Ok(())
     }
 
     /// The day picker: show enough days to reach it, then scroll to its entry.
