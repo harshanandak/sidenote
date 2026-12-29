@@ -1065,7 +1065,11 @@ pub(in crate::ui) fn summary_banners(s: &State, p: Palette) -> El {
             c = c.child(
                 super::widgets::banner(
                     "Last summary problem",
-                    super::notes_status::message(job, settings.helper),
+                    super::notes_status::message(
+                        job,
+                        settings.helper,
+                        super::notes_status::saved_words(s, id, None),
+                    ),
                     super::widgets::BannerKind::Problem,
                     p,
                 )

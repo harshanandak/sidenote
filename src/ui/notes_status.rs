@@ -76,18 +76,24 @@ pub(in crate::ui) fn edits_need_confirm(job: &Job) -> bool {
     job.state == JobState::NeedsClick && job.message == core::notes::queue::EDITS_NEED_CONFIRM
 }
 
-fn summary_message(job: &Job, selected: Option<Helper>) -> String {
+fn summary_message(job: &Job, selected: Option<Helper>, saved: bool) -> String {
+    let suffix = if saved {
+        format!(" {TRANSCRIPT_SAVED}")
+    } else {
+        String::new()
+    };
     let helper = job.helper.or(selected);
     let name = helper.map(Helper::name).unwrap_or("The summary tool");
     match &job.state {
-        JobState::NoHelper => "Choose Claude Code in Settings, then press Write summary.".into(),
+        JobState::NoHelper => format!("Choose Claude Code in Settings, then press Write summary.{suffix}"),
         JobState::NeedsClick if edits_need_confirm(job) => "You edited this summary. Write the notes again if you want to replace it.".into(),
-        JobState::NeedsClick => "Generate notes when you are ready. Your transcript is saved.".into(),
+        JobState::NeedsClick => format!("Generate notes when you are ready.{suffix}"),
         JobState::Queued if job.waiting_for_transcript() => "Waiting for the transcript before writing the summary.".into(),
         JobState::Queued => "Summary queued.".into(),
         JobState::Running => running_message(job.updated_at),
-        JobState::HelperUnavailableOnLinux => core::notes::LINUX_HELPER_UNAVAILABLE.into(),
-        JobState::HelperMissing => format!("{name} was not found on this PC. Install {name}, then choose it in Settings. Your transcript is saved."),
+        JobState::HelperUnavailableOnLinux if saved => core::notes::LINUX_HELPER_UNAVAILABLE.into(),
+        JobState::HelperUnavailableOnLinux => "Meeting summary agents are not available on Linux yet.".into(),
+        JobState::HelperMissing => format!("{name} was not found on this PC. Install {name}, then choose it in Settings.{suffix}"),
         JobState::InputBlocked => "Restore the original notes receipt, prepared transcript, or recording state files and give Sidenote read access. Your saved notes are kept.".into(),
         JobState::BackendError { .. } if job.transcript_unavailable() => job.recording_reason().unwrap_or_default().into(),
         JobState::BackendError { next_try_ms, .. } => {
@@ -102,17 +108,17 @@ fn summary_message(job: &Job, selected: Option<Helper>) -> String {
                 "The summary tool did not finish. In Settings, choose a summary tool and sign in to it.".into()
             };
             let retry = next_try_ms.and_then(chrono::DateTime::from_timestamp_millis).map(|t| format!(" Sidenote tries again at {}.", t.with_timezone(&chrono::Local).format("%H:%M"))).unwrap_or_else(|| " Press Try again when you are ready.".into());
-            format!("{guidance}{retry} {TRANSCRIPT_SAVED}")
+            format!("{guidance}{retry}{suffix}")
         }
-        JobState::HelperLimit { .. } => format!("{name} has hit its usage limit. Your transcript is saved."),
-        JobState::HelperAuth { .. } => format!("{name} needs you to sign in again. Your transcript is saved."),
-        JobState::TimedOut => format!("{name} took more than 15 minutes and was stopped. Try again in a few minutes. Your transcript is saved."),
-        JobState::BadOutput => format!("{name} replied, but Sidenote could not turn the reply into a summary. Try again. If it keeps happening, press Open instructions to review or reset them. Your transcript is saved."),
+        JobState::HelperLimit { .. } => format!("{name} has hit its usage limit.{suffix}"),
+        JobState::HelperAuth { .. } => format!("{name} needs you to sign in again.{suffix}"),
+        JobState::TimedOut => format!("{name} took more than 15 minutes and was stopped. Try again in a few minutes.{suffix}"),
+        JobState::BadOutput => format!("{name} replied, but Sidenote could not turn the reply into a summary. Try again. If it keeps happening, press Open instructions to review or reset them.{suffix}"),
         JobState::Done { fallback: true, .. } => "This summary used the default instructions because your own instructions did not work. Edit your instructions before trying again.".into(),
         JobState::Done { .. } => String::new(),
         JobState::TooLong { minutes } => {
             let length = if minutes % 60 == 0 { format!("{} hours", minutes / 60) } else { format!("{} hours {} minutes", minutes / 60, minutes % 60) };
-            format!("This meeting ran {length}. Summaries can cover the first 4 hours. Use the button below to summarise the first 4 hours. Your transcript is saved.")
+            format!("This meeting ran {length}. Summaries can cover the first 4 hours. Use the button below to summarise the first 4 hours.{suffix}")
         },
         JobState::ContextTooLong { typed_notes, glossary } => {
             let input = match (typed_notes, glossary) {
@@ -120,7 +126,7 @@ fn summary_message(job: &Job, selected: Option<Helper>) -> String {
                 (true, false) => "Typed notes are",
                 _ => "The glossary is",
             };
-            format!("{input} over the 16,000 character limit. Shorten the input, then press Try again. Your transcript is saved.")
+            format!("{input} over the 16,000 character limit. Shorten the input, then press Try again.{suffix}")
         }
         JobState::Empty => "Sidenote heard no speech in this meeting, so there is nothing to summarise.".into(),
     }
@@ -134,8 +140,8 @@ fn engine_message(job: &Job) -> String {
         .join(" ")
 }
 
-pub fn message(job: &Job, selected: Option<Helper>) -> String {
-    let standard = summary_message(job, selected);
+pub fn message(job: &Job, selected: Option<Helper>, saved: bool) -> String {
+    let standard = summary_message(job, selected, saved);
     let routing = engine_message(job);
     if routing.is_empty() {
         standard
@@ -150,6 +156,7 @@ pub fn visible_copy(
     job: &Job,
     selected: Option<Helper>,
     dismissed: bool,
+    saved: bool,
 ) -> Option<(&'static str, String)> {
     if let JobState::Done {
         fallback,
@@ -172,7 +179,7 @@ pub fn visible_copy(
                 .then(|| ("Summary used original text", translation.into()));
         }
     }
-    Some((job_label(job), summary_message(job, selected)))
+    Some((job_label(job), summary_message(job, selected, saved)))
 }
 
 fn task_error_label(retry: bool) -> &'static str {
@@ -337,7 +344,7 @@ fn meeting_phase(s: &State, m: &Meeting) -> Phase {
 
 pub fn list_label(job: &Job) -> Option<&'static str> {
     match job.state {
-        JobState::Done { .. } => visible_copy(job, None, false).map(|(title, _)| title),
+        JobState::Done { .. } => visible_copy(job, None, false, false).map(|(title, _)| title),
         JobState::BackendError { next_try_ms, .. } if job.request == Some(Request::RedoTasks) => {
             Some(task_error_label(next_try_ms.is_some()))
         }
@@ -569,6 +576,12 @@ pub fn banner_for(s: &State, id: &str, job: &Job, p: Palette) -> Option<El> {
     banner_with(s, id, job, p, None)
 }
 
+pub(super) fn saved_words(s: &State, id: &str, meeting: Option<&Meeting>) -> bool {
+    let has_lines = |m: &Meeting| m.id == id && m.device.is_none() && !m.lines.is_empty();
+    meeting.map_or_else(|| s.meetings.iter().any(has_lines), has_lines)
+        || matches!(&s.transcribe.status, Some((checked, status)) if checked == id && status.saved_words)
+}
+
 fn banner_with(
     s: &State,
     id: &str,
@@ -582,7 +595,8 @@ fn banner_with(
         .as_ref()
         .and_then(|n| n.effective_helper());
     let dismissed = s.ai_notes.dismissed.contains(id);
-    let (title, copy) = if let Some(m) = meeting {
+    let saved = saved_words(s, id, meeting);
+    let (title, copy) = if meeting.is_some() {
         if matches!(job.state, JobState::Done { .. })
             && (dismissed
                 || matches!(
@@ -600,17 +614,9 @@ fn banner_with(
         } else {
             job_label(job)
         };
-        let mut copy = summary_message(job, selected);
-        if job.state == JobState::NoHelper
-            && (!m.lines.is_empty()
-                || matches!(&s.transcribe.status, Some((id, status)) if id == &m.id && status.saved_words))
-        {
-            copy.push(' ');
-            copy.push_str(TRANSCRIPT_SAVED);
-        }
-        (title, copy)
+        (title, summary_message(job, selected, saved))
     } else {
-        visible_copy(job, selected, dismissed)?
+        visible_copy(job, selected, dismissed, saved)?
     };
     let show_engine = meeting.is_none();
     if show_engine
@@ -632,7 +638,7 @@ fn banner_with(
         }
         if matches!(job.state, JobState::Done { fallback: true, .. }) {
             items = items
-                .child(roles::SMALL.wrap(summary_message(job, selected), p.soft))
+                .child(roles::SMALL.wrap(summary_message(job, selected, saved), p.soft))
                 .child(edit_button(p).self_start());
         }
         return Some(items);
@@ -906,7 +912,7 @@ mod tests {
         }
         let job = core::notes::status_record(root, ID).unwrap();
         assert_eq!(list_label(&job), Some("Notes files need attention"));
-        assert!(message(&job, None).contains("Restore the original notes receipt"));
+        assert!(message(&job, None, true).contains("Restore the original notes receipt"));
         let mut state = State::new();
         state.ai_notes.jobs.insert(ID.into(), job);
         let view = |s: &State, _: &mut rune::Cx<State>| {
@@ -1013,7 +1019,7 @@ mod tests {
         ));
         assert_eq!(job.helper, Some(Helper::Claude));
         let (label, text) =
-            visible_copy(&job, None, false).expect("translation refusal must stay visible");
+            visible_copy(&job, None, false, true).expect("translation refusal must stay visible");
         assert_eq!(label, "Summary used original text");
         assert!(text.contains("provider is not qualified"));
         assert!(!text.contains("default instructions"));
@@ -1052,7 +1058,7 @@ mod tests {
                 }
             ));
             let (label, text) =
-                visible_copy(job, None, false).expect("routing warning must remain visible");
+                visible_copy(job, None, false, true).expect("routing warning must remain visible");
             assert_eq!(label, "Summary used the recorder's transcript");
             assert!(text.contains(reason), "{case}: {text}");
             assert!(!text.contains("default instructions"));
@@ -1084,7 +1090,7 @@ mod tests {
             });
             std::fs::write(jobs.join(format!("{id}.json")), record.to_string()).unwrap();
             let job = core::notes::status_record(root.path(), id).unwrap();
-            let (shown_title, copy) = visible_copy(&job, None, false).unwrap();
+            let (shown_title, copy) = visible_copy(&job, None, false, true).unwrap();
             assert_eq!(shown_title, title);
             assert!(copy.contains(detail), "{copy}");
             assert_eq!(copy.contains("models are not installed"), !failed);
@@ -1108,7 +1114,7 @@ mod tests {
         });
         std::fs::write(jobs.join(format!("{ID}.json")), record.to_string()).unwrap();
         let job = core::notes::status_record(root.path(), ID).unwrap();
-        let (engine, defaults) = (engine_message(&job), summary_message(&job, None));
+        let (engine, defaults) = (engine_message(&job), summary_message(&job, None, true));
         assert!(engine.contains("models are not installed"), "{engine}");
         let mut state = State::new();
         state.ai_notes.jobs.insert(ID.into(), job);
@@ -1205,7 +1211,7 @@ mod tests {
             ..Job::queued()
         };
         assert!(is_failure(&job.state));
-        assert!(message(&job, None).contains("not available on Linux yet"));
+        assert!(message(&job, None, true).contains("not available on Linux yet"));
         assert_eq!(label(&job.state), "Summaries not available on Linux yet");
     }
     #[test]
@@ -1218,7 +1224,7 @@ mod tests {
         };
         assert_eq!(job.retry_request(), Request::FirstPart);
         assert_eq!(
-            message(&job, None),
+            message(&job, None, true),
             "Claude Code has hit its usage limit. Your transcript is saved."
         );
         assert!(can_use_codex(&job, &[(Helper::Codex, true)]));
@@ -1260,7 +1266,7 @@ mod tests {
             .unwrap();
             assert_eq!(job.transcript_unavailable(), unavailable, "{reason}");
             assert_eq!(job.retry_request(), Request::MakeNotes);
-            assert_eq!(message(&job, None) == reason, unavailable, "{reason}");
+            assert_eq!(message(&job, None, true) == reason, unavailable, "{reason}");
             let mut state = State::new();
             state.ai_notes.jobs.insert(ID.into(), job);
             state.ai_notes.details.insert(ID.into());
@@ -1305,7 +1311,7 @@ mod tests {
             updated_at: chrono::Utc::now().timestamp_millis(),
             ..Job::queued()
         };
-        assert!(!message(&job, None).contains("Codex"));
+        assert!(!message(&job, None, true).contains("Codex"));
     }
     #[test]
     fn meetings_that_previously_needed_setup_offer_a_manual_request_after_setup() {
@@ -1314,6 +1320,21 @@ mod tests {
         assert_eq!(after_setup(job.state, true), JobState::NeedsClick);
         assert_eq!(after_setup(JobState::Empty, true), JobState::Empty);
         assert_eq!(after_setup(JobState::Running, true), JobState::Running);
+    }
+
+    #[test]
+    fn edit_confirmation_does_not_depend_on_transcript_availability() {
+        let job = Job {
+            state: JobState::NeedsClick,
+            message: core::notes::queue::EDITS_NEED_CONFIRM.into(),
+            ..Job::queued()
+        };
+        for saved in [false, true] {
+            assert_eq!(
+                summary_message(&job, None, saved),
+                "You edited this summary. Write the notes again if you want to replace it."
+            );
+        }
     }
 
     #[test]
@@ -1338,6 +1359,16 @@ mod tests {
                     exit: None,
                 },
             ),
+            ("linux", JobState::HelperUnavailableOnLinux),
+            ("limit", JobState::HelperLimit { exit: None }),
+            ("auth", JobState::HelperAuth { exit: None }),
+            (
+                "context",
+                JobState::ContextTooLong {
+                    typed_notes: true,
+                    glossary: false,
+                },
+            ),
             ("timeout", JobState::TimedOut),
             ("bad-output", JobState::BadOutput),
             (
@@ -1355,7 +1386,7 @@ mod tests {
                 helper: Some(Helper::Codex),
                 ..Job::queued()
             };
-            let text = message(&job, Some(Helper::Claude));
+            let text = message(&job, Some(Helper::Claude), true);
             assert!(!text.is_empty(), "{name}");
             assert!(!label(&job.state).is_empty());
             assert!(!text.contains('\u{2014}'));
@@ -1369,7 +1400,12 @@ mod tests {
             ) {
                 assert!(!text.contains("Claude Code"));
             }
-            if is_failure(&job.state) {
+            if is_failure(&job.state)
+                || matches!(job.state, JobState::NeedsClick | JobState::NoHelper)
+            {
+                let neutral = message(&job, Some(Helper::Claude), false);
+                assert!(!neutral.contains(TRANSCRIPT_SAVED), "{name}");
+                assert_eq!(text, format!("{neutral} {TRANSCRIPT_SAVED}"), "{name}");
                 assert!(text.contains("Your transcript is saved."), "{name}");
             }
         }
@@ -1388,12 +1424,12 @@ mod tests {
                 helper: None,
                 ..Job::queued()
             };
-            let text = summary_message(&job, None);
+            let text = summary_message(&job, None, true);
             assert!(text.starts_with("The summary tool did not finish. In Settings, choose a summary tool and sign in to it."));
             assert!(!text.contains("terminal") && !text.contains("your agent"));
             assert!(text.contains(retry) && text.ends_with(TRANSCRIPT_SAVED));
             for (helper, command) in [(Helper::Claude, "claude"), (Helper::Codex, "codex")] {
-                let text = summary_message(&job, Some(helper));
+                let text = summary_message(&job, Some(helper), true);
                 assert!(text.contains(&format!("type {command}, and sign in.")));
             }
         }
@@ -1409,7 +1445,7 @@ mod tests {
             helper: Some(Helper::OpenCode),
             ..Job::queued()
         };
-        let text = message(&job, Some(Helper::Claude));
+        let text = message(&job, Some(Helper::Claude), true);
         assert!(text.contains("OpenCode did not finish"));
         assert!(!text.contains("exit code"));
         assert!(text.contains("type opencode"));
@@ -1419,7 +1455,7 @@ mod tests {
             next_try_ms: Some(1794305400000),
             exit: None,
         };
-        assert!(message(&job, None).contains("tries again at"));
+        assert!(message(&job, None, true).contains("tries again at"));
     }
     #[test]
     fn context_retry_preserves_first_part_and_task_requests() {
@@ -1444,7 +1480,7 @@ mod tests {
                 helper: Some(Helper::Claude),
                 ..Job::queued()
             };
-            let text = message(&job, None);
+            let text = message(&job, None, true);
             assert!(text.contains(name));
             assert!(text.contains("16,000"));
             assert!(text.contains("Try again"));
@@ -1482,7 +1518,7 @@ mod tests {
     fn job_state_ignores_untrusted_message_text() {
         let raw = r#"{"state":"backend_error","next_try_ms":null,"exit":1,"helper":"codex","message":"PRIVATE MEETING TEXT","updated_at":2}"#;
         let job: Job = serde_json::from_str(raw).unwrap();
-        assert!(!message(&job, None).contains("PRIVATE"));
+        assert!(!message(&job, None, true).contains("PRIVATE"));
         assert_eq!(job.helper, Some(Helper::Codex));
     }
 
@@ -1596,19 +1632,20 @@ mod tests {
     }
 
     #[test]
-    fn no_helper_banner_only_reassures_for_saved_words_in_this_meeting() {
+    fn banners_only_reassure_for_saved_words_in_this_meeting() {
         let _scope = crate::test_paths::scoped();
         const ID: &str = "1800000000000-3";
         fn view(s: &State, _: &mut rune::Cx<State>) -> El {
             let p = super::super::theme::palette(false);
-            meeting_banner(s, &s.meetings[0], p).unwrap().element
+            let target = s.meetings.iter().find(|m| m.id == ID).unwrap();
+            meeting_banner(s, target, p).unwrap().element
         }
         let job = Job {
             state: JobState::NoHelper,
             ..Job::queued()
         };
         let setup = "Choose Claude Code in Settings, then press Write summary.";
-        assert_eq!(summary_message(&job, None), setup);
+        assert_eq!(summary_message(&job, None, false), setup);
 
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path().join(ID);
@@ -1625,43 +1662,145 @@ mod tests {
         assert!(!meeting.lines.is_empty());
         let mut interrupted = empty.clone();
         interrupted.interrupted = true;
-        for (meeting, checked, stored, saved) in [
-            (&empty, None, false, false),
-            (&meeting, None, false, true),
-            (&interrupted, Some(ID), true, true),
-            (&empty, Some("other"), true, false),
-        ] {
-            let mut s = State::new();
-            s.selected = Some(ID.into());
-            s.ai_notes.settings = Some(core::notes::NotesSettings::default());
-            s.meetings = vec![meeting.clone()];
-            if stored {
-                s.ai_notes.jobs.insert(ID.into(), job.clone());
-            }
-            s.transcribe.status = checked.map(|id| {
-                (
-                    id.into(),
-                    core::retranscribe::TranscriptStatus {
-                        saved_words: true,
-                        ..Default::default()
-                    },
-                )
-            });
-            let mut rt = rune::Runtime::new(s, view, (480.0, 240.0), rune::Env::default());
-            rt.frame(0.0);
+        fn live(s: &State, _: &mut rune::Cx<State>) -> El {
+            banner_for(
+                s,
+                ID,
+                &s.ai_notes.jobs[ID],
+                super::super::theme::palette(false),
+            )
+            .unwrap()
+        }
+        fn settings(s: &State, _: &mut rune::Cx<State>) -> El {
+            super::super::ai_notes::summary_banners(s, super::super::theme::palette(false))
+        }
+        fn check(rt: &rune::Runtime<State>, expected: &str, saved: bool) {
             let text = rt
                 .elements()
                 .into_iter()
                 .filter_map(|e| e.text)
                 .collect::<Vec<_>>()
                 .join(" ");
-            assert!(text.contains(setup), "{text}");
+            assert!(text.contains(expected), "{text}");
             assert_eq!(
                 text.matches(TRANSCRIPT_SAVED).count(),
                 usize::from(saved),
                 "{text}"
             );
-            assert!(rt.find("notes-state-setup").is_some());
+        }
+        for (meeting, checked, stored, saved) in [
+            (&empty, None, false, false),
+            (&meeting, None, false, true),
+            (&empty, None, true, false),
+            (&meeting, None, true, true),
+            (&interrupted, Some("other"), true, false),
+            (&interrupted, Some(ID), true, true),
+            (&empty, Some("other"), true, false),
+        ] {
+            for (state, expected) in [
+                (JobState::NoHelper, setup),
+                (JobState::NeedsClick, "Generate notes when you are ready."),
+            ] {
+                let mut s = State::new();
+                s.selected = Some(ID.into());
+                s.ai_notes.settings = Some(core::notes::NotesSettings {
+                    helper: (state == JobState::NeedsClick).then_some(Helper::Claude),
+                    enabled_at_ms: Some(1),
+                    ..Default::default()
+                });
+                s.meetings = vec![meeting.clone()];
+                if stored {
+                    s.ai_notes.jobs.insert(
+                        ID.into(),
+                        Job {
+                            state: state.clone(),
+                            ..job.clone()
+                        },
+                    );
+                }
+                s.transcribe.status = checked.map(|id| {
+                    (
+                        id.into(),
+                        core::retranscribe::TranscriptStatus {
+                            saved_words: true,
+                            ..Default::default()
+                        },
+                    )
+                });
+                if meeting.interrupted && checked != Some(ID) {
+                    assert!(
+                        meeting_banner(&s, meeting, super::super::theme::palette(false)).is_none()
+                    );
+                    continue;
+                }
+                let mut rt = rune::Runtime::new(s, view, (480.0, 240.0), rune::Env::default());
+                rt.frame(0.0);
+                check(&rt, expected, saved);
+                assert_eq!(
+                    rt.find("notes-state-setup").is_some(),
+                    state == JobState::NoHelper
+                );
+            }
+        }
+        for (target, other, saved) in [(&empty, &meeting, false), (&meeting, &empty, true)] {
+            for (state, expected) in [
+                (JobState::HelperMissing, "was not found on this PC"),
+                (
+                    JobState::BackendError {
+                        next_try_ms: None,
+                        exit: None,
+                    },
+                    "did not finish",
+                ),
+            ] {
+                for render in [
+                    view as fn(&State, &mut rune::Cx<State>) -> El,
+                    live,
+                    settings,
+                ] {
+                    let mut s = State::new();
+                    let mut selected = other.clone();
+                    selected.id = "other".into();
+                    s.selected = Some(selected.id.clone());
+                    s.meetings = vec![selected, target.clone()];
+                    s.ai_notes.settings = Some(core::notes::NotesSettings::default());
+                    s.ai_notes.jobs.insert(
+                        ID.into(),
+                        Job {
+                            state: state.clone(),
+                            ..job.clone()
+                        },
+                    );
+                    let mut rt =
+                        rune::Runtime::new(s, render, (520.0, 600.0), rune::Env::default());
+                    rt.frame(0.0);
+                    if let Some(details) = rt
+                        .elements()
+                        .into_iter()
+                        .find(|e| e.key.as_deref() == Some("notes-error-details"))
+                    {
+                        assert!(
+                            !rt.elements()
+                                .iter()
+                                .any(|e| e.text.as_deref().is_some_and(|t| t.contains(expected)))
+                        );
+                        let [x, y, w, h] = details.rect;
+                        rt.pointer_move(x + w / 2., y + h / 2.);
+                        rt.pointer_down(x + w / 2., y + h / 2.);
+                        rt.pointer_up(x + w / 2., y + h / 2.);
+                        rt.frame(1.0 / 60.0);
+                        assert!(rt.state.ai_notes.details.contains(ID));
+                        assert!(rt.find("notes-state-retry").is_some());
+                    } else {
+                        assert!(
+                            rt.elements()
+                                .iter()
+                                .any(|e| e.text.as_deref() == Some("Last summary problem"))
+                        );
+                    }
+                    check(&rt, expected, saved);
+                }
+            }
         }
     }
 
