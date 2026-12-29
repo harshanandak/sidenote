@@ -1245,17 +1245,28 @@ fn check_engine_locks_free(
 fn try_cancel_active_notes(
     state: &Path,
     ids: &std::collections::BTreeSet<String>,
+    observed_any: &mut bool,
+    completed_any: &mut bool,
 ) -> Result<bool, super::meeting_delete::DeleteError> {
     use super::failure::AtStage;
     use super::meeting_delete::DeleteStage::JobState;
-    let mut cancelled = false;
+    let mut transient = false;
     for part_id in ids {
-        if let Some(active) = super::notes::attempt::active(state, part_id).staged(JobState)? {
-            let _ = super::notes::attempt::request_cancel(state, &active).staged(JobState)?;
-            cancelled = true;
+        let probe = super::notes::attempt::active(state, part_id).and_then(|active| {
+            if let Some(active) = active {
+                *observed_any = true;
+                super::notes::attempt::request_cancel(state, &active)?;
+                *completed_any = true;
+            }
+            Ok(())
+        });
+        match probe.staged(JobState) {
+            Ok(()) => {}
+            Err(e) if e.source.kind() == io::ErrorKind::WouldBlock => transient = true,
+            Err(e) => return Err(e.into()),
         }
     }
-    Ok(cancelled)
+    Ok(transient)
 }
 
 #[cfg(test)]
@@ -1325,7 +1336,8 @@ fn recycle_meeting_with_wait(
     let settle = super::settle::Store::new(state.to_owned(), meetings.to_owned());
     let cancel_deadline = std::time::Instant::now() + cancel_wait;
     let lock_deadline = std::time::Instant::now() + notes_lock_wait;
-    let mut cancelled_any = false;
+    let mut observed_any = false;
+    let mut completed_any = false;
     loop {
         let mut claims = (None, None, None);
         *refusal = None;
@@ -1391,12 +1403,14 @@ fn recycle_meeting_with_wait(
                 *refusal = Some(state_refusal);
                 return Err(DeleteError::Refused(state_refusal.0));
             }
-            if try_cancel_active_notes(state, &ids)? {
-                cancelled_any = true;
-            }
-            if cancelled_any {
+            let transient =
+                try_cancel_active_notes(state, &ids, &mut observed_any, &mut completed_any)?;
+            if observed_any || transient {
                 if std::time::Instant::now() >= cancel_deadline {
-                    *refusal = Some((Eligibility::Processing, "notes_stopping_timeout", "target"));
+                    if completed_any {
+                        *refusal =
+                            Some((Eligibility::Processing, "notes_stopping_timeout", "target"));
+                    }
                     return result;
                 }
                 std::thread::park_timeout(std::time::Duration::from_millis(20));
@@ -2924,6 +2938,229 @@ mod recycle_tests {
             fs::read(source.join("transcript.ndjson")).unwrap(),
             b"hello"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    mod cancel_read_races {
+        use super::*;
+        use crate::core::{
+            meeting_delete::claim_write, meeting_router::inputs::AFTER_FILE_READ, notes::queue,
+        };
+        use std::{cell::RefCell, time::Duration};
+
+        const ID: &str = "100-1";
+
+        struct JobRead {
+            path: PathBuf,
+            selected: Option<usize>,
+            reads: usize,
+            touches: usize,
+        }
+
+        thread_local! {
+            static JOB: RefCell<Option<JobRead>> = const { RefCell::new(None) };
+        }
+
+        struct Hook;
+
+        impl Hook {
+            fn install(path: PathBuf, selected: Option<usize>) -> Self {
+                JOB.replace(Some(JobRead {
+                    path,
+                    selected,
+                    reads: 0,
+                    touches: 0,
+                }));
+                AFTER_FILE_READ.set(Some(Self::after_read));
+                Self
+            }
+
+            fn after_read(path: &Path) {
+                JOB.with_borrow_mut(|job| {
+                    let job = job.as_mut().unwrap();
+                    if path == job.path {
+                        job.reads += 1;
+                        if job.selected.is_none_or(|hit| hit == job.reads) {
+                            let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+                            let modified = file.metadata().unwrap().modified().unwrap();
+                            file.set_modified(modified + Duration::from_secs(2))
+                                .unwrap();
+                            job.touches += 1;
+                        }
+                    }
+                });
+                AFTER_FILE_READ.set(Some(Self::after_read));
+            }
+
+            fn touches(&self) -> usize {
+                JOB.with_borrow(|job| job.as_ref().unwrap().touches)
+            }
+        }
+
+        impl Drop for Hook {
+            fn drop(&mut self) {
+                AFTER_FILE_READ.set(None);
+                JOB.take();
+            }
+        }
+
+        struct Fixture {
+            _temp: tempfile::TempDir,
+            state: PathBuf,
+            meetings: PathBuf,
+            job: PathBuf,
+            claim: Option<MeetingClaim>,
+        }
+
+        impl Fixture {
+            fn new() -> Self {
+                let temp = tempfile::tempdir().unwrap();
+                let state = temp.path().join("state");
+                let meetings = temp.path().join("meetings");
+                let source = meetings.join(ID);
+                fs::create_dir_all(&source).unwrap();
+                fs::create_dir_all(state.join("local/notes-jobs")).unwrap();
+                fs::write(source.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
+                fs::write(source.join("transcript.ndjson"), b"keep").unwrap();
+                let job = queue::job_path(&state, ID);
+                let claim = Some(claim_write(&state, ID).unwrap().unwrap());
+                Self {
+                    _temp: temp,
+                    state,
+                    meetings,
+                    job,
+                    claim,
+                }
+            }
+
+            fn recycle(
+                &mut self,
+                wait: Duration,
+                mut on_pass: impl FnMut(usize, &mut Option<MeetingClaim>),
+            ) -> Result<String, DeleteError> {
+                let mut passes = 0;
+                let mut refusal = None;
+                let result = recycle_meeting_with_wait(
+                    &self.state,
+                    &self.meetings,
+                    (ID, "Notes".into()),
+                    false,
+                    &std::sync::Mutex::new(()),
+                    || {
+                        passes += 1;
+                        on_pass(passes, &mut self.claim);
+                        Some(serde_json::json!({"protocol":6,"meeting_state":"idle"}))
+                    },
+                    &mut refusal,
+                    wait,
+                    Duration::ZERO,
+                );
+                assert_eq!(refusal, None);
+                if result.is_err() {
+                    let transcript = self.meetings.join(ID).join("transcript.ndjson");
+                    assert_eq!(fs::metadata(transcript).unwrap().len(), 4);
+                    assert!(
+                        !crate::core::meeting_delete::suppressed_ids(&self.state)
+                            .unwrap()
+                            .contains(ID)
+                    );
+                }
+                result
+            }
+        }
+
+        fn recover(hit: usize) {
+            let mut fixture = Fixture::new();
+            let state = fixture.state.clone();
+            let identity = queue::test_active_attempt(&state, ID).unwrap();
+            let mut lock = Some(MeetingClaim::lock(&fixture.job.with_extension("lock")).unwrap());
+            let hook = Hook::install(fixture.job.clone(), Some(hit));
+            fixture
+                .recycle(Duration::from_secs(5), |pass, claim| {
+                    if pass == 2 {
+                        assert_eq!(hook.touches(), 1);
+                        assert_eq!(identity.cancelled(&state).unwrap(), hit == 3);
+                        if hit == 3 {
+                            drop(lock.take());
+                        }
+                    }
+                    if pass == 3 {
+                        assert!(identity.cancelled(&state).unwrap());
+                        drop(lock.take());
+                        drop(claim.take());
+                    }
+                })
+                .unwrap();
+            assert_eq!(hook.touches(), 1);
+            assert!(fixture.claim.is_none());
+        }
+
+        #[test]
+        fn retries_discovery_and_signals_the_attempt() {
+            recover(1);
+        }
+
+        #[test]
+        fn waits_for_writer_after_post_signal_race_and_inactive_probe() {
+            recover(3);
+        }
+
+        #[test]
+        fn persistent_discovery_race_returns_busy_without_stopping_refusal() {
+            let mut fixture = Fixture::new();
+            let identity = queue::test_active_attempt(&fixture.state, ID).unwrap();
+            let _lock = MeetingClaim::lock(&fixture.job.with_extension("lock")).unwrap();
+            let before = fs::metadata(&fixture.job).unwrap();
+            let hook = Hook::install(fixture.job.clone(), None);
+            let wait = Duration::from_millis(150);
+            let started = std::time::Instant::now();
+            let result = fixture.recycle(wait, |_, _| {});
+            assert!(started.elapsed() >= wait);
+            assert!(
+                matches!(result, Err(DeleteError::RefusedBusy(e)) if matches!(e.stage, DeleteStage::WriterClaims))
+            );
+            assert!(hook.touches() >= 2);
+            assert!(!identity.cancelled(&fixture.state).unwrap());
+            drop(hook);
+            let after = fs::metadata(&fixture.job).unwrap();
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!((before.ino(), before.len()), (after.ino(), after.len()));
+            assert_eq!(
+                crate::core::notes::attempt::active(&fixture.state, ID).unwrap(),
+                Some(identity)
+            );
+        }
+
+        #[test]
+        fn absent_after_uncertain_discovery_does_not_wait_on_unrelated_writer() {
+            let mut fixture = Fixture::new();
+            queue::test_active_attempt(&fixture.state, ID).unwrap();
+            let job = fixture.job.clone();
+            let hook = Hook::install(job.clone(), Some(1));
+            let mut passes = 0;
+            let result = fixture.recycle(Duration::from_secs(5), |pass, _| {
+                passes = pass;
+                assert!(pass <= 2);
+                if pass == 2 {
+                    fs::remove_file(&job).unwrap();
+                }
+            });
+            assert!(
+                matches!(result, Err(DeleteError::RefusedBusy(e)) if matches!(e.stage, DeleteStage::WriterClaims))
+            );
+            assert_eq!(passes, 2);
+            assert_eq!(hook.touches(), 1);
+        }
+
+        #[test]
+        fn malformed_job_is_a_hard_job_state_failure() {
+            let mut fixture = Fixture::new();
+            fs::write(&fixture.job, b"!").unwrap();
+            let result = fixture.recycle(Duration::from_secs(5), |pass, _| assert_eq!(pass, 1));
+            assert!(
+                matches!(result, Err(DeleteError::Failed(e)) if matches!(e.stage, DeleteStage::JobState) && e.source.kind() == io::ErrorKind::InvalidData)
+            );
+        }
     }
 
     #[test]
