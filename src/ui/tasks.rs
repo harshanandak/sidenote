@@ -7887,48 +7887,62 @@ mod tests {
     }
 
     #[test]
-    fn tasks_toolbar_menus_align_and_share_32px_rows_at_1280() {
-        let mut rt = tasks_page();
-        rt.set_viewport((1280.0, 900.0), 1.0);
-        rt.update(|s, _| {
-            s.sidebar_sized.set(true);
-            s.sidebar_open.set(true);
-            seed_manual_tasks(&mut s.tasks, &[("open", false)]);
-        });
-        rt.settle_all();
-        rt.frame(0.0);
+    fn tasks_toolbar_menus_align_and_share_32px_rows() {
+        for (width, height) in [(1280.0, 900.0), (390.0, 844.0)] {
+            let mut rt = tasks_page();
+            rt.set_viewport((width, height), 1.0);
+            rt.update(|s, _| {
+                s.sidebar_sized.set(true);
+                s.sidebar_open.set(width > 820.0);
+                seed_manual_tasks(&mut s.tasks, &[("open", false)]);
+            });
+            rt.settle_all();
+            rt.frame(0.0);
 
-        tap_task_control(&mut rt, "task-status-filter");
-        rt.settle_all();
-        rt.frame(0.0);
-        let trigger = task_element(&rt, "task-status-filter");
-        let status = rt
-            .presented("tasks-status-menu-menu")
-            .expect("status menu")
-            .0;
-        assert!(
-            status[0] >= trigger.rect[0] - 1.0,
-            "status menu hangs left of its trigger: {status:?} vs {:?}",
-            trigger.rect
-        );
-        assert_eq!(task_element(&rt, "tasks-status-menu-item0").rect[3], 32.0);
+            tap_task_control(&mut rt, "task-status-filter");
+            rt.settle_all();
+            rt.frame(0.0);
+            let trigger = task_element(&rt, "task-status-filter");
+            let status = rt
+                .presented("tasks-status-menu-menu")
+                .expect("status menu")
+                .0;
+            assert!(
+                status[0] >= trigger.rect[0] - 1.0,
+                "status menu hangs left of its trigger: {status:?} vs {:?}",
+                trigger.rect
+            );
+            assert!(
+                status[0] <= trigger.rect[0] + 1.0,
+                "status menu starts right of its trigger at {width}: {status:?} vs {:?}",
+                trigger.rect
+            );
+            assert!(
+                status[0] >= 0.0
+                    && status[1] >= 0.0
+                    && status[0] + status[2] <= width + 0.5
+                    && status[1] + status[3] <= height + 0.5,
+                "status menu outside {width}x{height}: {status:?}"
+            );
+            assert_eq!(task_element(&rt, "tasks-status-menu-item0").rect[3], 32.0);
 
-        rt.update(|s, _| s.tasks.close_menus());
-        rt.frame(0.0);
-        tap_task_control(&mut rt, "task-filters");
-        rt.settle_all();
-        rt.frame(0.0);
-        assert_eq!(task_element(&rt, "tasks-filter-person").rect[3], 32.0);
+            rt.update(|s, _| s.tasks.close_menus());
+            rt.frame(0.0);
+            tap_task_control(&mut rt, "task-filters");
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(task_element(&rt, "tasks-filter-person").rect[3], 32.0);
 
-        rt.update(|s, _| s.tasks.close_menus());
-        rt.frame(0.0);
-        tap_task_control(&mut rt, "task-grouping");
-        rt.settle_all();
-        rt.frame(0.0);
-        assert_eq!(
-            task_element(&rt, "task-group-choice-due-date").rect[3],
-            32.0
-        );
+            rt.update(|s, _| s.tasks.close_menus());
+            rt.frame(0.0);
+            tap_task_control(&mut rt, "task-grouping");
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(
+                task_element(&rt, "task-group-choice-due-date").rect[3],
+                32.0
+            );
+        }
     }
 
     #[test]
