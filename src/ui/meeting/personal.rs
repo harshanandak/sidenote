@@ -57,24 +57,26 @@ pub(super) fn action(s: &State, m: &Meeting, p: Palette) -> Option<El> {
         return None;
     }
     let folder = m.folder.clone();
-    Some(
-        button(
-            if m.notes.is_empty() {
-                "Add notes"
-            } else {
-                "Edit notes"
-            },
-            Ghost,
-            p,
-        )
-        .key("personal-open")
-        .on_press(move |s: &mut State| {
-            if s.personal.folder.is_none() {
-                s.personal.folder = Some(folder.clone());
-                load(s);
-            }
-        }),
+    Some(notes_button(&m.notes, p).on_press(move |s: &mut State| {
+        if s.personal.folder.is_none() {
+            s.personal.folder = Some(folder.clone());
+            load(s);
+        }
+    }))
+}
+
+fn notes_button(notes: &str, p: Palette) -> El {
+    button(
+        if notes.is_empty() {
+            "Add notes"
+        } else {
+            "Edit notes"
+        },
+        Ghost,
+        p,
     )
+    .key("personal-open")
+    .self_start()
 }
 
 fn run(s: &mut State, work: impl FnOnce(PathBuf) -> ResultMsg + Send + 'static) {
@@ -370,4 +372,52 @@ pub(in crate::ui) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
         p,
         layer,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::theme;
+    use rune::{Cx, Env, Runtime, text::TextSystem};
+
+    #[test]
+    fn personal_notes_target_fits_its_label_at_the_start_of_the_column() {
+        fn view(notes: &&'static str, _: &mut Cx<&'static str>) -> El {
+            col()
+                .w_full()
+                .px(Space::X16)
+                .child(notes_button(notes, theme::palette(false)))
+                .child(col().key("notes-body").w_full().h(20.0))
+        }
+
+        for width in [640.0, 320.0] {
+            for (notes, label) in [("Existing note", "Edit notes"), ("", "Add notes")] {
+                let mut rt = Runtime::with_text(
+                    notes,
+                    view,
+                    (width, 100.0),
+                    Env::default(),
+                    TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+                );
+                rt.frame(0.0);
+                let elements = rt.elements();
+                let keyed = |key: &str| {
+                    elements
+                        .iter()
+                        .find(|e| e.key.as_deref() == Some(key))
+                        .unwrap()
+                };
+                let target = keyed("personal-open");
+                let body = keyed("notes-body").rect;
+                let text = elements
+                    .iter()
+                    .find(|e| e.text.as_deref() == Some(label))
+                    .unwrap();
+                assert_eq!(target.label.as_deref(), Some(label));
+                assert_eq!(target.rect[0], body[0]);
+                assert!(target.rect[2] < body[2]);
+                assert!((target.rect[2] - text.rect[2] - 2.0 * Space::X12).abs() <= 1.0);
+            }
+        }
+    }
 }
