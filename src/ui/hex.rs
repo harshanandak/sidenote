@@ -574,6 +574,8 @@ pub struct HexState {
     pub(super) meetings_auto_retry_at: Option<Instant>,
     pub(super) installation: Installation,
     install_check_pending: bool,
+    #[cfg(test)]
+    install_verifier: Option<Arc<dyn Fn() -> Installation + Send + Sync>>,
     pub(super) setup_on_missing: bool,
     install: InstallState,
     engine: HexEngine,
@@ -695,6 +697,8 @@ impl Default for HexState {
             meetings_auto_retry_at: None,
             installation,
             install_check_pending: false,
+            #[cfg(test)]
+            install_verifier: None,
             setup_on_missing: true,
             install: InstallState::default(),
             engine: HexEngine::new(),
