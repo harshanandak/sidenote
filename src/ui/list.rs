@@ -4739,9 +4739,68 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_shift_c_preserves_the_clipboard_without_a_summary_body() {
+        let _scoped = crate::test_paths::scoped();
+        for title in ["", "Invented blueberry standup"] {
+            let mut meeting = synthetic_meeting("1793955600000-1", title);
+            meeting.summary_raw = r#"{"schema":1}"#.into();
+            meeting.minutes = Some(12);
+            meeting.summary.kind = "Standup".into();
+            meeting.summary.people.push("Avery".into());
+            if !title.is_empty() {
+                meeting.summary.context.push("  ".into());
+            }
+            let (mut rt, clipboard) = list_with_clipboard(home_state(vec![meeting]));
+            rt.update(|_, tx| tx.copy("Keep this".to_string()));
+            settle(&mut rt);
+            assert_eq!(
+                clipboard.text().as_deref().map(String::as_str),
+                Some("Keep this")
+            );
+            key(&mut rt, Key::Down);
+            chord(&mut rt, 'c', true);
+            assert_eq!(
+                clipboard.text().as_deref().map(String::as_str),
+                Some("Keep this")
+            );
+            assert_eq!(
+                rt.state.toast.as_ref().map(|(text, _)| text.as_str()),
+                Some("No summary to copy")
+            );
+            assert_eq!(
+                rt.state.toast_kind(),
+                super::super::more::ToastKind::Problem
+            );
+        }
+    }
+
+    #[test]
+    fn copy_summary_menu_requires_a_summary_body() {
+        let _scoped = crate::test_paths::scoped();
+        for enabled in [false, true] {
+            let mut meetings = solo_meeting();
+            if enabled {
+                meetings[0].summary.verify.push("Confirm the date".into());
+            }
+            let mut rt = render_home(home_state(meetings), 1334.0);
+            settle(&mut rt);
+            tap(&mut rt, "more-row-1793955600000-1-button");
+            settle(&mut rt);
+            let elements = rt.elements();
+            let item = elements
+                .iter()
+                .find(|e| e.label.as_deref() == Some("Copy summary"))
+                .unwrap();
+            assert_eq!(item.disabled, !enabled);
+        }
+    }
+
+    #[test]
     fn ctrl_shift_c_copies_the_open_note_or_the_row_under_the_cursor() {
         let copied = |rt: &rune::Runtime<State>| rt.state.toast.clone().map(|(text, _)| text);
-        let mut rt = render_home(home_state(solo_meeting()), 1334.0);
+        let mut meetings = solo_meeting();
+        meetings[0].summary.context.push("Plan the demo".into());
+        let mut rt = render_home(home_state(meetings), 1334.0);
         chord(&mut rt, 'c', true);
         assert_eq!(copied(&rt), None, "no row is picked yet");
 
@@ -4762,7 +4821,11 @@ mod tests {
     #[test]
     fn ctrl_shift_c_copies_the_focused_row_before_the_cursor() {
         let _scoped = crate::test_paths::scoped();
-        let (mut rt, clipboard) = list_with_clipboard(home_state(trio_meetings()));
+        let mut meetings = trio_meetings();
+        for meeting in &mut meetings {
+            meeting.summary.context.push("Review the demo".into());
+        }
+        let (mut rt, clipboard) = list_with_clipboard(home_state(meetings));
         key(&mut rt, Key::Down);
         assert_eq!(cursor_key(&rt), "meeting-1793955600000-2");
 
@@ -4785,6 +4848,7 @@ mod tests {
 
         chord(&mut rt, 'c', true);
         let copied = clipboard.text().expect("copied focused note");
+        assert!(copied.contains("Review the demo"));
         assert!(copied.contains("Invented juniper retro"));
         assert!(!copied.contains("Invented clover review"));
 
@@ -4829,6 +4893,7 @@ mod tests {
         assert_eq!(cursor_key(&rt), "meeting-1793955600000-2");
 
         let mut meetings = trio_meetings();
+        meetings[1].summary.context = vec!["Approved the clover trial schedule.".into()];
         meetings.insert(0, synthetic_meeting("1793955600000-4", "Invented new call"));
         replace_meetings(&mut rt, meetings);
         assert_eq!(rt.state.cursor, 2);
@@ -4864,6 +4929,7 @@ mod tests {
         let (mut rt, clipboard) = list_with_clipboard(home_state(trio_meetings()));
         key(&mut rt, Key::Down);
         let mut meetings = trio_meetings();
+        meetings[2].summary.context = vec!["Agreed to shorten the next review cycle.".into()];
         meetings.remove(1);
         for _ in 0..2 {
             replace_meetings(&mut rt, meetings.clone());
@@ -4905,6 +4971,7 @@ mod tests {
             assert!(picked.starts_with(prefix), "{picked}");
 
             let mut meetings = rt.state.meetings.clone();
+            meetings[0].summary.context = vec!["Set a date for the first prototype demo.".into()];
             let mut newest = synthetic_meeting("m-2", "Delta meeting");
             newest.started = meetings[0]
                 .started
