@@ -450,8 +450,6 @@ pub struct UiPrefs {
     #[serde(deserialize_with = "deserialize_or_default")]
     pub memory_meeting: Option<String>,
     #[serde(deserialize_with = "deserialize_or_default")]
-    pub meeting_tabs: bool,
-    #[serde(deserialize_with = "deserialize_or_default")]
     pub meeting_side_panel_open: bool,
     #[serde(deserialize_with = "deserialize_or_default")]
     pub meeting_summary_templates: std::collections::BTreeMap<String, String>,
@@ -549,7 +547,6 @@ impl Default for UiPrefs {
             memory_scope: String::new(),
             memory_project: None,
             memory_meeting: None,
-            meeting_tabs: false,
             meeting_side_panel_open: false,
             meeting_summary_templates: Default::default(),
             people_since_ms: None,
@@ -754,6 +751,9 @@ impl UiPrefs {
             }
             let mut merged = latest;
             super::config::merge_edits(&mut merged, &before, &saved);
+            if let Some(fields) = merged.as_object_mut() {
+                fields.remove("meeting_tabs");
+            }
             saved = merged;
         }
         write_prefs(&file, &saved)?;
@@ -1041,6 +1041,30 @@ mod tests {
             std::fs::write(path(root), bad).unwrap();
             assert_eq!(UiPrefs::meeting_shortcut(root), None);
         }
+    }
+
+    #[test]
+    fn saving_legacy_preferences_drops_only_the_retired_meeting_tabs_key() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        store_io::write(
+            &path(root),
+            &serde_json::json!({
+                "meeting_tabs": true,
+                "show_full_titles": true,
+                "unknown_setting": 7
+            }),
+        )
+        .unwrap();
+
+        let prefs = UiPrefs::load(root);
+        assert!(prefs.show_full_titles);
+        prefs.save(root).unwrap();
+
+        let saved: serde_json::Value = store_io::read(&path(root)).unwrap();
+        assert!(saved.get("meeting_tabs").is_none());
+        assert_eq!(saved["unknown_setting"], 7);
+        assert!(UiPrefs::load(root).show_full_titles);
     }
 
     #[test]
@@ -1534,7 +1558,6 @@ mod tests {
             memory_layout: MemoryLayout::Deck,
             memory_kind: Some(RecordType::Person),
             memory_meeting: Some(meeting_id.into()),
-            meeting_tabs: true,
             meeting_summary_templates: BTreeMap::from([(meeting_id.into(), "synthetic".into())]),
             people_since_ms: Some(42),
             people_existing_meetings: Some([meeting_id.into()].into()),
@@ -1627,7 +1650,6 @@ mod tests {
         let mut prefs: UiPrefs =
             serde_json::from_str(r#"{"show_full_titles":true,"settings_tabs":{"Meetings":1}}"#)
                 .unwrap();
-        assert!(!prefs.meeting_tabs);
         assert!(prefs.meeting_summary_templates.is_empty());
         assert_eq!(prefs.people_since_ms, None);
         assert_eq!(prefs.people_existing_meetings, None);

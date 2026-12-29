@@ -2823,9 +2823,8 @@ mod tests {
         let questions_only = header_fixture(41, false, false, None);
         let title_only = header_fixture(42, false, false, None);
         let root = core::state_dir();
-        let mut prefs = core::UiPrefs::load(&root);
-        prefs.meeting_tabs = true;
-        prefs.save(&root).unwrap();
+        std::fs::create_dir_all(root.join("local")).unwrap();
+        std::fs::write(root.join("local/ui.json"), r#"{"meeting_tabs":true}"#).unwrap();
         let meetings = core::meetings_dir();
         let steps = [
             ("Sam", "Send the revised pricing sheet today"),
