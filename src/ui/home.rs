@@ -1108,12 +1108,15 @@ fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
     let body_content = if s.launch_preview.is_some() && s.meetings.is_empty() {
         col()
             .child(header(day_sentence(today, (0, 0), &[], on, false)))
-            .child(empty_state(
-                "Loading your notes...",
-                "Your summaries and tasks will appear here in a moment.",
-                None,
-                p,
-            ))
+            .child(
+                empty_state(
+                    "Loading your notes...",
+                    "Your summaries and tasks will appear here in a moment.",
+                    None,
+                    p,
+                )
+                .px(Space::X10),
+            )
     } else if s.scan_errors.is_empty()
         && s.meetings.is_empty()
         && (!on || t.all.is_empty())
@@ -1128,12 +1131,15 @@ fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
     {
         col()
             .child(header(day_sentence(today, (0, 0), &[], on, true)))
-            .child(empty_state(
-                "No meetings yet",
-                "Summaries and follow-ups from your meetings will appear here.",
-                None,
-                p,
-            ))
+            .child(
+                empty_state(
+                    "No meetings yet",
+                    "Summaries and follow-ups from your meetings will appear here.",
+                    None,
+                    p,
+                )
+                .px(Space::X10),
+            )
     } else {
         let (meetings_fp, tasks_fp, teams_fp, nav_fp, memory_fp) = home_fingerprints(s);
         let meetings_today = today_meeting_counts(&s.meetings, now);
@@ -1398,6 +1404,66 @@ mod tests {
         settle(&mut rt);
         assert_eq!(first_run_titles(&rt), 0);
         assert!(rt.find("home-memory-m-1").is_some());
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn home_empty_messages_align_with_greeting() {
+        if in_parent("home_empty_messages_align_with_greeting") {
+            return;
+        }
+        for (preview, title, body) in [
+            (
+                None,
+                "No meetings yet",
+                "Summaries and follow-ups from your meetings will appear here.",
+            ),
+            (
+                Some(1),
+                "Loading your notes...",
+                "Your summaries and tasks will appear here in a moment.",
+            ),
+        ] {
+            let mut state = State::new();
+            state.go_home();
+            state.meetings.clear();
+            state.tasks.all.clear();
+            state.scan_errors.clear();
+            state.launch_preview = preview;
+            let mut rt = rune::Runtime::with_text(
+                state,
+                super::super::view,
+                (1280.0, 900.0),
+                rune::Env::default(),
+                rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+            );
+            settle(&mut rt);
+            let elements = rt.elements();
+            let left = |e: &rune::ElementInfo| e.rect[0] + e.inset[0];
+            let keyed = |key| {
+                elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("missing {key}"))
+            };
+            let greeting = left(keyed("home-greeting"));
+            let date = left(keyed("home-date"));
+            assert!(
+                (date - greeting).abs() <= 0.5,
+                "{title}: date {date}, greeting {greeting}"
+            );
+            for text in [title, body] {
+                let node = elements
+                    .iter()
+                    .find(|e| e.text.as_deref() == Some(text))
+                    .unwrap_or_else(|| panic!("missing {text}"));
+                let x = left(node);
+                assert!(
+                    (x - greeting).abs() <= 0.5,
+                    "{text}: {x}, greeting {greeting}"
+                );
+            }
+        }
         isolated_process::acknowledge_pass();
     }
 
