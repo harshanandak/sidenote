@@ -1101,6 +1101,50 @@ fn plan_compaction<'a>(
     }
     Ok(chunks)
 }
+/// Ids of the journals that must stay for the rest to be redundant. Each winning change, summary
+/// snapshot and source belongs to the highest id that holds it, so removing any other journal
+/// loses nothing. Files that share an id are kept or removed together.
+fn needed_journals(store: &str, inputs: &[InputJournal]) -> BTreeSet<String> {
+    let mut winners: BTreeMap<&Key, (u64, &str)> = BTreeMap::new();
+    let mut snapshots: BTreeMap<(&Key, String), &str> = BTreeMap::new();
+    let mut sources: BTreeMap<&str, &str> = BTreeMap::new();
+    for InputJournal { journal, .. } in inputs {
+        let id = journal.id.as_str();
+        for change in &journal.changes {
+            let winner = winners.entry(&change.key).or_insert((change.at, id));
+            *winner = (*winner).max((change.at, id));
+            for snapshot in summary_history(store, &change.key, &change.value).unwrap_or_default() {
+                let holder = snapshots
+                    .entry((&change.key, super::summary_edits::snapshot_id(snapshot)))
+                    .or_insert(id);
+                *holder = (*holder).max(id);
+            }
+        }
+        for source in &journal.sources {
+            let holder = sources.entry(source.as_str()).or_insert(id);
+            *holder = (*holder).max(id);
+        }
+    }
+    winners
+        .into_values()
+        .map(|(_, id)| id)
+        .chain(snapshots.into_values())
+        .chain(sources.into_values())
+        .map(str::to_owned)
+        .collect()
+}
+/// The changes and sources of a compaction plan as sets, because order and chunking can differ.
+fn compaction_contents(chunks: Vec<ChunkPlan>) -> io::Result<(BTreeSet<String>, BTreeSet<String>)> {
+    let mut changes = BTreeSet::new();
+    let mut sources = BTreeSet::new();
+    for chunk in chunks {
+        for prepared in &chunk.changes {
+            changes.insert(hash_json(&prepared.change)?);
+        }
+        sources.extend(chunk.sources);
+    }
+    Ok((changes, sources))
+}
 /// An interruption can leave the old and new files together, so both must fit the read limits.
 fn compact_store(
     root: &Path,
@@ -1419,11 +1463,11 @@ impl Session {
     }
     /// Compaction installs every replacement before unlinking inputs. The final hard link
     /// can coexist with its temporary name. Only plan the exact output near capacity.
-    fn check_entry_budget(
+    fn fits_entry_budget(
         &self,
         chunks: &[JournalChunk],
         trust: Option<&super::workspace_trust::LoadedTrust>,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         use super::file_reads::{ENTRIES_MAX, JOURNAL_MAX, STORE_MAX};
         let used = self.view.own_files.len() + self.view.own_non_journals;
         let remaining = ENTRIES_MAX.saturating_sub(used + chunks.len());
@@ -1439,7 +1483,7 @@ impl Session {
             + chunks.len() as u64 * JOURNAL_MAX;
         let max_outputs = 2 * (bytes.min(STORE_MAX) / PAIR_BYTES) as usize + 1;
         if remaining > max_outputs {
-            return Ok(());
+            return Ok(true);
         }
         let folder = self
             .root
@@ -1458,11 +1502,11 @@ impl Session {
             })
             .collect();
         if pending.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
         let available = ENTRIES_MAX.saturating_sub(listing.len() + pending.len());
         if available < 2 {
-            return Err(invalid("Store entry limit exceeded"));
+            return Ok(false);
         }
         let journals = listing
             .iter()
@@ -1480,10 +1524,81 @@ impl Session {
                     .into_iter()
                     .map(|(id, changes, sources)| (id, changes, sources)),
             );
-        if plan_compaction(&self.store, &self.own, trust, inputs)?.len() >= available {
-            return Err(invalid("Store entry limit exceeded"));
+        Ok(plan_compaction(&self.store, &self.own, trust, inputs)?.len() < available)
+    }
+    /// Removes this device's journals that its other journals fully hold, such as the inputs of
+    /// a compaction that stopped before removing them. Returns whether any file was removed.
+    /// The caller holds the workspace trust read lock. A device that is no longer active keeps
+    /// every file, because its history is pinned to the exact originals.
+    fn remove_held_journals(
+        &mut self,
+        trust: Option<&super::workspace_trust::LoadedTrust>,
+    ) -> io::Result<bool> {
+        if self.read_only
+            || self.preview.is_some()
+            || super::file_reads::refreshing()
+            || self.view.own_bad
+            || trust.is_some_and(|trust| !trust.is_local_active())
+        {
+            return Ok(false);
         }
-        Ok(())
+        let folder = self
+            .root
+            .join("state")
+            .join(&self.own)
+            .join(hash(self.store.as_bytes()));
+        let _uncached = super::file_reads::Uncached::begin();
+        let listing = entries(&folder)?;
+        let mut inputs = Vec::new();
+        for entry in &listing {
+            let path = entry.path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let journal =
+                read_journal_checked(&self.root, &path, &self.own, Some(&self.store), trust)?;
+            let bytes = super::file_reads::checked_metadata(&path)?.len();
+            inputs.push(InputJournal {
+                path,
+                journal,
+                bytes,
+            });
+        }
+        if trust.is_some() && inputs.iter().any(|input| input.journal.version == 2) {
+            return Ok(false);
+        }
+        inputs.sort_by(|a, b| a.journal.id.cmp(&b.journal.id));
+        let needed = needed_journals(&self.store, &inputs);
+        let found = inputs.len();
+        if inputs
+            .iter()
+            .any(|input| !needed.contains(&input.journal.id))
+        {
+            let contents = |all: bool| {
+                plan_compaction(
+                    &self.store,
+                    &self.own,
+                    trust,
+                    inputs
+                        .iter()
+                        .map(|input| &input.journal)
+                        .filter(|j| all || needed.contains(&j.id))
+                        .map(|j| (&j.id, &j.changes, &j.sources)),
+                )
+                .and_then(compaction_contents)
+            };
+            if contents(true)? != contents(false)? {
+                return Ok(false);
+            }
+            inputs.retain(|input| {
+                needed.contains(&input.journal.id)
+                    || fs::remove_file(&input.path)
+                        .is_err_and(|error| error.kind() != io::ErrorKind::NotFound)
+            });
+        }
+        self.view.own_files = own_files(&inputs);
+        self.view.own_non_journals = listing.len() - found;
+        Ok(inputs.len() < found)
     }
     /// Splits oversized edits at `V3_MAX_CHANGES` and 4 MiB using deterministic chunk ids so
     /// retries are byte-identical and already-committed chunks are recognized rather than
@@ -1512,7 +1627,12 @@ impl Session {
             sources,
             trust.is_some(),
         )?;
-        self.check_entry_budget(&chunks, trust.as_ref())?;
+        let fits = self.fits_entry_budget(&chunks, trust.as_ref())?
+            || self.remove_held_journals(trust.as_ref()).unwrap_or(false)
+                && self.fits_entry_budget(&chunks, trust.as_ref())?;
+        if !fits {
+            return Err(invalid("Store entry limit exceeded"));
+        }
         let mut published_any = false;
         let publish_result = (|| -> io::Result<()> {
             for (chunk_id, chunk_changes, chunk_sources) in chunks {
@@ -6528,6 +6648,276 @@ mod tests {
         let err = reopened.publish(split, BTreeSet::new()).unwrap_err();
         assert!(err.to_string().contains("Store entry limit exceeded"));
         assert_eq!(own_journal_paths(root.path(), &own, "all.json").len(), 2);
+        Ok(())
+    }
+
+    /// Adds empty files until the folder is two entries short of the limit, which refuses an edit.
+    fn fill_folder(folder: &Path) -> io::Result<()> {
+        for index in fs::read_dir(folder)?.count()..super::super::file_reads::ENTRIES_MAX - 2 {
+            fs::write(folder.join(format!("{index}.tmp")), [])?;
+        }
+        Ok(())
+    }
+
+    fn folder_names(folder: &Path) -> io::Result<BTreeSet<String>> {
+        fs::read_dir(folder)?
+            .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+            .collect()
+    }
+
+    fn checked_change(name: &str, at: u64, value: &str) -> Change {
+        Change {
+            key: vec!["checked".into(), name.into()],
+            at,
+            value: Some(json!(value)),
+        }
+    }
+
+    #[test]
+    fn a_full_folder_finishes_an_interrupted_compaction_before_an_edit() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let folder = root.path().join("state").join(&own).join(hash(b"all.json"));
+        for index in 0..COMPACT_FILES as u64 {
+            write_journal_sources(
+                root.path(),
+                &own,
+                &format!("{index:032x}"),
+                "all.json",
+                vec![checked_change(&format!("task-{index}"), index + 1, "small")],
+                BTreeSet::from([format!("source-{}", index % 7)]),
+            );
+        }
+        fill_folder(&folder)?;
+        let entries_max = super::super::file_reads::ENTRIES_MAX;
+        assert_eq!(folder_names(&folder)?.len(), entries_max - 2);
+        let baseline = read_view(root.path(), "all.json", &own)?;
+        assert_eq!(baseline.sources.len(), 7);
+        let result = compact_store(root.path(), "all.json", &own, 0, false, |stage| {
+            if matches!(stage, CompactStage::Published) {
+                return Err(io::Error::other("stop after publish"));
+            }
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(folder_names(&folder)?.len(), entries_max - 1);
+
+        let mut session = Session::open(root.path(), "all.json")?;
+        let edit = checked_change("next-write", session.view.next_time()?, "done");
+        session.publish(vec![edit.clone()], BTreeSet::new())?;
+        assert_eq!(session.view.own_files.len(), 2);
+        assert_eq!(
+            session.view.own_non_journals,
+            entries_max - 2 - COMPACT_FILES
+        );
+        drop(session);
+
+        let after = read_view(root.path(), "all.json", &own)?;
+        let mut expected = projection(&baseline);
+        expected.insert(edit.key, (edit.at, own.clone(), edit.value));
+        assert_eq!(projection(&after), expected);
+        assert_eq!(after.sources, baseline.sources);
+        assert_eq!(after.summary_history, baseline.summary_history);
+        let names = folder_names(&folder)?;
+        for index in COMPACT_FILES..entries_max - 2 {
+            assert!(names.contains(&format!("{index}.tmp")));
+        }
+        assert_eq!(names.len(), entries_max - 2 - COMPACT_FILES + 2);
+        Ok(())
+    }
+
+    #[test]
+    fn cleanup_keeps_a_journal_with_unique_content() -> io::Result<()> {
+        let summaries = super::super::summary_edits::FILE;
+        let edit = |name: &str, at: u64, history: Vec<Value>| Change {
+            key: vec!["edits".into(), name.into()],
+            at,
+            value: Some(summary_edit("text", history)),
+        };
+        let shared = || checked_change("shared", 1, "old");
+        let (first, second) = (snapshot("first"), snapshot("second"));
+        let cases = [
+            (
+                "all.json",
+                vec![shared(), checked_change("only", 1, "only")],
+                BTreeSet::new(),
+                vec![checked_change("shared", 2, "new")],
+            ),
+            (
+                "all.json",
+                vec![shared()],
+                BTreeSet::from(["only".to_owned()]),
+                vec![checked_change("shared", 2, "new")],
+            ),
+            (
+                summaries,
+                vec![edit("m:title", 1, vec![first.clone()])],
+                BTreeSet::new(),
+                vec![
+                    edit("m:title", 2, vec![second]),
+                    edit("m:other", 2, vec![first]),
+                ],
+            ),
+        ];
+        for (store, unique, unique_sources, held) in cases {
+            let root = tempfile::tempdir()?;
+            let own = DeviceSettings::load_in(root.path())?.id;
+            let folder = root
+                .path()
+                .join("state")
+                .join(&own)
+                .join(hash(store.as_bytes()));
+            let id = |index: u64| format!("{index:032x}");
+            write_journal_sources(root.path(), &own, &id(1), store, unique, unique_sources);
+            write_journal(root.path(), &own, &id(2), store, held.clone());
+            write_journal(root.path(), &own, &id(3), store, held);
+            let baseline = read_view(root.path(), store, &own)?;
+            assert!(Session::open(root.path(), store)?.remove_held_journals(None)?);
+            assert_eq!(
+                folder_names(&folder)?,
+                BTreeSet::from([1, 3].map(|index| format!("{}.json", id(index))))
+            );
+            assert_same_view(&read_view(root.path(), store, &own)?, &baseline);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cleanup_keeps_the_winner_of_equal_times() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let folder = root.path().join("state").join(&own).join(hash(b"all.json"));
+        for (id, at, value) in [(1_u64, 10, "loser"), (2, 10, "winner"), (3, 9, "older")] {
+            write_journal(
+                root.path(),
+                &own,
+                &format!("{id:032x}"),
+                "all.json",
+                vec![checked_change("tie", at, value)],
+            );
+        }
+        let key = vec!["checked".to_owned(), "tie".to_owned()];
+        let before = read_view(root.path(), "all.json", &own)?;
+        assert_eq!(before.items[&key].value, Some(json!("winner")));
+        assert!(Session::open(root.path(), "all.json")?.remove_held_journals(None)?);
+        let after = read_view(root.path(), "all.json", &own)?;
+        assert!(after.items[&key] == before.items[&key]);
+        assert_eq!(
+            folder_names(&folder)?,
+            BTreeSet::from([format!("{:032x}.json", 2)])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_full_folder_removes_nothing_when_no_journal_is_held_or_one_is_unreadable() -> io::Result<()>
+    {
+        for unreadable in [false, true] {
+            let root = tempfile::tempdir()?;
+            let own = DeviceSettings::load_in(root.path())?.id;
+            let folder = root.path().join("state").join(&own).join(hash(b"all.json"));
+            for id in 1..=2_u64 {
+                let name = if unreadable {
+                    "same".to_owned()
+                } else {
+                    format!("task-{id}")
+                };
+                write_journal(
+                    root.path(),
+                    &own,
+                    &format!("{id:032x}"),
+                    "all.json",
+                    vec![checked_change(&name, 1, "saved")],
+                );
+            }
+            fill_folder(&folder)?;
+            let mut session = Session::open(root.path(), "all.json")?;
+            if unreadable {
+                fs::remove_file(folder.join("2.tmp"))?;
+                fs::write(folder.join(format!("{}.json", "f".repeat(32))), b"not json")?;
+            }
+            let before = folder_names(&folder)?;
+            let at = session.view.next_time()?;
+            let err = session
+                .publish(vec![checked_change("next", at, "next")], BTreeSet::new())
+                .unwrap_err();
+            assert!(err.to_string().contains("Store entry limit exceeded"));
+            assert_eq!(folder_names(&folder)?, before);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn enrolled_cleanup_removes_held_journals_only_without_version_2() -> io::Result<()> {
+        for with_v2 in [true, false] {
+            let root = tempfile::tempdir()?;
+            let own = DeviceSettings::load_in(root.path())?.id;
+            let folder = root.path().join("state").join(&own).join(hash(b"all.json"));
+            if with_v2 {
+                write_journal(
+                    root.path(),
+                    &own,
+                    &format!("{:032x}", 1),
+                    "all.json",
+                    vec![checked_change("same", 10, "saved")],
+                );
+            }
+            let ws = super::super::workspace_trust::enroll(root.path())?;
+            for id in 2..=3 {
+                write_signed_v3_changes(
+                    root.path(),
+                    Some(root.path()),
+                    ws,
+                    &own,
+                    id,
+                    vec![checked_change("same", 10, "saved")],
+                )?;
+            }
+            let before = folder_names(&folder)?;
+            let baseline = read_view(root.path(), "all.json", &own)?;
+            let trust = super::super::workspace_trust::load_if_enrolled(root.path())?;
+            let mut session = Session::open(root.path(), "all.json")?;
+            assert_eq!(session.remove_held_journals(trust.as_ref())?, !with_v2);
+            if with_v2 {
+                assert_eq!(folder_names(&folder)?, before);
+            } else {
+                assert_eq!(
+                    folder_names(&folder)?,
+                    BTreeSet::from([format!("{:032x}.json", 3)])
+                );
+            }
+            assert_same_view(&read_view(root.path(), "all.json", &own)?, &baseline);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_revoked_device_keeps_its_held_journals() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let ws = wt::enroll(a.path())?;
+        let _ = pair_peer(a.path(), b.path())?;
+        let b_id = DeviceSettings::load_in(b.path())?.id;
+        let mut originals = Vec::new();
+        for id in 1..=2 {
+            let path = write_signed_v3_changes(
+                b.path(),
+                Some(b.path()),
+                ws,
+                &b_id,
+                id,
+                vec![checked_change("same", 10, "saved")],
+            )?;
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            store_io::publish(&journal_path(a.path(), &b_id, &name), &fs::read(&path)?)?;
+            originals.push(path);
+        }
+        let mut session = Session::open(b.path(), "all.json")?;
+        let roster = wt::revoke_device(a.path(), &b_id)?;
+        wt::apply_roster_update(b.path(), &roster)?;
+        let trust = wt::load_if_enrolled(b.path())?;
+        assert!(!session.remove_held_journals(trust.as_ref())?);
+        assert!(originals.iter().all(|path| path.exists()));
         Ok(())
     }
 
