@@ -3,7 +3,7 @@ use super::super::{Palette, roles};
 use super::{
     Nub, ask_live,
     bar::{BUTTON, PANEL, button, shade},
-    share_live,
+    choose_capture, share_live,
 };
 use crate::ui::{
     icons,
@@ -43,7 +43,7 @@ fn item(
         .min_w(Space::X0)
         .a11y_hidden()
         .inert()
-        .child(roles::NAV.medium().line(label, p.ink))
+        .child(roles::NAV.medium().wrap(label, p.ink))
         .children(more.map(|more| roles::META.wrap(more, p.soft)));
     let item = row()
         .key(key)
@@ -78,6 +78,14 @@ pub(super) fn menu(nub: &Nub, p: Palette) -> Option<El> {
         let label = "Share live with an agent";
         item("meeting-nub-share", label, Some(more), &icons::COPY, p).on_press(share_live)
     });
+    let visible = nub.face.in_captures;
+    let (label, icon) = if visible {
+        ("Hide from screenshots and recordings", &*icons::EYE_OFF)
+    } else {
+        ("Show in screenshots and recordings", &*icons::EYE)
+    };
+    let capture = item("meeting-nub-capture", label, None, icon, p)
+        .on_press(move |nub: &mut Nub| choose_capture(nub, !visible));
     Some(
         col()
             .key("meeting-nub-menu")
@@ -91,6 +99,7 @@ pub(super) fn menu(nub: &Nub, p: Palette) -> Option<El> {
             .label("More")
             .transition(Transition::none())
             .child(ask)
-            .children(share),
+            .children(share)
+            .child(capture),
     )
 }

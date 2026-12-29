@@ -322,14 +322,16 @@ fn nub_question_comes_before_every_message_and_the_controls() {
 
 #[test]
 fn nub_shows_an_offer_without_a_meeting_and_drops_a_withdrawn_one() {
+    let _scoped = crate::test_paths::scoped();
     let mut s = quiet();
+    s.config.meeting_icon_in_captures = true;
     assert_eq!(face(&s, false), None);
     s.call_detection.prompt = Some(prompts()[0]);
     let shown = face(&s, false).unwrap();
-    assert!(shown.alone && !shown.in_captures && shown.meeting.is_none());
+    assert!(shown.alone && shown.in_captures && shown.meeting.is_none());
     assert_eq!(face(&s, true), None, "the window is in front");
-    s.config.meeting_icon_in_captures = true;
-    assert!(face(&s, false).unwrap().in_captures);
+    s.config.meeting_icon_in_captures = false;
+    assert!(!face(&s, false).unwrap().in_captures);
     s.config.meeting_icon_enabled = false;
     assert_eq!(face(&s, false), None, "the setting is off");
     s.config.meeting_icon_enabled = true;

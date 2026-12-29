@@ -47,6 +47,7 @@ const CLICK_SLOP: f32 = 4.0;
 const TICK: f64 = 0.5;
 const FAILED_FOR: f64 = 6.0;
 const DONE_FOR: f64 = 2.0;
+const CAPTURE_UNSAVED: &str = "Couldn\u{2019}t save the setting";
 
 /// Where the nub rests: a screen, its left or right side, and how far down it sits (0 top, 1 bottom).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -452,6 +453,18 @@ impl Nub {
         });
     }
 
+    fn capture_unsaved(&mut self) {
+        if self.shown {
+            self.said = Some(Said {
+                text: CAPTURE_UNSAVED,
+                reason: None,
+                good: false,
+                lasts: FAILED_FOR,
+                until: None,
+            });
+        }
+    }
+
     fn fail(&mut self, act: Act, reason: Option<String>) {
         self.said = Some(Said {
             text: act.failed(self.face.marking().is_some()),
@@ -604,7 +617,7 @@ fn tick(nub: &mut Nub, clock: f64, tx: &mut Tx) -> bool {
     said && nub.said.is_none()
 }
 
-/// An overlay that never takes the keyboard and is left out of screen captures unless asked for.
+/// An overlay that never takes the keyboard and follows the saved capture preference.
 fn spec(nub: &Nub) -> OverlaySpec<Nub> {
     let screens = rune::displays();
     let screen = home(&screens, &nub.spot);
@@ -638,6 +651,37 @@ fn show_note(s: &mut State, tx: &mut Tx) {
 fn show_ask(s: &mut State, tx: &mut Tx) {
     show_note(s, tx);
     s.set_ask_scope(false);
+}
+
+/// Saves the choice the row's label named, even if the file changed after it was drawn.
+fn choose_capture(nub: &mut Nub, visible: bool) {
+    nub.menu = false;
+    nub.said = None;
+    if let Some(app) = window::handle() {
+        app.update(move |s: &mut State, _: &mut Tx| {
+            if !save_capture(s, visible)
+                && let Some(nub) = made()
+            {
+                nub.update(|nub, _| nub.capture_unsaved());
+            }
+        });
+    }
+}
+
+/// Returns whether it was saved. The app's notice says a failure while the nub is hidden.
+fn save_capture(s: &mut State, visible: bool) -> bool {
+    match core::Config::set_meeting_icon_capture(&s.store.root, visible) {
+        Ok(config) => {
+            s.config = config;
+            true
+        }
+        Err(_) => {
+            if SEEN.with_borrow(Option::is_none) {
+                s.notice = Some(format!("{CAPTURE_UNSAVED}. Try again."));
+            }
+            false
+        }
+    }
 }
 
 /// Ask live, for the meeting its row was drawn for.
