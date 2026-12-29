@@ -3608,6 +3608,253 @@ mod tests {
         );
     }
 
+    type SearchAnswer = (Vec<(String, Value)>, Vec<String>, Option<String>);
+
+    fn search_answer(response: BackendResponse) -> SearchAnswer {
+        let BackendResponse::Rows {
+            rows,
+            warnings,
+            next_since,
+        } = response
+        else {
+            panic!("search returned data")
+        };
+        (rows, warnings, next_since)
+    }
+
+    /// Answers from the index and reports whether that read had to rebuild it. The stamp leaves
+    /// out the mutation counter, which other tests in this process raise.
+    fn search_index(
+        a: &meetings_tools::Search,
+        since: Option<DateTime<FixedOffset>>,
+        start: DateTime<chrono::Utc>,
+    ) -> (SearchAnswer, bool) {
+        let roots = Roots {
+            generation: None,
+            ..Roots::current()
+        };
+        with_fresh(
+            &roots,
+            || Catalog::load()?.sources(),
+            |view| {
+                let refreshed = view.refreshed;
+                search_rows_indexed(a, &Access::local_all(), view, since, start)
+                    .map(|response| (search_answer(response), refreshed))
+            },
+        )
+        .unwrap()
+    }
+
+    /// Writes one meeting to each folder. "Lantern" is in every meeting but the last one.
+    fn write_search_catalog() -> [(PathBuf, DateTime<FixedOffset>); 4] {
+        let state = state_dir();
+        let local = meetings_dir();
+        let folders = [
+            local.join("100-1"),
+            local.join("200-1"),
+            peers_dir().join("peer-device/300-1"),
+            local.join("400-1"),
+        ];
+        write_meeting(&folders[0], "Harbour survey", &["mira fennick"]);
+        write_meeting(&folders[1], "लॉन्च समीक्षा", &["Mira Fennick"]);
+        write_meeting(&folders[2], "Tidal review", &["Tomas Quill"]);
+        write_meeting(&folders[3], "Budget recap", &["Odette Crane"]);
+        for (folder, title, person, context, task) in [
+            (
+                &folders[0],
+                "Harbour survey",
+                "mira fennick",
+                "LANTERN depths",
+                "q7 sounding",
+            ),
+            (
+                &folders[1],
+                "लॉन्च समीक्षा",
+                "Mira Fennick",
+                "LANTERN dates",
+                "लॉन्च सूची",
+            ),
+            (
+                &folders[2],
+                "Tidal review",
+                "Tomas Quill",
+                "LANTERN gauges",
+                "Read gauges",
+            ),
+        ] {
+            write_fixture(
+                &folder.join("english-summary.json"),
+                &json!({"title": title, "people": [person], "context": [context], "topics": [],
+                    "todo": [{"id": "first", "task": task, "title": task,
+                        "description": "Bring the lantern", "status": "todo"}]})
+                .to_string(),
+            );
+            write_fixture(
+                &folder.join("english-transcript.md"),
+                "[00:01:00.000] Tomas (English): ordinary words.\n",
+            );
+        }
+        write_fixture(
+            &state.join("task-overrides.json"),
+            r#"{"tasks":{"100-1":{"0":{"project":"Lantern q7 Project"}}}}"#,
+        );
+        TaskStore::new(state.clone())
+            .update_org("org-1", |org| org.name = "Lantern Works".into())
+            .unwrap();
+        write_fixture(
+            &state.join("companies.json"),
+            &json!({"catalog": {"records": {"org-1": {"id": "org-1", "name": "Lantern Works",
+                "domain": null, "aliases": [], "notes": ""}}, "people": {}, "migrated": true},
+                "undo": null})
+            .to_string(),
+        );
+        write_fixture(
+            &state.join("config.json"),
+            r#"{"version":1,"features":{"people":true,"projects":true,"tasks":true},"notes":{}}"#,
+        );
+        let [first, second, peer, unrelated] = folders;
+        let at = |time| DateTime::parse_from_rfc3339(time).unwrap();
+        [
+            (first, at("2025-03-02T03:04:05Z")),
+            (second, at("2025-03-03T04:05:06Z")),
+            (peer, at("2025-03-04T05:06:07Z")),
+            (unrelated, at("2025-03-05T06:07:08Z")),
+        ]
+    }
+
+    /// One read of each kind first settles the old-format stores, so one warm-up call is enough.
+    #[test]
+    fn indexed_search_matches_the_catalog_search_for_every_kind() {
+        let _scoped = ScopedState::new();
+        let meetings = write_search_catalog();
+        let request = |query: &str, kind: Option<&str>| meetings_tools::Search {
+            query: query.into(),
+            kinds: kind.map(|kind| vec![kind.into()]),
+            ..Default::default()
+        };
+        let catalog = |a: &meetings_tools::Search, since, start| {
+            search_answer(search_rows_catalog(a, &Access::local_all(), since, start).unwrap())
+        };
+        let start = chrono::Utc::now();
+        catalog(&request("lantern", None), None, start);
+        Catalog::load().unwrap().sources().unwrap();
+        for (folder, time) in &meetings {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                std::fs::File::options()
+                    .write(true)
+                    .open(entry.unwrap().path())
+                    .unwrap()
+                    .set_modified((*time).into())
+                    .unwrap();
+            }
+        }
+
+        let kinds = [
+            None,
+            Some("meeting"),
+            Some("person"),
+            Some("organization"),
+            Some("project"),
+            Some("task"),
+        ];
+        let mut cases = Vec::new();
+        for query in ["lantern", "लॉन्च", "लॉ", "q7", "mira fennick", "tidal", ""] {
+            cases.extend(kinds.map(|kind| (query, kind, None)));
+        }
+        cases.extend(kinds.map(|kind| ("lantern", kind, Some(meetings[0].1))));
+
+        let start = chrono::Utc::now();
+        let (_, refreshed) = search_index(&request("lantern", None), None, start);
+        assert!(refreshed, "the warm-up call builds the index");
+        let loads = catalog_loads();
+        let indexed: Vec<SearchAnswer> = cases
+            .iter()
+            .map(|&(query, kind, since)| {
+                let (answer, refreshed) = search_index(&request(query, kind), since, start);
+                assert!(!refreshed, "{query:?} {kind:?} rebuilt the index");
+                answer
+            })
+            .collect();
+        assert_eq!(
+            catalog_loads(),
+            loads,
+            "an indexed search loaded the catalog"
+        );
+
+        for (&(query, kind, since), indexed) in cases.iter().zip(&indexed) {
+            let expected = catalog(&request(query, kind), since, start);
+            assert_eq!(indexed, &expected, "{query:?} {kind:?} since {since:?}");
+            assert!(expected.1.is_empty(), "{:?}", expected.1);
+        }
+
+        let answer = |query, kind, since| {
+            let at = cases.iter().position(|case| *case == (query, kind, since));
+            let (rows, _, next_since) = &indexed[at.unwrap()];
+            let rows: Vec<_> = rows
+                .iter()
+                .map(|(id, row)| (id.as_str(), row["title"].as_str().unwrap()))
+                .collect();
+            (rows, next_since.as_deref())
+        };
+        let task = |meeting: &str, text: &str| {
+            format!(
+                "task:{meeting}/{}/0",
+                blake3::hash(text.as_bytes()).to_hex()
+            )
+        };
+        let (sounding, list, gauges) = (
+            task("100-1", "q7 sounding"),
+            task("200-1", "लॉन्च सूची"),
+            task("300-1", "Read gauges"),
+        );
+        let harbour = ("meeting:100-1", "Harbour survey");
+        let launch = ("meeting:200-1", "लॉन्च समीक्षा");
+        let tidal = ("meeting:300-1", "Tidal review");
+        let project = ("project:Lantern q7 Project", "Lantern q7 Project");
+        assert_eq!(
+            answer("lantern", None, None).0,
+            [
+                harbour,
+                launch,
+                tidal,
+                ("organization:org-1", "Lantern Works"),
+                project,
+                (sounding.as_str(), "q7 sounding"),
+                (list.as_str(), "लॉन्च सूची"),
+                (gauges.as_str(), "Read gauges"),
+            ]
+        );
+        for query in ["लॉन्च", "लॉ"] {
+            assert_eq!(
+                answer(query, None, None).0,
+                [launch, (list.as_str(), "लॉन्च सूची")],
+                "{query}"
+            );
+        }
+        assert_eq!(
+            answer("q7", None, None).0,
+            [harbour, project, (sounding.as_str(), "q7 sounding")]
+        );
+        assert_eq!(
+            answer("mira fennick", Some("person"), None),
+            (
+                vec![("person:mira fennick", "Mira Fennick")],
+                Some("2025-03-03T04:05:06.000Z")
+            )
+        );
+        assert_eq!(
+            answer("lantern", Some("meeting"), None),
+            (
+                vec![harbour, launch, tidal],
+                Some("2025-03-04T05:06:07.000Z")
+            )
+        );
+        assert_eq!(
+            answer("lantern", Some("meeting"), Some(meetings[0].1)),
+            (vec![launch, tidal], Some("2025-03-04T05:06:07.000Z"))
+        );
+    }
+
     #[test]
     fn number_labels_are_not_people_in_agent_tools() {
         let _scoped = ScopedState::new();
