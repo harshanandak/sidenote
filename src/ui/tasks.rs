@@ -6973,7 +6973,6 @@ mod tests {
         assert_eq!(rt.scroll_offset_f64("tasks-scroll").unwrap().1, 0.0);
     }
 
-    // Dated tasks precede the undated addition. Completed tasks leave room to scroll past it.
     fn overflowing_add_form(root: &Path, dated: usize) -> (rune::Runtime<State>, Instant) {
         let (mut rt, guard) = add_form_from_keyboard(root);
         rt.update(|s, _| {
