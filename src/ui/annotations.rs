@@ -776,7 +776,12 @@ impl State {
 
     fn copy_step_picture(&mut self, folder: &Path, keyframe_index: u64, tx: &mut rune::Tx) {
         if self.annotations.copy_busy.is_some() {
-            self.show_toast("Still preparing the picture...", tx);
+            self.show_toast_as(
+                crate::ui::ToastKind::Problem,
+                "Still preparing the picture...",
+                crate::ui::more::TOAST_FOR,
+                tx,
+            );
             return;
         }
         let Some((capture, _, frame)) = self.step_action_capture(folder, keyframe_index) else {
@@ -815,11 +820,14 @@ impl State {
             return;
         };
         tx.copy_image_then(&image, |s: &mut State, result, tx| {
-            let message = match result {
-                Ok(()) => "Picture copied.".into(),
-                Err(error) => format!("Could not copy the picture: {error}"),
+            let (kind, message) = match result {
+                Ok(()) => (crate::ui::ToastKind::Done, "Picture copied.".into()),
+                Err(error) => (
+                    crate::ui::ToastKind::Problem,
+                    format!("Could not copy the picture: {error}"),
+                ),
             };
-            s.show_toast(message, tx);
+            s.show_toast_as(kind, message, crate::ui::more::TOAST_FOR, tx);
         });
     }
 

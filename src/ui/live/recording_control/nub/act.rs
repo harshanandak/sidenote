@@ -44,7 +44,12 @@ impl State {
         if let Some(face) = super::running(self) {
             if let Some(reason) = face.off {
                 hex::StopSource::Shortcut.reject("refused reason=disabled");
-                self.show_toast_for(reason, std::time::Duration::from_secs(4), tx);
+                self.show_toast_as(
+                    crate::ui::ToastKind::Problem,
+                    reason,
+                    std::time::Duration::from_secs(4),
+                    tx,
+                );
                 return;
             }
             if !face.busy
@@ -56,7 +61,8 @@ impl State {
             }
         }
         hex::StopSource::Shortcut.reject("refused reason=unavailable");
-        self.show_toast_for(
+        self.show_toast_as(
+            crate::ui::ToastKind::Problem,
             "The meeting cannot be stopped yet.",
             std::time::Duration::from_secs(4),
             tx,

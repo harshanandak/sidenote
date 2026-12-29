@@ -18,7 +18,16 @@ use sidenote::{
 use std::time::{Duration, Instant};
 
 /// How long "Copied summary" stays on screen.
-const TOAST_FOR: Duration = Duration::from_secs(2);
+pub(super) const TOAST_FOR: Duration = Duration::from_secs(2);
+
+/// What a toast reports, which decides whether it carries the tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToastKind {
+    /// The action finished: the tick.
+    Done,
+    /// A refusal, a failure or a warning: no mark.
+    Problem,
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Part {
@@ -63,13 +72,38 @@ impl State {
         duration: Duration,
         tx: &mut Tx,
     ) {
+        self.show_toast_as(ToastKind::Done, text, duration, tx);
+    }
+
+    /// Shows a toast of either kind, for callers whose message may be a refusal or a failure.
+    pub(super) fn show_toast_as(
+        &mut self,
+        kind: ToastKind,
+        text: impl Into<String>,
+        duration: Duration,
+        tx: &mut Tx,
+    ) {
         self.memory.settle_toast_action = None;
         self.memory.bulk_toast_action = false;
         self.delete_ui.undo = None;
         self.annotations.move_note.undo = None;
         self.ask_switch_toast = None;
         self.toast = Some((text.into(), Instant::now() + duration));
+        self.toast_problem = match kind {
+            ToastKind::Done => None,
+            ToastKind::Problem => self.toast.clone(),
+        };
         tx.wake_after(duration + Duration::from_millis(60));
+    }
+
+    /// The kind of the toast on screen. A problem counts only while its own toast is still the
+    /// one in `toast`, so a toast written there directly is never taken for a refusal.
+    pub(super) fn toast_kind(&self) -> ToastKind {
+        if self.toast.is_some() && self.toast == self.toast_problem {
+            ToastKind::Problem
+        } else {
+            ToastKind::Done
+        }
     }
 
     /// Drops a toast that has run out. True when it did, so the window draws again.
@@ -110,7 +144,12 @@ impl State {
             return;
         };
         if text.trim().is_empty() {
-            self.show_toast(format!("No {} to copy", part.name()), tx);
+            self.show_toast_as(
+                ToastKind::Problem,
+                format!("No {} to copy", part.name()),
+                TOAST_FOR,
+                tx,
+            );
             return;
         }
         tx.copy(text);
@@ -133,7 +172,7 @@ impl State {
             return;
         };
         if text.trim().is_empty() {
-            self.show_toast("No transcript to copy", tx);
+            self.show_toast_as(ToastKind::Problem, "No transcript to copy", TOAST_FOR, tx);
             return;
         }
         tx.copy(text);

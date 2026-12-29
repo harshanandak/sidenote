@@ -12,7 +12,7 @@ pub(super) use pane::{ASK_HEIGHT, ORDINARY_ASK_WIDTH, pane_edge, pane_layout, pa
 pub use pane::{PaneLayout, PaneRect};
 
 use super::{
-    State, icons, roles,
+    State, ToastKind, icons, roles,
     theme::{BODY_LH, Palette},
 };
 use rune::{
@@ -850,14 +850,15 @@ pub fn keycap(s: impl Into<String>, p: Palette) -> El {
         .border(1.0, p.line)
 }
 
-/// A short confirmation, pinned above the bottom controls. It slides in and fades; Rune
-/// shortens that to a fade when the system asks for reduced motion.
+/// A short message, pinned above the bottom controls. It slides in and fades; Rune shortens
+/// that to a fade when the system asks for reduced motion. Only a finished action has the tick.
 ///
 /// `on_toast` is the palette of the opposite theme: the toast's ground is the page's ink, so its
 /// mark and `action` take colours made for that ground. The kit toast keeps its message on one
 /// line, so a long one is broken here to fit the window.
 pub fn toast(
     text_: &str,
+    kind: ToastKind,
     action: Option<El>,
     (window_w, bottom): (f32, f32),
     p: Palette,
@@ -873,7 +874,10 @@ pub fn toast(
     } else {
         0.0
     };
-    let room = (window_w - GUTTERS - PADDING - MARK_AND_GAP - action_w).clamp(80.0, MAX_TEXT);
+    let mark = (kind == ToastKind::Done)
+        .then(|| label("\u{2713}", 13.0, 700.0, on_toast.ok).key("toast-tick"));
+    let mark_w = if mark.is_some() { MARK_AND_GAP } else { 0.0 };
+    let room = (window_w - GUTTERS - PADDING - mark_w - action_w).clamp(80.0, MAX_TEXT);
     let style = roles::text_style(TextStyle::new(12.5, 500.0).lh(18.0));
     let message = rune::text::measure_line_metrics(text_, style, Some(room))
         .into_iter()
@@ -886,17 +890,43 @@ pub fn toast(
         .px(12.0)
         .items_center()
         .transition(super::kit::motion::toast())
-        .child(super::kit::toast::toast(
-            message,
-            Some(label("\u{2713}", 13.0, 700.0, on_toast.ok)),
-            action,
-            p,
-        ))
+        .child(super::kit::toast::toast(message, mark, action, p))
 }
 
 #[cfg(test)]
 mod tests {
     use super::recording_time;
+
+    #[test]
+    fn a_toast_without_the_tick_gives_its_width_to_the_words() {
+        use super::toast;
+        use crate::ui::{ToastKind, theme};
+        use rune::{Cx, El, Env, Runtime, col};
+
+        fn view(kind: &ToastKind, _: &mut Cx<ToastKind>) -> El {
+            let p = theme::palette(false);
+            let words = "to be or not to be ".repeat(8);
+            let shown = toast(&words, *kind, None, (300.0, 0.0), p, theme::palette(true));
+            col().w(300.0).h(400.0).child(shown)
+        }
+        let measure = |kind| {
+            let mut rt = Runtime::new(kind, view, (300.0, 400.0), Env::default());
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let tick = elements
+                .iter()
+                .any(|e| e.key.as_deref() == Some("toast-tick"));
+            let words = elements
+                .iter()
+                .find(|e| e.text.as_deref().is_some_and(|text| text.contains("to be")))
+                .expect("the message");
+            (tick, words.rect[2])
+        };
+        let (done_tick, done_width) = measure(ToastKind::Done);
+        let (problem_tick, problem_width) = measure(ToastKind::Problem);
+        assert!(done_tick && !problem_tick);
+        assert!(problem_width > done_width, "{problem_width} {done_width}");
+    }
 
     #[test]
     fn points_and_their_labels_follow_the_text_settings() {

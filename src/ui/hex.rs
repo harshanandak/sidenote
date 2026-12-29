@@ -2324,7 +2324,12 @@ impl State {
             return false;
         }
         self.hex.warned_recording = recording.cloned();
-        self.show_toast_for(MICROPHONE_SILENT, MICROPHONE_SILENT_FOR, tx);
+        self.show_toast_as(
+            super::ToastKind::Problem,
+            MICROPHONE_SILENT,
+            MICROPHONE_SILENT_FOR,
+            tx,
+        );
         tx.announce(MICROPHONE_SILENT, rune::LiveRegion::Assertive);
         true
     }
