@@ -165,6 +165,8 @@ struct Face {
     in_captures: bool,
     /// The recorder hears nothing from the microphone.
     silent: bool,
+    computer_silent: bool,
+    saving_failed: bool,
     busy: bool,
     stopping: bool,
     /// Why the recording cannot be paused, resumed or stopped right now.
@@ -192,6 +194,8 @@ impl Face {
             movement: s.movement_mode,
             in_captures: s.config.meeting_icon_in_captures,
             silent: false,
+            computer_silent: false,
+            saving_failed: false,
             busy: false,
             stopping: false,
             off: None,
@@ -264,7 +268,11 @@ fn running(s: &State) -> Option<Face> {
     shown.then(|| Face {
         screen: None,
         meeting: view.id.clone(),
+        saving_failed: s
+            .native_live_snapshot()
+            .is_some_and(|live| live.saving_failed),
         silent: status != RecordingStatus::Paused && s.microphone_silent(),
+        computer_silent: status != RecordingStatus::Paused && s.computer_silent(),
         status,
         time: elapsed_text(&view),
         movement: s.movement_mode,
@@ -600,8 +608,10 @@ fn tick(nub: &mut Nub, clock: f64, tx: &mut Tx) -> bool {
 fn spec(nub: &Nub) -> OverlaySpec<Nub> {
     let screens = rune::displays();
     let screen = home(&screens, &nub.spot);
-    OverlaySpec::new(KEY, (BAR, BAR), bar::view)
-        .interactive(true)
+    let spec = OverlaySpec::new(KEY, (BAR, BAR), bar::view);
+    #[cfg(target_os = "windows")]
+    let spec = spec.renderer(rune::RendererKind::Cpu);
+    spec.interactive(true)
         .options(OverlayOptions {
             placement: screen.map(|screen| resting(screen, &nub.spot)),
             display: screen.map_or(DisplayTarget::Primary, target),
@@ -688,6 +698,10 @@ fn open_note() {
 /// Sends a button's press to the app, for the meeting the button was drawn for.
 fn press(nub: &mut Nub, act: Act) {
     let Some(meeting) = nub.face.meeting.clone() else {
+        if act == Act::Stop {
+            crate::ui::hex::StopSource::Pill.reject("refused reason=no-meeting");
+            nub.fail(act, None);
+        }
         return;
     };
     nub.said = None;
@@ -714,7 +728,17 @@ fn answer(nub: &mut Nub, answer: call_question::Answer) {
 /// Runs `act` in the app and gives the nub its answer. A hidden nub keeps no message for later;
 /// the app's notice says it instead.
 fn send(s: &mut State, act: Act, meeting: &str) {
-    let answer = act.perform(s, meeting);
+    send_from(s, act, meeting, crate::ui::hex::StopSource::Pill);
+}
+
+fn send_from(s: &mut State, act: Act, meeting: &str, source: crate::ui::hex::StopSource) {
+    let mut answer = act.perform_from(s, meeting, source);
+    if act == Act::Stop && answer.is_none() {
+        source.reject("refused reason=changed");
+        let message = "The meeting changed. Stop was not sent.";
+        s.notice = Some(message.into());
+        answer = Some(Err(Some(message.into())));
+    }
     let shown = SEEN.with_borrow(Option::is_some);
     notice::hear(s, act, meeting, &answer, shown);
     if let Some(nub) = made() {

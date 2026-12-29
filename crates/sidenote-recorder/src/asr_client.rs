@@ -4,6 +4,7 @@
 //! Wave 1 slice W7. New code; see ADR 0011.
 
 use crate::ASR_SAMPLE_RATE;
+pub use crate::chunk_level::silent;
 use crate::protocol::{self, ErrorKind, ModelKind, Request, Response};
 use crate::transcriber::{Chunk, LanguageHint, TranscribeError, Transcriber, Transcript, Word};
 use std::io::{self, Read};
@@ -162,6 +163,8 @@ fn error_with_stderr_tail(error: TranscribeError, tail: Option<String>) -> Trans
 pub struct WorkerTranscriber {
     exe: PathBuf,
     model: PathBuf,
+    detector: Option<PathBuf>,
+    detector_attempted: bool,
     kind: ModelKind,
     vocabulary: Vec<String>,
     allowed_languages: Vec<String>,
@@ -211,6 +214,8 @@ impl WorkerTranscriber {
             model,
             kind,
             vocabulary,
+            detector: None,
+            detector_attempted: false,
             allowed_languages: Vec::new(),
             gpu: true,
             child: None,
@@ -230,6 +235,47 @@ impl WorkerTranscriber {
     pub fn with_allowed_languages(mut self, allowed_languages: Vec<String>) -> Self {
         self.allowed_languages = allowed_languages;
         self
+    }
+
+    /// Load the verified local detector alongside ASR on first use and after restarts.
+    pub fn with_detector(mut self, detector: Option<PathBuf>) -> Self {
+        self.detector = detector;
+        self
+    }
+
+    fn load_detector(&mut self) -> Result<(), TranscribeError> {
+        if self.detector_attempted {
+            return Ok(());
+        }
+        let Some(path) = &self.detector else {
+            return Ok(());
+        };
+        let request = Request::Load {
+            model_path: path.to_string_lossy().into_owned(),
+            kind: ModelKind::SileroVad,
+            vocabulary: Vec::new(),
+            gpu: false,
+        };
+        self.detector_attempted = true;
+        let deadline = deadline_after(LOAD_TIMEOUT);
+        self.write_request(&request, deadline)?;
+        match self.read_response(deadline)? {
+            Response::Loaded {
+                kind: ModelKind::SileroVad,
+                ..
+            } => Ok(()),
+            Response::Error {
+                kind: ErrorKind::Model,
+                ..
+            } => {
+                eprintln!("Silero unavailable, using the audio level gate");
+                Ok(())
+            }
+            _ => {
+                self.kill();
+                Err(protocol_mismatch())
+            }
+        }
     }
 
     /// Compute backends the worker reported at handshake, such as `"vulkan"` and `"cpu"`.
@@ -302,6 +348,7 @@ impl WorkerTranscriber {
         hint: &LanguageHint,
     ) -> Result<Transcript, TranscribeError> {
         self.ensure_running()?;
+        self.load_detector()?;
         let id = self.take_id();
         let count = sample_count(chunk.samples.len())?;
         let deadline = deadline_after(transcribe_timeout(chunk.samples.len()));
@@ -386,6 +433,7 @@ impl WorkerTranscriber {
 
     fn start_worker_inner(&mut self) -> Result<(), TranscribeError> {
         self.kill();
+        self.detector_attempted = false;
         self.stderr_tail = None;
         if self.cancel.load(Ordering::Acquire) {
             return Err(TranscribeError::WorkerExited);
@@ -745,6 +793,8 @@ mod tests {
             model: PathBuf::from("model.gguf"),
             kind,
             vocabulary: Vec::new(),
+            detector: None,
+            detector_attempted: false,
             allowed_languages: Vec::new(),
             gpu: true,
             child: None,
@@ -786,6 +836,38 @@ mod tests {
         assert_eq!(words[0].end_ms, 60_480);
         assert_eq!(words[1].text, "world");
         assert_eq!(words[1].start_ms, 60_500);
+    }
+
+    #[test]
+    fn detector_load_failure_leaves_asr_available_without_repeated_loads() {
+        let mut worker = test_worker(ModelKind::Whisper).with_detector(Some("vad.gguf".into()));
+        let (writer, requests) = mpsc::channel::<WriterJob>();
+        let (responses, reader) = mpsc::channel();
+        worker.writer = Some(writer);
+        worker.reader = Some(reader);
+        let peer = std::thread::spawn(move || {
+            let job = requests.recv().unwrap();
+            let request = protocol::read_header::<Request>(&job.frame[..]).unwrap();
+            assert!(matches!(
+                request,
+                Some(Request::Load {
+                    kind: ModelKind::SileroVad,
+                    ..
+                })
+            ));
+            job.ack.send(Ok(())).unwrap();
+            responses
+                .send(Ok(Some(Response::Error {
+                    id: None,
+                    kind: ErrorKind::Model,
+                    message: "missing".into(),
+                })))
+                .unwrap();
+        });
+        worker.load_detector().unwrap();
+        peer.join().unwrap();
+        worker.load_detector().unwrap();
+        assert_eq!(worker.kind, ModelKind::Whisper);
     }
 
     #[test]

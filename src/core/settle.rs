@@ -200,6 +200,28 @@ pub fn recovery_pending(root: &Path) -> io::Result<bool> {
     Ok(!intents.is_subset(&outcomes))
 }
 
+pub(super) struct Publication {
+    pub stamp: String,
+    pub digest: blake3::Hash,
+}
+
+impl Mutation {
+    fn publish(&self, path: &Path) -> io::Result<Option<Publication>> {
+        if self.file == FileKind::Projects && !self.create_only {
+            return store_io::write(path, &self.after).map(|()| None);
+        }
+        let bytes = serde_json::to_vec_pretty(&self.after)?;
+        Ok(
+            store_io::publish_artifact(path, &bytes, !self.create_only, true)?.map(|stamp| {
+                Publication {
+                    stamp,
+                    digest: blake3::hash(&bytes),
+                }
+            }),
+        )
+    }
+}
+
 impl Store {
     pub fn new(root: PathBuf, meetings: PathBuf) -> Self {
         Self { root, meetings }
@@ -259,8 +281,28 @@ impl Store {
     ) -> io::Result<Vec<(Vec<String>, String)>> {
         Ok(sync_state::settle_versions(&self.root, store)?
             .into_iter()
-            .filter(|(key, _)| prefixes.iter().any(|prefix| key.starts_with(prefix)))
+            .filter(|(key, _)| {
+                prefixes.iter().any(|prefix| {
+                    if store == super::summary_edits::FILE {
+                        super::summary_edits::key_in_scope(key, prefix)
+                    } else {
+                        key.starts_with(prefix)
+                    }
+                })
+            })
             .collect())
+    }
+    /// The summary edits a replacement was agreed against, so recovery refuses if they change.
+    /// Read it before checking consent, so an edit arriving in between is refused too.
+    /// Undo ignores it: a later summary edit says nothing about the task being undone.
+    fn edit_guard(&self, meeting: &str) -> io::Result<Guard> {
+        let store = super::summary_edits::FILE.to_string();
+        let prefixes = vec![super::summary_edits::key_scope(meeting)];
+        Ok(Guard {
+            versions: self.versions(&store, &prefixes)?,
+            store,
+            prefixes,
+        })
     }
     fn project_source(&self, meeting: &str) -> io::Result<Option<Value>> {
         Ok(self
@@ -403,14 +445,10 @@ impl Store {
             &serde_json::to_vec(&value)?,
         )
     }
-    fn commit(&self, mutation: Mutation, entries: Vec<Entry>) -> io::Result<()> {
+    fn commit(&self, mutation: Mutation, entries: Vec<Entry>) -> io::Result<Option<Publication>> {
         if entries.is_empty() {
             let path = self.source(&mutation.meeting, &mutation.file)?;
-            return if mutation.create_only {
-                store_io::publish(&path, &serde_json::to_vec_pretty(&mutation.after)?)
-            } else {
-                store_io::write(&path, &mutation.after)
-            };
+            return mutation.publish(&path);
         }
         let sequence = self
             .intents()?
@@ -434,7 +472,7 @@ impl Store {
         )?;
         self.land(&intent)
     }
-    fn land(&self, intent: &Intent) -> io::Result<()> {
+    fn land(&self, intent: &Intent) -> io::Result<Option<Publication>> {
         let stores: BTreeSet<_> = intent
             .entries
             .iter()
@@ -450,7 +488,7 @@ impl Store {
         };
         let current = self.read(&path)?;
         if current.as_ref() == Some(&intent.mutation.after) {
-            return self.finish(intent, true);
+            return self.finish(intent, true).map(|()| None);
         }
         if current != intent.mutation.before {
             self.finish(intent, false)?;
@@ -464,20 +502,17 @@ impl Store {
                 ));
             }
         }
-        if intent.mutation.create_only {
-            store_io::publish(&path, &serde_json::to_vec_pretty(&intent.mutation.after)?)?;
-        } else {
-            store_io::write(&path, &intent.mutation.after)?;
-        }
+        let publication = intent.mutation.publish(&path)?;
         sync_state::settle_fence();
-        self.finish(intent, true)
+        self.finish(intent, true)?;
+        Ok(publication)
     }
     fn recover_locked(&self) -> io::Result<usize> {
         let mut recovered = 0;
         for intent in self.intents()? {
             if self.outcome(&intent)?.is_none() {
                 match self.land(&intent) {
-                    Ok(()) => recovered += 1,
+                    Ok(_) => recovered += 1,
                     Err(e) if self.outcome(&intent)?.is_some() => {
                         let _ = e;
                     }
@@ -500,6 +535,35 @@ impl Store {
         summary: &Value,
         create_only: bool,
     ) -> io::Result<()> {
+        self.publish_summary_stamped(meeting, summary, create_only)
+            .map(drop)
+    }
+    pub(super) fn publish_summary_stamped(
+        &self,
+        meeting: &str,
+        summary: &Value,
+        create_only: bool,
+    ) -> io::Result<Option<Publication>> {
+        self.publish_summary_inner(meeting, summary, create_only, None, false)
+    }
+
+    pub(super) fn publish_replaced_summary(
+        &self,
+        meeting: &str,
+        summary: &Value,
+        edit_consent: Option<&str>,
+    ) -> io::Result<Option<Publication>> {
+        self.publish_summary_inner(meeting, summary, false, edit_consent, true)
+    }
+
+    fn publish_summary_inner(
+        &self,
+        meeting: &str,
+        summary: &Value,
+        create_only: bool,
+        edit_consent: Option<&str>,
+        check_edits: bool,
+    ) -> io::Result<Option<Publication>> {
         let _lock = self.lock()?;
         super::DeviceSettings::load_in(&self.root)?;
         self.recover_locked()?;
@@ -511,6 +575,15 @@ impl Store {
         let before = self.read(&path)?;
         if create_only && before.is_some() {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+        }
+        let mut edit_guard = None;
+        if check_edits && before.is_some() {
+            edit_guard = Some(self.edit_guard(meeting)?);
+            let folder = path
+                .parent()
+                .ok_or_else(|| invalid("Missing meeting folder"))?;
+            super::summary_edits::Store::new(&self.root, folder, meeting)
+                .check_replace_consent(edit_consent)?;
         }
         let mut entries = vec![];
         for (index, task) in summary
@@ -594,6 +667,9 @@ impl Store {
                 },
             });
         }
+        if let Some(entry) = entries.first_mut() {
+            entry.target.guards.extend(edit_guard);
+        }
         self.commit(
             Mutation {
                 meeting: meeting.into(),
@@ -652,6 +728,7 @@ impl Store {
             },
             vec![entry],
         )
+        .map(drop)
     }
     fn entries_locked(&self) -> io::Result<Vec<Entry>> {
         let mut out = vec![];
@@ -724,11 +801,16 @@ impl Store {
         if !active[&entry.id] {
             return Err(invalid("This change has already been undone."));
         }
+        let mut entry = entry.clone();
+        entry
+            .target
+            .guards
+            .retain(|guard| guard.store != super::summary_edits::FILE);
         let path = self.source(&entry.source_meeting_id, &entry.target.file)?;
         let current = self
             .read(&path)?
             .ok_or_else(|| invalid("This item was deleted. Nothing was changed."))?;
-        if !self.guards_match(entry)? {
+        if !self.guards_match(&entry)? {
             return Err(invalid(
                 "You changed this item since Sidenote settled it. Nothing was changed.",
             ));
@@ -793,7 +875,8 @@ impl Store {
                 create_only: false,
             },
             vec![undo.clone()],
-        )?;
+        )
+        .map(drop)?;
         Ok(undo)
     }
     pub fn recent(&self) -> io::Result<Vec<Row>> {

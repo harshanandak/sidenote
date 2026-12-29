@@ -36,14 +36,15 @@ macro_rules! paused_test {
     };
 }
 
-fn runtime(state: State) -> Runtime<State> {
-    let mut rt = Runtime::with_text(
+/// Boxed: tests that reopen the app hold several runtimes, too large for one test thread's stack.
+fn runtime(state: State) -> Box<Runtime<State>> {
+    let mut rt = Box::new(Runtime::with_text(
         state,
         view,
         WIDE,
         Env::default(),
         TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
-    );
+    ));
     rt.set_system_dark(false);
     rt.settle_all();
     rt.frame(0.0);
@@ -90,7 +91,7 @@ fn finish_busy(rt: &mut Runtime<State>) {
     rt.frame(0.2);
 }
 
-fn fixture_runtime() -> (Fixture, Arc<FakeNative>, Runtime<State>) {
+fn fixture_runtime() -> (Fixture, Arc<FakeNative>, Box<Runtime<State>>) {
     let (api, mut state, _) = Fixture::start_idle();
     crate::ui::updates::settings_fixture(&mut state);
     state.listener_probed(
@@ -180,7 +181,6 @@ fn logo_pause_and_resume(saved: bool) {
         });
         meetings_pointer(&mut rt);
         tap(&mut rt, &format!("meeting-{first_id}"));
-        tap(&mut rt, "notes-inspector-open");
         assert_eq!(rt.state.selected.as_deref(), Some(first_id.as_str()));
     }
     assert_eq!(rt.state.on_live(), !saved);
@@ -327,7 +327,7 @@ fn close(rt: &mut Runtime<State>) {
     assert_eq!(format!("{tx:?}"), format!("{expected:?}"));
 }
 
-fn reopen() -> (Runtime<State>, Arc<FakeNative>) {
+fn reopen() -> (Box<Runtime<State>>, Arc<FakeNative>) {
     let mut state = State::new();
     state.listener_probed(
         Some(ListenerStatus {

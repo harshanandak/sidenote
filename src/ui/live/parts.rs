@@ -16,6 +16,67 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+#[derive(Default)]
+pub(super) struct ProgressWriter {
+    worker: Option<(mpsc::Sender<Work>, thread::JoinHandle<()>)>,
+}
+
+impl ProgressWriter {
+    fn duration(&mut self, root: &Path, meeting: &Meeting, id: &str, elapsed: u64) {
+        let mut meeting = meeting.clone();
+        let root = root.to_owned();
+        let part = id.to_owned();
+        self.submit(Box::new(move || {
+            let _ = meeting.save_progress(&root, false, Some((&part, elapsed)));
+        }));
+    }
+
+    fn submit(&mut self, save: Work) {
+        if self.worker.is_none() {
+            let (tx, rx) = mpsc::channel::<Work>();
+            if let Ok(handle) = thread::Builder::new()
+                .name("meeting-progress".into())
+                .spawn(move || {
+                    for write in rx {
+                        write();
+                    }
+                })
+            {
+                self.worker = Some((tx, handle));
+            }
+        }
+        if let Some((tx, _)) = &self.worker {
+            if let Err(err) = tx.send(save) {
+                self.finish();
+                (err.0)();
+            }
+        } else {
+            save();
+        }
+    }
+
+    fn finish(&mut self) {
+        if let Some((tx, handle)) = self.worker.take() {
+            drop(tx);
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for ProgressWriter {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+impl State {
+    pub(in crate::ui) fn finish_progress(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.progress.finish();
+        }
+    }
+}
+
 const NOTES_FAILURE_RECHECK: Duration = Duration::from_millis(250);
 const RECOVERY_SAVE_ERROR: &str = "Could not restore the recording.";
 pub(in crate::ui) const PART_FINISHING_WAIT: &str =
@@ -42,12 +103,20 @@ fn cleanup_empty(
     }
 }
 
-fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool, bool)> {
+struct RestoreCandidates {
+    meetings: Vec<Meeting>,
+    cleanup_failed: bool,
+    retry: bool,
+    damaged: bool,
+}
+
+fn restore_candidates(root: &Path) -> std::io::Result<RestoreCandidates> {
     let skipped = meeting_parts::restore_skips(root);
     let mut candidates = Vec::new();
     let mut cleanup_failed = false;
     let mut retry = false;
-    for m in meeting_parts::list(root)?
+    let (saved, damaged) = meeting_parts::list_undamaged(root)?;
+    for m in saved
         .into_iter()
         .filter(|m| m.phase != SavedPhase::Ended || m.pending_start_ms.is_some())
     {
@@ -62,7 +131,12 @@ fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool, bool)
             candidates.push(fresh);
         }
     }
-    Ok((candidates, cleanup_failed, retry))
+    Ok(RestoreCandidates {
+        meetings: candidates,
+        cleanup_failed,
+        retry,
+        damaged,
+    })
 }
 
 fn set_wall_start(live: &mut Live, m: &Meeting) {
@@ -125,6 +199,178 @@ fn recovery_sample_step(
     (!cooling && growing, false)
 }
 
+#[derive(Default)]
+pub(super) struct TranscriptWork {
+    running: Option<mpsc::Receiver<TranscriptResult>>,
+    pending: Option<TranscriptRequest>,
+    previous: Option<(u64, Arc<Vec<LiveLine>>)>,
+    #[cfg(test)]
+    before_read: Option<Work>,
+}
+
+struct TranscriptRequest {
+    recording: u64,
+    phase: Phase,
+    recovering: bool,
+    meeting: Meeting,
+    hex: PathBuf,
+    manifests: Vec<serde_json::Value>,
+}
+
+impl TranscriptRequest {
+    fn current(&self, live: &Live) -> bool {
+        live.recording_id == self.recording
+            && live.phase == self.phase
+            && live.recovering_part == self.recovering
+            && !live.pause_save_pending
+            && !live.start_failed
+            && live.session.as_ref().is_some_and(|m| {
+                m.id == self.meeting.id
+                    && m.phase == self.meeting.phase
+                    && m.pending_start_ms == self.meeting.pending_start_ms
+                    && m.pending_start_id == self.meeting.pending_start_id
+                    && same_layout(&m.parts, &self.meeting.parts)
+            })
+    }
+}
+
+/// The last part's length grows while it records and moves no line, so it is not compared.
+fn same_layout(now: &[meeting_parts::Part], then: &[meeting_parts::Part]) -> bool {
+    let earlier = now.len().saturating_sub(1);
+    now.len() == then.len()
+        && now[..earlier] == then[..earlier]
+        && now.last().map(|p| (&p.id, p.started_ms)) == then.last().map(|p| (&p.id, p.started_ms))
+}
+
+struct TranscriptResult {
+    request: TranscriptRequest,
+    version: u64,
+    baseline: Option<Arc<[core::Line]>>,
+    lines: Option<(Vec<LiveLine>, Arc<Vec<LiveLine>>)>,
+    saved: Option<(String, Arc<[core::Line]>)>,
+}
+
+impl State {
+    fn start_transcript(&mut self) {
+        let Some(live) = &mut self.live else {
+            return;
+        };
+        if live.transcript_work.running.is_some() {
+            return;
+        }
+        let Some(request) = live.transcript_work.pending.take() else {
+            return;
+        };
+        if !request.current(live) {
+            return;
+        }
+        let baseline = self
+            .meetings
+            .iter()
+            .find(|m| m.id == request.meeting.id)
+            .map(|m| m.lines.clone());
+        let (version, empty) = {
+            let feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
+            (feed.version, feed.lines.is_empty())
+        };
+        let work = &mut live.transcript_work;
+        let previous = work.previous.clone().filter(|(v, _)| *v == version);
+        let wake = self.waker.clone();
+        let (tx, rx) = mpsc::channel();
+        #[cfg(test)]
+        let before_read = work.before_read.take();
+        let started = thread::Builder::new()
+            .name("meeting-transcript".into())
+            .spawn(move || {
+                #[cfg(test)]
+                if let Some(block) = before_read {
+                    block();
+                }
+                let (lines, raw) = request
+                    .meeting
+                    .live_transcript(&request.hex, &request.manifests);
+                let same = previous
+                    .as_ref()
+                    .map_or(empty && lines.is_empty(), |(_, old)| **old == lines);
+                let lines = (!same).then(|| (lines.clone(), Arc::new(lines)));
+                let saved = raw.ok().map(|text| {
+                    let parsed = core::parse_transcript(&text);
+                    (text, parsed.into())
+                });
+                let _ = tx.send(TranscriptResult {
+                    request,
+                    version,
+                    baseline,
+                    lines,
+                    saved,
+                });
+                if let Some(wake) = wake {
+                    wake();
+                }
+            });
+        if started.is_ok() {
+            work.running = Some(rx);
+        }
+    }
+
+    pub(super) fn poll_transcript(&mut self, wait: bool) -> bool {
+        let stopping = self.hex_stop_pending();
+        let Some(live) = &mut self.live else {
+            return false;
+        };
+        let Some(rx) = &live.transcript_work.running else {
+            return false;
+        };
+        let result = if wait {
+            rx.recv().ok()
+        } else {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return false,
+                result => result.ok(),
+            }
+        };
+        live.transcript_work.running = None;
+        let mut changed = false;
+        if let Some(result) = result
+            && !stopping
+            && result.request.current(live)
+        {
+            let saved = self
+                .meetings
+                .iter_mut()
+                .find(|m| m.id == result.request.meeting.id);
+            let current = match (&result.baseline, &saved) {
+                (Some(old), Some(m)) => Arc::ptr_eq(old, &m.lines),
+                (None, None) => true,
+                _ => false,
+            };
+            let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
+            if current && feed.version == result.version {
+                let retired = result.lines.map(|(lines, previous)| {
+                    feed.version += 1;
+                    let version = feed.version;
+                    changed = true;
+                    (std::mem::replace(&mut feed.lines, lines), version, previous)
+                });
+                drop(feed);
+                if let Some((_, version, previous)) = retired {
+                    live.transcript_work.previous = Some((version, previous));
+                }
+                if let (Some(saved), Some((text, lines))) = (saved, result.saved)
+                    && saved.transcript_raw != text
+                {
+                    saved.transcript_raw = text;
+                    saved.lines = lines;
+                    self.list_rev += 1;
+                    changed = true;
+                }
+            }
+        }
+        self.start_transcript();
+        changed
+    }
+}
+
 impl State {
     pub(super) fn hex_starts_next_live(&self, meeting: Option<&Meeting>) -> bool {
         if !self.hex_fresh_recording()
@@ -168,8 +414,24 @@ impl State {
     }
 
     pub(in crate::ui) fn parts_sync(&mut self) {
+        self.sync_parts_state();
+        self.start_transcript();
+        #[cfg(test)]
+        while self
+            .live
+            .as_ref()
+            .is_some_and(|l| l.transcript_work.running.is_some())
+        {
+            self.poll_transcript(true);
+        }
+    }
+
+    fn sync_parts_state(&mut self) {
         if self.hex_stop_pending() || self.live.as_ref().is_some_and(|l| l.scene) {
             return;
+        }
+        if !self.hex.parts_restore_checked || self.hex.stops_restore_failed {
+            self.hex_restore_finishing_stops();
         }
         self.hex_finish_stops();
         if let Some(pending) = self
@@ -231,11 +493,24 @@ impl State {
         if restoring || switching.is_some() {
             self.hex.parts_restore_checked = true;
             let candidates = match switching {
-                Some(owner) => Ok((vec![owner.clone()], false, false)),
+                Some(owner) => Ok(RestoreCandidates {
+                    meetings: vec![owner.clone()],
+                    cleanup_failed: false,
+                    retry: false,
+                    damaged: false,
+                }),
                 None => restore_candidates(&root),
             };
             match candidates {
-                Ok((mut all, mut cleanup_failed, mut retry)) => {
+                Ok(RestoreCandidates {
+                    meetings: mut all,
+                    mut cleanup_failed,
+                    mut retry,
+                    damaged,
+                }) => {
+                    if damaged && self.hex.error.is_none() {
+                        self.hex.error = Some("Could not read meeting parts.");
+                    }
                     if restoring {
                         self.hex.restored_pending_starts = all
                             .iter()
@@ -395,7 +670,12 @@ impl State {
             live.generate_after_pause = false;
             live.pause_save_pending = false;
             if active_id.is_none() {
-                let _ = m.pause(&root);
+                live.progress.finish();
+                if m.pause(&root).is_err() {
+                    live.pause_save_pending = true;
+                    self.hex.error = Some("Could not save paused meeting.");
+                    return;
+                }
                 live.phase = Phase::Paused;
                 live.stopped = Some(Instant::now());
             }
@@ -476,21 +756,32 @@ impl State {
             if let Some((id, _)) = duration {
                 adopted = Some((id.to_owned(), m.elapsed_ms()));
             }
-            if notes_ready || duration.is_some() {
+            if let Some((id, elapsed)) = duration
+                && m.requested_parts <= m.notes_parts
+                && m.pending_start_ms.is_none()
+                && live.phase == Phase::Recording
+                && !live.recovering_part
+            {
+                live.progress.duration(&root, m, id, elapsed);
+            } else if notes_ready || duration.is_some() {
+                live.progress.finish();
                 let _ = m.save_progress(&root, notes_ready, duration);
             }
-            let lines = m.live_lines(&hex, &manifests);
-            let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(saved) = self.meetings.iter_mut().find(|saved| saved.id == m.id) {
-                saved.minutes = Some(m.elapsed_ms().div_ceil(60_000));
-                self.list_rev += 1;
-                if let Ok(text) = m.view_text_with_manifests(&hex, &manifests) {
-                    saved.lines = core::parse_transcript(&text).into();
-                    saved.transcript_raw = text;
+                let minutes = Some(m.elapsed_ms().div_ceil(60_000));
+                if saved.minutes != minutes {
+                    saved.minutes = minutes;
+                    self.list_rev += 1;
                 }
             }
-            feed.lines = lines;
-            feed.version += 1;
+            live.transcript_work.pending = Some(TranscriptRequest {
+                recording: live.recording_id,
+                phase: live.phase,
+                recovering: live.recovering_part,
+                meeting: m.clone(),
+                hex: hex.clone(),
+                manifests,
+            });
         }
         if let (Some((part_id, total_ms)), Some(at)) = (adopted, adopted_at) {
             live.adopt_duration(&part_id, total_ms, adopted_wall_ms, at);
@@ -502,6 +793,7 @@ impl State {
             && m.id == owner.id
             && m.can_recover_recording(&part)
         {
+            live.progress.finish();
             let mut meeting = m.clone();
             let session = live.recording_id;
             let queued = self.hex_spawn(move |_| {
@@ -533,7 +825,13 @@ impl State {
                     .and_then(|m| m.parts.last())
                     .is_some_and(|part| Some(&part.id) == active_id.as_ref())
             {
-                self.hex_record_stop(active_id);
+                if let Some(part) = active_id.as_ref()
+                    && self.hex.native_recorder.is_some()
+                {
+                    self.hex_scoped_stop_from(part.clone(), false, hex::StopSource::Automatic);
+                } else {
+                    self.hex_record_stop(active_id);
+                }
             }
         }
     }
@@ -605,7 +903,7 @@ impl State {
                 if core::recording_guard::receipt(&self.store.root, id)
                     == core::recording_guard::Eligibility::Short =>
             {
-                self.hex.notes_error.take_if(|(meeting, _)| meeting == id);
+                self.hex.notes_error.remove(id);
                 self.request_refresh();
             }
             _ => {
@@ -642,6 +940,7 @@ impl State {
         message: &'static str,
     ) -> bool {
         self.deferred_notes_failures.remove(id);
+        self.finish_progress();
         let saved = meeting_parts::pause_failed_submission(&core::state_dir(), id, requested_parts);
         match &saved {
             Ok(None) => return false,
@@ -668,7 +967,6 @@ impl State {
                         && m.requested_parts == requested_parts
                 })
         });
-        let owns_live = live.is_some();
         let paused = saved.is_ok();
         if let Some(live) = live {
             live.phase = Phase::Paused;
@@ -682,13 +980,7 @@ impl State {
         if paused {
             self.request_refresh();
         }
-        if self
-            .selected
-            .as_deref()
-            .map_or(owns_live, |selected| selected == id)
-        {
-            self.hex.notes_error = Some((id.into(), message));
-        }
+        self.hex.notes_error.insert(id.into(), message);
         true
     }
     pub(super) fn parts_drop_unstarted(&mut self, closing: bool) -> bool {
@@ -1016,6 +1308,7 @@ impl State {
     }
 
     pub(in crate::ui) fn parts_paused(&mut self) {
+        self.finish_progress();
         let Some(live) = &mut self.live else {
             return;
         };
@@ -1046,11 +1339,16 @@ impl State {
                     .as_ref()
                     .is_none_or(|m| m.pending_start_ms.is_none() && !self.hex_has_finishing(&m.id))
         }) {
-            self.generate_live_notes();
+            self.generate_live_notes(false);
         }
     }
 
-    pub(in crate::ui) fn parts_finish_stored_stop(&mut self, record: &Record) -> bool {
+    pub(in crate::ui) fn parts_finish_stored_stop(
+        &mut self,
+        record: &Record,
+        restored: bool,
+    ) -> bool {
+        self.finish_progress();
         let root = core::state_dir();
         let id = &record.stop.aggregate_id;
         let part = &record.stop.part_id;
@@ -1065,41 +1363,93 @@ impl State {
             Ok(_) => return true,
             Err(_) => return false,
         };
+        if saved.wait == meeting_completion::Wait::Cancelled
+            || (restored && (!saved.summary_pending || saved.notes != NotesIntent::Generate))
+        {
+            let _ = meeting_completion::clear_summary(&root, &saved.stop);
+            return true;
+        }
+        if restored && (self.hex.repair_deferred || sidenote::recorder::recovering()) {
+            return false;
+        }
         let mut meeting = match meeting_parts::read(&root, id) {
             Ok(Some(meeting)) => meeting,
             Ok(None) => return true,
             Err(_) => return false,
         };
-        if meeting.parts.last().is_none_or(|last| last.id != *part)
-            || meeting.phase == SavedPhase::Ended
-        {
+        if meeting.parts.last().is_none_or(|last| last.id != *part) || meeting.ended_in_hex() {
+            let _ = meeting_completion::clear_summary(&root, &saved.stop);
             return true;
         }
         if meeting.pending_start_ms.is_some() {
             return false;
         }
         let hex = core::meetings_dir();
+        if restored {
+            let Ok(settled) = meeting.notes_settled(&root, &hex) else {
+                return false;
+            };
+            if settled
+                || core::notes::settings()
+                    .is_ok_and(|settings| settings.engine() == core::notes::Engine::Off)
+            {
+                let _ = meeting_completion::clear_summary(&root, &saved.stop);
+                return true;
+            }
+        }
+        if meeting.phase == SavedPhase::Ended
+            && (!restored
+                || (meeting.requested_parts != 0 && meeting.requested_parts != meeting.parts.len()))
+        {
+            let _ = meeting_completion::clear_summary(&root, &saved.stop);
+            return true;
+        }
         let input = hex.join(part);
-        let complete = core::file_reads::read(&input.join("manifest.json"), 1024 * 1024)
-            .ok()
-            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
-            .is_some_and(|manifest| manifest["status"] == "complete")
+        let requested = saved.notes == NotesIntent::Generate
+            && meeting.parts.len() == 1
+            && meeting.terminal_reason.is_none();
+        let manifest =
+            core::file_reads::read(&input.join("manifest.json"), 1024 * 1024).and_then(|raw| {
+                serde_json::from_slice::<serde_json::Value>(&raw).map_err(std::io::Error::from)
+            });
+        let failed_or_gone = match &manifest {
+            Ok(m) => m["status"].as_str() == Some("failed"),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        };
+        if restored && failed_or_gone {
+            let _ = meeting_completion::clear_summary(&root, &saved.stop);
+            return true;
+        }
+        let ready = manifest
+            .and_then(|manifest| core::notes::queue::notes_input(&input, &manifest, requested));
+        let missing = ready
+            .as_ref()
+            .err()
+            .and_then(core::notes::queue::interruption_error);
+        let complete = ready.is_ok()
             && core::file_reads::checked_metadata(&input.join("transcript.ndjson"))
                 .is_ok_and(|metadata| metadata.is_file());
-        if !complete {
-            self.hex.notes_error = Some((id.clone(), PART_FINISHING_WAIT));
+        if !complete && missing.is_none() {
+            self.hex.notes_error.insert(id.clone(), PART_FINISHING_WAIT);
             return false;
         }
-        if saved.notes == NotesIntent::Generate {
+        if saved.notes == NotesIntent::Generate && missing.is_none() {
+            let retry = restored && meeting.phase == SavedPhase::Ended;
             return !self.pending_notes_submissions.contains_key(id)
-                && self.generate_meeting_notes(meeting, false);
+                && self.submit_parts_notes(meeting, retry, false, Some(saved.stop), None);
+        }
+        let _ = meeting_completion::clear_summary(&root, &saved.stop);
+        if meeting.phase == SavedPhase::Ended {
+            return true;
         }
         if meeting
             .refresh(&hex)
             .and_then(|()| meeting.pause(&root))
             .is_err()
         {
-            self.hex.notes_error = Some((id.clone(), "Could not save paused meeting."));
+            self.hex
+                .notes_error
+                .insert(id.clone(), "Could not save paused meeting.");
             return false;
         }
         if let Some(live) = &mut self.live
@@ -1110,7 +1460,10 @@ impl State {
             live.pause_save_pending = false;
             live.stopped = Some(Instant::now());
         }
-        self.hex.notes_error.take_if(|(meeting, _)| meeting == id);
+        self.hex.notes_error.remove(id);
+        if let Some(message) = missing {
+            self.hex.notes_error.insert(id.clone(), message);
+        }
         self.request_refresh();
         true
     }
@@ -1345,6 +1698,15 @@ impl State {
         if self.updates.applying || self.hex_stop_pending() {
             return;
         }
+        if self
+            .live
+            .as_ref()
+            .is_some_and(|live| live.pause_save_pending)
+        {
+            self.hex.error = Some("Could not save paused meeting.");
+            return;
+        }
+        self.finish_progress();
         if self.native_backend_owns() && self.native_paused() && self.native_matches_resume_target()
         {
             self.native_resume_recording();
@@ -1400,7 +1762,7 @@ impl State {
             self.pause_meeting(true, |s| s.hex_submit_stop(hex::recording_id(s), true));
             return;
         }
-        self.generate_live_notes();
+        self.generate_live_notes(true);
     }
 
     /// Generate notes for the meeting whose control was rendered. Unlike
@@ -1408,9 +1770,28 @@ impl State {
     /// active recorder: a paused or ended meeting's already finished parts are
     /// enough for the notes input, and notes jobs are keyed by meeting id.
     pub(in crate::ui) fn meeting_generate_for(&mut self, rendered_id: &str) {
-        if self.hex_stop_pending() || self.updates.applying {
-            return;
-        }
+        self.meeting_generate_from(rendered_id, hex::StopSource::Page);
+    }
+
+    /// The part of `meeting` the recorder is recording now.
+    fn recorded_part(&self, meeting: &Meeting) -> Option<String> {
+        hex::recording_id(self)
+            .filter(|id| !id.is_empty())
+            .filter(|_| self.hex_recording() || self.native_recording_active())
+            .filter(|active| {
+                meeting.pending_start_id.as_ref() == Some(active)
+                    || meeting.parts.iter().any(|part| part.id == *active)
+            })
+    }
+
+    /// Serves both Stop and Generate notes. Only a meeting that is being recorded has
+    /// something to stop, so only then is a refusal worded as a Stop. A refused press of
+    /// the pill or shortcut is always logged, in case the app wrongly thinks it is paused.
+    pub(in crate::ui) fn meeting_generate_from(
+        &mut self,
+        rendered_id: &str,
+        source: hex::StopSource,
+    ) {
         let root = core::state_dir();
         let live_session = self
             .live
@@ -1418,15 +1799,36 @@ impl State {
             .and_then(|live| live.session.as_ref())
             .filter(|session| session.id == rendered_id)
             .cloned();
-        let meeting = match live_session {
-            Some(meeting) => Some(meeting),
-            None => match meeting_parts::read(&root, rendered_id) {
-                Ok(parts) => parts,
-                Err(_) => {
-                    self.hex.error = Some("This meeting is no longer available.");
-                    return;
+        let found = match live_session {
+            Some(meeting) => Ok(Some(meeting)),
+            None => meeting_parts::read(&root, rendered_id),
+        };
+        let recording = matches!(&found, Ok(Some(meeting))
+            if meeting.phase == SavedPhase::Recording || self.recorded_part(meeting).is_some());
+        let stop_pressed = recording || !matches!(source, hex::StopSource::Page);
+        let pending = self.hex_stop_pending();
+        if pending || self.updates.applying {
+            if stop_pressed {
+                source.reject(if pending {
+                    "refused reason=pending"
+                } else {
+                    "refused reason=updating"
+                });
+            }
+            let notice = match (pending, recording) {
+                (true, true) => "Stopping recording…",
+                (false, true) => "Wait for the update to finish before stopping.",
+                (true, false) if !self.updates.applying => {
+                    "Another recording is still stopping. Try again when it finishes."
                 }
-            },
+                (_, false) => "Wait for the update to finish, then try again.",
+            };
+            self.notice = Some(notice.into());
+            return;
+        }
+        let Ok(meeting) = found else {
+            self.hex.error = Some("This meeting is no longer available.");
+            return;
         };
         let Some(meeting) = meeting else {
             if let Some(saved) = self.meetings.iter().find(|m| m.id == rendered_id) {
@@ -1439,25 +1841,57 @@ impl State {
             return;
         };
         if meeting.pending_start_ms.is_some() || meeting.parts.is_empty() {
-            self.hex.notes_error = Some((rendered_id.into(), WAIT_FOR_PARTS));
+            if stop_pressed {
+                source.reject("refused reason=parts-pending");
+            }
+            self.hex
+                .notes_error
+                .insert(rendered_id.into(), WAIT_FOR_PARTS);
             return;
         }
-        if let Some(active) = hex::recording_id(self).filter(|id| !id.is_empty())
-            && (self.hex_recording() || self.native_recording_active())
-            && (meeting.pending_start_id.as_deref() == Some(active.as_str())
-                || meeting.parts.iter().any(|part| part.id == active))
-        {
-            self.hex_submit_scoped_stop(active, true);
+        if let Some(active) = self.recorded_part(&meeting) {
+            self.hex_scoped_stop_from(active, true, source);
             return;
         }
         if meeting.phase == SavedPhase::Recording {
-            self.hex.notes_error = Some((
+            source.reject("refused reason=changed");
+            self.hex.notes_error.insert(
                 rendered_id.into(),
                 "Pause the meeting before generating notes.",
-            ));
+            );
+            return;
+        }
+        if matches!(source, hex::StopSource::Page) && self.needs_live_check(&meeting) {
+            self.check_live_edits(meeting.id);
             return;
         }
         self.generate_meeting_notes(meeting, true);
+    }
+
+    fn needs_live_check(&self, meeting: &Meeting) -> bool {
+        meeting.requested_parts > 0
+            || self
+                .meetings
+                .iter()
+                .any(|m| m.id == meeting.id && m.has_summary())
+    }
+
+    pub(in crate::ui) fn generate_checked_notes(
+        &mut self,
+        meeting: Meeting,
+        consent: Option<String>,
+    ) {
+        if self.hex_stop_pending() {
+            return;
+        }
+        if meeting.phase == SavedPhase::Recording
+            || self.recorded_part(&meeting).is_some()
+            || meeting.pending_start_ms.is_some()
+            || meeting.parts.is_empty()
+        {
+            return;
+        }
+        self.submit_parts_notes(meeting, true, false, None, consent);
     }
 
     fn track_notes_request(&mut self, pending: &std::sync::Weak<()>) {
@@ -1466,7 +1900,7 @@ impl State {
         self.live_notes_requests.push(pending.clone());
     }
 
-    fn generate_live_notes(&mut self) {
+    fn generate_live_notes(&mut self, manual: bool) {
         let Some(live) = &self.live else {
             return;
         };
@@ -1474,6 +1908,10 @@ impl State {
             return;
         };
         if live.notes_request.strong_count() > 0 {
+            return;
+        }
+        if manual && self.needs_live_check(m) {
+            self.check_live_edits(m.id.clone());
             return;
         }
         self.generate_meeting_notes(m.clone(), live.generate_after_pause);
@@ -1492,19 +1930,27 @@ impl State {
             && core::recording_guard::receipt(&core::state_dir(), id)
                 == core::recording_guard::Eligibility::Short
         {
-            self.submit_parts_notes(meeting, true, true);
+            self.submit_parts_notes(meeting, true, true, None, None);
         }
     }
 
     fn generate_meeting_notes(&mut self, prepared: Meeting, retry: bool) -> bool {
-        self.submit_parts_notes(prepared, retry, false)
+        self.submit_parts_notes(prepared, retry, false, None, None)
     }
 
-    fn submit_parts_notes(&mut self, mut prepared: Meeting, retry: bool, anyway: bool) -> bool {
+    fn submit_parts_notes(
+        &mut self,
+        mut prepared: Meeting,
+        retry: bool,
+        anyway: bool,
+        stop: Option<meeting_completion::Stop>,
+        consent: Option<String>,
+    ) -> bool {
         if self.updates.applying {
             return false;
         }
         let root = core::state_dir();
+        self.finish_progress();
         let id = prepared.id.clone();
         let unprepared = prepared.requested_parts != prepared.parts.len();
         let preparation = if anyway || prepared.phase != SavedPhase::Ended || unprepared {
@@ -1528,6 +1974,7 @@ impl State {
         match preparation {
             Ok(meeting_parts::PreparedNotes { folder, left_out }) => {
                 if !left_out.is_empty() {
+                    self.hex.parts_unusable = false;
                     self.hex.parts_notice = Some((id.clone(), left_out_notice(&left_out)));
                 }
                 let requested_parts = prepared.requested_parts;
@@ -1549,12 +1996,32 @@ impl State {
                     let result = (if anyway {
                         sidenote::listener::generate_short_meeting(&meeting)
                     } else {
-                        sidenote::listener::generate_meeting(&meeting)
+                        sidenote::listener::generate_meeting(&meeting, consent)
                     })
                     .map_err(|_| {
                         use sidenote::hex_engine::{CompatibilityReason, HexError};
                         HexError::unsupported(CompatibilityReason::NotesRequestUnavailable)
                     });
+                    if let Some(stop) = &stop
+                        && (matches!(
+                            &result,
+                            Ok(None)
+                                | Ok(Some(core::notes::Submission {
+                                    admission: core::notes::Admission::Queued(_)
+                                        | core::notes::Admission::Existing(_),
+                                    ..
+                                }))
+                        ) || (matches!(
+                            &result,
+                            Ok(Some(core::notes::Submission {
+                                admission: core::notes::Admission::Skipped,
+                                ..
+                            }))
+                        ) && core::recording_guard::receipt(&root, &meeting)
+                            == core::recording_guard::Eligibility::Short))
+                    {
+                        let _ = meeting_completion::clear_summary(&root, stop);
+                    }
                     drop(submission);
                     let _ = events.send(Event::Hex(hex::Msg::NotesRequested {
                         id: meeting,
@@ -1581,19 +2048,27 @@ impl State {
                     live.generate_after_pause = false;
                     self.hex.error = None;
                 }
-                self.hex.notes_error.take_if(|(meeting, _)| meeting == &id);
+                self.hex.notes_error.remove(&id);
                 self.request_refresh();
                 true
             }
             Err(error) => {
+                if let Some(message) = core::notes::queue::interruption_error(&error) {
+                    self.hex.notes_error.insert(id, message);
+                    if owns_live {
+                        self.hex.error = Some(message);
+                    }
+                    return false;
+                }
                 if let Some(meeting_parts::NotesBlocked::Unusable(parts)) =
                     meeting_parts::NotesBlocked::of(&error)
                 {
                     if owns_live {
                         self.hex.error.take_if(|error| *error == WAIT_FOR_PARTS);
                     }
-                    self.hex.notes_error.take_if(|(meeting, _)| meeting == &id);
-                    self.hex.parts_notice = Some((id, unusable_notice(parts)));
+                    self.hex.notes_error.remove(&id);
+                    self.hex.parts_unusable = true;
+                    self.hex.parts_notice = Some((id, unusable_notice(parts, &prepared)));
                     return false;
                 }
                 let message = if error.kind() == std::io::ErrorKind::WouldBlock {
@@ -1604,7 +2079,7 @@ impl State {
                 if owns_live {
                     self.hex.error = Some(message);
                 } else {
-                    self.hex.notes_error = Some((id, message));
+                    self.hex.notes_error.insert(id, message);
                 }
                 false
             }
@@ -1612,14 +2087,32 @@ impl State {
     }
 }
 
+impl State {
+    pub(in crate::ui) fn notes_blocked_by_parts(&self, id: &str) -> bool {
+        self.hex.parts_unusable
+            && self
+                .hex
+                .parts_notice
+                .as_ref()
+                .is_some_and(|(meeting, _)| meeting == id)
+    }
+}
+
+const AUDIO_FORMAT: &str = "SideNote couldn't read the audio to generate notes.";
+
 const NO_SAVED_REASON: &str = "the recorder saved no reason";
 
 fn first_reason(parts: &[meeting_parts::LeftOut]) -> &str {
-    parts
+    let reason = parts
         .iter()
         .find_map(|part| part.reason.as_deref())
-        .unwrap_or(NO_SAVED_REASON)
-        .trim_end_matches('.')
+        .unwrap_or(NO_SAVED_REASON);
+    if reason == hound::Error::InvalidSampleFormat.to_string() {
+        sidenote::listener::log(reason);
+        AUDIO_FORMAT
+    } else {
+        reason.trim_end_matches('.')
+    }
 }
 
 /// Said when notes go ahead without some parts.
@@ -1630,13 +2123,25 @@ fn left_out_notice(parts: &[meeting_parts::LeftOut]) -> String {
     };
     format!(
         "Notes leave out {which} that could not be used: {}.",
-        first_reason(parts)
+        first_reason(parts).trim_end_matches('.')
     )
 }
 
 /// Said when every part is final and none can be used.
-fn unusable_notice(parts: &[meeting_parts::LeftOut]) -> String {
-    format!("Notes can't be made: {}.", first_reason(parts))
+fn unusable_notice(parts: &[meeting_parts::LeftOut], meeting: &Meeting) -> String {
+    let reason = first_reason(parts);
+    if reason != AUDIO_FORMAT {
+        return format!("Notes can't be made: {reason}.");
+    }
+    if meeting.view_text(&core::meetings_dir()).is_ok_and(|text| {
+        core::parse_transcript(&text)
+            .iter()
+            .any(|line| !line.text.trim().is_empty())
+    }) {
+        format!("{reason} Open Transcript to see the saved text.")
+    } else {
+        reason.into()
+    }
 }
 
 #[cfg(test)]
@@ -1742,6 +2247,243 @@ mod left_out_tests {
         (state, meeting)
     }
 
+    #[test]
+    fn close_drains_waiting_progress_in_order() {
+        let _scope = crate::test_paths::scoped();
+        let (mut state, meeting) = state_with_paused_meeting();
+        let writer = &mut state.live.as_mut().unwrap().progress;
+        let (release, wait) = mpsc::channel();
+        let (sent, received) = mpsc::channel();
+        writer.submit(Box::new(move || wait.recv().unwrap()));
+        for elapsed in [1000, 2000] {
+            let root = core::state_dir();
+            writer.duration(&root, &meeting, SECOND, elapsed);
+            let sent = sent.clone();
+            writer.submit(Box::new(move || {
+                let saved = meeting_parts::read(&root, FIRST).unwrap().unwrap();
+                sent.send(saved.parts.last().unwrap().duration_ms).unwrap();
+            }));
+        }
+        release.send(()).unwrap();
+        assert!(state.live_close());
+        assert_eq!(received.try_iter().collect::<Vec<_>>(), [1000, 2000]);
+        let saved = meeting_parts::read(&core::state_dir(), FIRST)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.parts.last().unwrap().duration_ms, 2000);
+    }
+
+    #[test]
+    fn failed_pause_blocks_resume_until_pause_is_durable() {
+        let _scope = crate::test_paths::scoped();
+        let (mut state, mut meeting) = state_with_paused_meeting();
+        let root = core::state_dir();
+        meeting.phase = SavedPhase::Recording;
+        meeting.save(&root).unwrap();
+        let live = state.live.as_mut().unwrap();
+        live.session = Some(meeting);
+        live.phase = Phase::Recording;
+        let record = root
+            .join("local/meeting-parts")
+            .join(format!("{FIRST}.json"));
+        let backup = record.with_extension("bak");
+        std::fs::rename(&record, &backup).unwrap();
+        std::fs::create_dir(&record).unwrap();
+        state.parts_paused();
+        assert_eq!(state.hex.error, Some("Could not save paused meeting."));
+        assert_eq!(state.live.as_ref().unwrap().phase, Phase::Recording);
+        std::fs::remove_dir(&record).unwrap();
+        std::fs::rename(backup, record).unwrap();
+        state.hex.error = None;
+        state.meeting_resume();
+        assert_eq!(state.hex.error, Some("Could not save paused meeting."));
+        let before = meeting_parts::read(&root, FIRST).unwrap().unwrap();
+        assert_eq!(before.phase, SavedPhase::Recording);
+        assert!(before.pending_start_ms.is_none());
+        state.parts_paused();
+        let saved = meeting_parts::read(&root, FIRST).unwrap().unwrap();
+        assert_eq!(saved.phase, SavedPhase::Paused);
+        assert!(!state.live.as_ref().unwrap().pause_save_pending);
+    }
+
+    fn transcript_state() -> State {
+        let (mut state, meeting) = state_with_paused_meeting();
+        write_part(FIRST, "complete", None);
+        write_part(SECOND, "complete", None);
+        let mut saved = CatalogMeeting::load_pending(&core::meetings_dir().join(FIRST)).unwrap();
+        saved.id = meeting.id;
+        state.meetings.push(saved);
+        state.live.as_mut().unwrap().scene = false;
+        state.hex.parts_restore_checked = true;
+        state
+    }
+
+    fn revisions(state: &State) -> (u64, u64) {
+        let live = state.live.as_ref().unwrap();
+        (live.feed.lock().unwrap().version, state.list_rev)
+    }
+
+    #[test]
+    fn paused_duration_change_redraws_without_new_words() {
+        let _scope = crate::test_paths::scoped();
+        let mut state = transcript_state();
+        state.live_tick();
+        let before = revisions(&state);
+        assert_eq!(state.meetings[0].minutes, Some(1));
+        std::fs::write(
+            core::meetings_dir().join(SECOND).join("manifest.json"),
+            r#"{"status":"complete","duration_ms":65000}"#,
+        )
+        .unwrap();
+        state.live.as_mut().unwrap().parts_checked = None;
+        assert!(state.live_tick());
+        assert_eq!(state.meetings[0].minutes, Some(2));
+        assert_eq!(revisions(&state), (before.0, before.1 + 1));
+    }
+
+    #[test]
+    fn failed_notes_stay_with_the_meeting_after_selection_changes() {
+        let _scope = crate::test_paths::scoped();
+        let (mut state, meeting) = state_with_paused_meeting();
+        write_part(FIRST, "complete", None);
+        write_part(SECOND, "complete", None);
+        let work = state.capture_live_work();
+        let id = meeting.id.clone();
+        assert!(state.generate_meeting_notes(meeting, true));
+        drop(work.try_recv().unwrap());
+        let parts = state.pending_notes_submissions[&id].1;
+        state.selected = Some("300-3".into());
+        state.live = None;
+        assert!(state.parts_notes_failed(&id, parts, "Submission failed."));
+        assert_eq!(
+            state.hex.notes_error.get(&id).copied(),
+            Some("Submission failed.")
+        );
+        assert!(!state.hex.notes_error.contains_key("300-3"));
+    }
+
+    #[test]
+    fn unchanged_transcript_keeps_revisions_and_saved_lines() {
+        let _scope = crate::test_paths::scoped();
+        let mut state = transcript_state();
+        state.parts_sync();
+        let before = revisions(&state);
+        let feed_ptr = state
+            .live
+            .as_ref()
+            .unwrap()
+            .feed
+            .lock()
+            .unwrap()
+            .lines
+            .as_ptr();
+        let lines = state.meetings[0].lines.clone();
+        assert_eq!(lines.len(), 2);
+        state.parts_sync();
+        assert_eq!(before, revisions(&state));
+        assert_eq!(
+            feed_ptr,
+            state
+                .live
+                .as_ref()
+                .unwrap()
+                .feed
+                .lock()
+                .unwrap()
+                .lines
+                .as_ptr()
+        );
+        assert!(Arc::ptr_eq(&lines, &state.meetings[0].lines));
+        let folder = core::meetings_dir().join(SECOND);
+        std::fs::write(
+            folder.join("english-transcript.md"),
+            "[00:00:01] You (en): More words",
+        )
+        .unwrap();
+        state.parts_sync();
+        let live = state.live.as_ref().unwrap();
+        let feed = live.feed.lock().unwrap();
+        assert_eq!(feed.lines[1].text, "Recording resumed");
+        assert_eq!(feed.lines[2].text, "More words");
+        assert!(feed.version > before.0);
+        assert!(state.list_rev > before.1);
+        assert!(state.meetings[0].transcript_raw.contains("More words"));
+    }
+
+    fn blocked_pass(state: &mut State) -> mpsc::Sender<()> {
+        let (entered, ready) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let work = &mut state.live.as_mut().unwrap().transcript_work;
+        work.before_read = Some(Box::new(move || {
+            entered.send(()).unwrap();
+            resume.recv().unwrap();
+        }));
+        state.sync_parts_state();
+        state.start_transcript();
+        ready.recv().unwrap();
+        release
+    }
+
+    #[test]
+    fn blocked_read_leaves_feed_free_and_rejects_old_recording_or_parts() {
+        for replace in [true, false] {
+            let _scope = crate::test_paths::scoped();
+            let mut state = transcript_state();
+            let release = blocked_pass(&mut state);
+            let live = state.live.as_ref().unwrap();
+            assert!(live.feed.try_lock().is_ok());
+            let before = revisions(&state);
+            let live = state.live.as_mut().unwrap();
+            if replace {
+                live.recording_id += 1;
+            } else {
+                live.session.as_mut().unwrap().parts.pop();
+            }
+            release.send(()).unwrap();
+            assert!(!state.poll_transcript(true));
+            assert_eq!(before, revisions(&state));
+        }
+    }
+
+    #[test]
+    fn a_part_that_grows_during_the_read_still_publishes() {
+        for (part, published) in [(1, true), (0, false)] {
+            let _scope = crate::test_paths::scoped();
+            let mut state = transcript_state();
+            let release = blocked_pass(&mut state);
+            let live = state.live.as_mut().unwrap();
+            live.session.as_mut().unwrap().parts[part].duration_ms += 2_000;
+            release.send(()).unwrap();
+            assert_eq!(state.poll_transcript(true), published);
+        }
+    }
+
+    #[test]
+    fn stop_during_read_keeps_final_words_from_both_parts() {
+        let _scope = crate::test_paths::scoped();
+        let mut state = transcript_state();
+        let live = state.live.as_mut().unwrap();
+        live.phase = Phase::Recording;
+        live.session.as_mut().unwrap().phase = SavedPhase::Recording;
+        let release = blocked_pass(&mut state);
+        state.live_stopped();
+        let folder = core::meetings_dir().join(SECOND);
+        std::fs::write(
+            folder.join("english-transcript.md"),
+            "[00:00:02] You (en): Last words",
+        )
+        .unwrap();
+        state.sync_parts_state();
+        state.start_transcript();
+        release.send(()).unwrap();
+        assert!(!state.poll_transcript(true));
+        assert!(state.poll_transcript(true));
+        assert_eq!(state.live.as_ref().unwrap().phase, Phase::Paused);
+        let raw = &state.meetings[0].transcript_raw;
+        assert!(raw.contains("Synthetic words"));
+        assert!(raw.contains("Last words"));
+    }
+
     fn skipped_short_state() -> (
         State,
         String,
@@ -1769,17 +2511,17 @@ mod left_out_tests {
             })),
         );
         assert!(!state.pending_notes_submissions.contains_key(&id));
-        assert!(state.hex.notes_error.is_none());
+        assert!(state.hex.notes_error.is_empty());
         assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
         (state, id, work)
     }
 
     #[test]
-    fn short_banner_offers_generation_only_on_the_queue_engine() {
+    fn short_banner_offers_generation_unless_notes_are_off() {
         let _scope = crate::test_paths::scoped();
         let (mut state, _, _work) = skipped_short_state();
         state.ai_notes.settings = Some(core::notes::NotesSettings {
-            engine: "scripts".into(),
+            engine: "off".into(),
             script: Some("hex-meeting-watch.ps1".into()),
             ..Default::default()
         });
@@ -1793,10 +2535,12 @@ mod left_out_tests {
             .element
         };
         let mut rt = rune::Runtime::new(state, view, (360.0, 480.0), rune::Env::default());
-        for (time, offered) in [(0.0, false), (1.0, true)] {
-            if offered {
-                rt.update(|s, _| s.ai_notes.settings.as_mut().unwrap().engine = "app".into());
-            }
+        for (time, engine, offered) in [
+            (0.0, "off", false),
+            (1.0, "scripts", true),
+            (2.0, "app", true),
+        ] {
+            rt.update(|s, _| s.ai_notes.settings.as_mut().unwrap().engine = engine.into());
             rt.frame(time);
             assert!(
                 rt.elements()
@@ -1826,6 +2570,12 @@ mod left_out_tests {
         assert!(work.try_recv().is_err());
         assert!(!core::recording_guard::is_kept(&root, &id));
         state.ai_notes.settings = Some(core::notes::NotesSettings {
+            engine: "scripts".into(),
+            script: Some(root.join("notes.ps1")),
+            ..Default::default()
+        });
+        assert!(crate::ui::notes_status::short_override(&state, &id));
+        state.ai_notes.settings = Some(core::notes::NotesSettings {
             engine: "app".into(),
             ..Default::default()
         });
@@ -1853,6 +2603,33 @@ mod left_out_tests {
         );
         rt.update(|s, _| s.generate_short_notes(&id));
         assert!(work.try_recv().is_ok());
+    }
+
+    #[test]
+    fn format_failure_only_points_to_saved_words() {
+        for words in [true, false] {
+            let _scope = crate::test_paths::scoped();
+            let (mut state, meeting) = state_with_paused_meeting();
+            for id in [FIRST, SECOND] {
+                write_part(
+                    id,
+                    "failed",
+                    Some(&hound::Error::InvalidSampleFormat.to_string()),
+                );
+                if !words {
+                    std::fs::remove_file(core::meetings_dir().join(id).join("transcript.ndjson"))
+                        .unwrap();
+                }
+            }
+            assert!(!state.generate_meeting_notes(meeting.clone(), true));
+            assert!(state.notes_blocked_by_parts(&meeting.id));
+            let expected = if words {
+                "SideNote couldn't read the audio to generate notes. Open Transcript to see the saved text."
+            } else {
+                AUDIO_FORMAT
+            };
+            assert_eq!(state.hex.parts_notice.unwrap().1, expected);
+        }
     }
 
     #[test]

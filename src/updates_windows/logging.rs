@@ -1,4 +1,4 @@
-use super::{VERSION, log_writer};
+use super::log_writer;
 use std::process;
 
 static LOGGER: UpdateLogger = UpdateLogger;
@@ -40,8 +40,9 @@ impl log::Log for UpdateLogger {
             return;
         };
         let line = format!(
-            "phase=velopack pid={} current={VERSION} level={} message={message}\n",
+            "phase=velopack pid={} current={} level={} message={message}\n",
             process::id(),
+            log_writer::current_version(),
             record.level(),
         );
         log_writer::record(
@@ -55,11 +56,12 @@ impl log::Log for UpdateLogger {
 
 #[cfg(test)]
 mod tests {
+    use super::super::VERSION;
     use super::log_writer::event;
     use super::*;
     use std::{
         fs,
-        io::{Read, Write},
+        io::Write,
         path::{Path, PathBuf},
         process::{Command, Stdio},
         thread,
@@ -100,6 +102,8 @@ mod tests {
             super::super::init_logging();
             log::info!(target: "velopack::app", "VelopackApp: Fast callback hook triggered.");
             let version = "2.3.4-dev.1".parse().unwrap();
+            let build = "2.3.4-dev.5.main.135+northwind".parse().unwrap();
+            event("test_build", Some(&build), None, true);
             event("test_handoff", Some(&version), Some(5), true);
             wait_for_record(root.into(), "target=2.3.4-dev.1 os_error=5\n");
             return;
@@ -112,6 +116,8 @@ mod tests {
         let log =
             fs::read_to_string(root.path().join("Sidenote/updates/logs").join(ACTIVE)).unwrap();
         assert!(log.contains(SDK_MESSAGE));
+        assert!(log.contains("target=2.3.4-dev.5.main.135 os_error=-\n"));
+        assert!(!log.contains("northwind"));
         assert!(log.contains("phase=test_handoff pid="));
         assert!(log.contains(&format!("current={VERSION} target=2.3.4-dev.1 os_error=5")));
         for stream in [&output.stdout, &output.stderr] {
@@ -121,12 +127,22 @@ mod tests {
         }
     }
 
+    /// Only stops a hung child. A slow runner must never reach it.
+    const HANG_LIMIT: Duration = Duration::from_secs(60);
+
+    struct HandoffChild(process::Child);
+
+    impl Drop for HandoffChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
     #[test]
     fn logger_writes_handoff_record_before_exit() {
         if std::env::var_os(ROOT).is_some() {
-            log_writer::HANDOFF_TEST_ACK_WAIT
-                .set(Duration::from_millis(750))
-                .unwrap();
+            log_writer::HANDOFF_TEST_CHILD.set(()).unwrap();
             super::super::init_logging();
             let version = "2.3.4-dev.1".parse().unwrap();
             assert_eq!(log_writer::handoff_test_record(&version), Some(true));
@@ -136,14 +152,23 @@ mod tests {
         let directory = root.path().join("Sidenote/updates/logs");
         let active = directory.join(ACTIVE);
         let queue = log_writer::queue_lock(&directory).unwrap();
-        let mut child = child("logger_writes_handoff_record_before_exit", root.path())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut ready = [0];
-        child.stderr.take().unwrap().read_exact(&mut ready).unwrap();
-        assert_eq!(ready, *b"R");
+        let mut guard = HandoffChild(
+            child("logger_writes_handoff_record_before_exit", root.path())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let child = &mut guard.0;
+        let ready = directory.join("handoff-ready");
+        let deadline = Instant::now() + HANG_LIMIT;
+        while !ready.try_exists().unwrap() {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "child exited before readiness"
+            );
+            assert!(Instant::now() < deadline, "child did not signal readiness");
+            thread::sleep(Duration::from_millis(5));
+        }
 
         // A queued writer must leave the legacy lock available to old processes.
         let legacy = super::super::exclusive_at(&directory.join("velopack.log.lock")).unwrap();
@@ -156,7 +181,6 @@ mod tests {
             .unwrap();
         drop(legacy);
 
-        // Hold past the old lock retry window, then release before the acknowledgment expires.
         let release_at = Instant::now() + Duration::from_millis(350);
         loop {
             assert!(
@@ -171,6 +195,11 @@ mod tests {
         }
         assert_eq!(fs::read(&active).unwrap(), b"legacy\n");
         queue.unlock().unwrap();
+        let deadline = Instant::now() + HANG_LIMIT;
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "child hung after queue release");
+            thread::sleep(Duration::from_millis(5));
+        }
         assert!(child.wait().unwrap().success());
         assert_eq!(
             fs::read_to_string(active).unwrap(),

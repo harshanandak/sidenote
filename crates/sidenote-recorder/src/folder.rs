@@ -350,6 +350,7 @@ fn validate_meeting_id(id: &str) -> io::Result<()> {
 /// A meeting folder on disk: `<root>/<id>/` holding the manifest, the live
 /// transcript, the final transcript, and the track WAVs.
 pub struct MeetingFolder {
+    _active: Option<File>,
     dir: PathBuf,
     write_lock: Mutex<()>,
 }
@@ -357,13 +358,52 @@ pub struct MeetingFolder {
 impl MeetingFolder {
     /// Creates `<root>/<manifest.id>` if needed and writes the initial manifest.
     pub fn create(root: &Path, manifest: &MeetingManifest) -> io::Result<Self> {
+        Self::create_inner(root, manifest, None)
+    }
+
+    pub(crate) fn start(
+        root: &Path,
+        manifest: &MeetingManifest,
+        log: fn(&str),
+    ) -> io::Result<Self> {
+        Self::create_inner(root, manifest, Some(log))
+    }
+
+    /// Takes the recording lock without waiting.
+    pub fn claim(dir: PathBuf) -> io::Result<Self> {
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("active.lock"))?;
+        file.try_lock().map_err(io::Error::from)?;
+        Ok(Self {
+            dir,
+            _active: Some(file),
+            write_lock: Mutex::new(()),
+        })
+    }
+
+    fn create_inner(
+        root: &Path,
+        manifest: &MeetingManifest,
+        log: Option<fn(&str)>,
+    ) -> io::Result<Self> {
         validate_meeting_id(&manifest.id)?;
         let dir = root.join(&manifest.id);
         fs::create_dir_all(&dir)?;
-        let folder = Self {
-            dir,
-            write_lock: Mutex::new(()),
-        };
+        let folder = log
+            .and_then(|log| {
+                Self::claim(dir.clone())
+                    .map_err(|_| log("built-in recorder: active.lock unavailable"))
+                    .ok()
+            })
+            .unwrap_or_else(|| Self {
+                dir,
+                _active: None,
+                write_lock: Mutex::new(()),
+            });
         folder.write_manifest(manifest)?;
         Ok(folder)
     }

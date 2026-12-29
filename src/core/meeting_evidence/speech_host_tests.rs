@@ -33,6 +33,7 @@ enum Mode {
     Unready,
     Stall,
     Dead,
+    RetireFail,
 }
 
 #[derive(Default)]
@@ -42,10 +43,13 @@ struct Server {
     peak: usize,
     full: usize,
     uploads: Vec<(String, String)>,
+    requests: Vec<(String, String)>,
     connections: usize,
     snapshots: usize,
     replayed: bool,
     raw_keys: BTreeSet<String>,
+    /// What the fake host says about its language model. An older host says nothing.
+    language_model: Option<bool>,
 }
 
 struct Fixture {
@@ -170,13 +174,30 @@ impl Fixture {
             ) -> super::super::asr::Result<Vec<Value>>,
         >,
     ) -> io::Result<()> {
+        let host = Host::load(&self.settings).unwrap();
+        self.run_with_host(mode, host, local)
+    }
+
+    fn run_with_host(
+        &mut self,
+        mode: Mode,
+        host: Option<Host>,
+        local: Option<
+            impl FnMut(
+                &Path,
+                &Piece,
+                (u64, u64),
+                &super::super::Config,
+                Deadline,
+            ) -> super::super::asr::Result<Vec<Value>>,
+        >,
+    ) -> io::Result<()> {
         let (active, stopped) = mpsc::channel::<()>();
         let listener = &self.listener;
         let evidence = &self.collector.root;
         let state = &mut self.server;
         thread::scope(|scope| {
             let server = scope.spawn(move || state.serve(listener, evidence, mode, stopped));
-            let host = Host::load(&self.settings).unwrap();
             let result = upload_windows(
                 evidence,
                 &self.data,
@@ -317,6 +338,7 @@ impl Server {
             "Unexpected authorization"
         );
         assert!(!headers.contains_key("origin"));
+        self.requests.push((method.clone(), path.clone()));
         if method == "PUT" && matches!(mode, Mode::CutPut) {
             reader.read_exact(&mut [0u8; 100]).unwrap();
             return false;
@@ -335,6 +357,9 @@ impl Server {
             let mut status: Value = serde_json::from_str(READY).unwrap();
             if matches!(mode, Mode::Unready) {
                 status["asr"]["state"] = "unavailable".into();
+            }
+            if let Some(installed) = self.language_model {
+                status["asr"]["language_detection_model"] = installed.into();
             }
             reply(socket, 200, status);
             return false;
@@ -366,6 +391,10 @@ impl Server {
         let parts: Vec<_> = path.split('/').collect();
         let session = parts[3];
         if method == "DELETE" {
+            if matches!(mode, Mode::RetireFail) {
+                reply(socket, 500, Value::Null);
+                return false;
+            }
             self.retired += usize::from(self.sessions.remove(session).is_some());
             reply(socket, 204, Value::Null);
             return false;
@@ -450,7 +479,7 @@ impl Server {
             return true;
         }
         let mut payload = match mode {
-            Mode::Normal | Mode::BadMetrics => {
+            Mode::Normal | Mode::BadMetrics | Mode::RetireFail => {
                 result(1, 0) + &result(2, 1) + &result(3, 2) + &frame(4, "piece.done", &done)
             }
             Mode::Replay if cursor == 1 => {
@@ -471,7 +500,7 @@ impl Server {
             }
             _ => unreachable!(),
         };
-        let terminal = matches!(mode, Mode::Normal | Mode::BadMetrics)
+        let terminal = matches!(mode, Mode::Normal | Mode::BadMetrics | Mode::RetireFail)
             || matches!(mode, Mode::Replay) && cursor == 1;
         if terminal {
             // Let the client read terminal frames while the HTTP stream remains open.
@@ -619,6 +648,33 @@ fn speech_host_off_and_unready_send_no_audio() {
         fixture.run(mode).unwrap();
         assert_eq!(fixture.server.connections, connections);
         assert!(!fixture.data.join("local/speech-uploads").exists());
+    }
+}
+
+#[test]
+fn speech_host_without_a_language_model_gets_only_one_language_meetings() {
+    for (languages, language_model, sent) in [
+        (&["en", "hi"][..], Some(false), false),
+        (&["en", "hi"][..], Some(true), true),
+        (&["en", "hi"][..], None, true),
+        (&["hi"][..], Some(false), true),
+    ] {
+        let mut fixture = Fixture::new(true, 3);
+        let languages: Vec<_> = languages.iter().map(|&l| l.to_owned()).collect();
+        model_catalog::save_meeting_languages(&fixture.data, &languages).unwrap();
+        fixture.server.language_model = language_model;
+        fixture.capture(false);
+        fixture.run(Mode::Normal).unwrap();
+        let case = format!("{languages:?} {language_model:?}");
+        assert_eq!(fixture.server.uploads.len(), usize::from(sent), "{case}");
+        assert_eq!(
+            fixture.data.join("local/speech-uploads").exists(),
+            sent,
+            "{case}"
+        );
+        if !sent {
+            assert_eq!(fixture.server.connections, 1, "{case}: only the check");
+        }
     }
 }
 
@@ -952,4 +1008,142 @@ fn speech_host_resumed_piece_leaves_unmeasured_durations_absent() {
     assert_eq!(metrics.done_ms, None);
     assert_eq!(metrics.asr_seconds, Some(1.25));
     assert_eq!(metrics.audio_seconds, Some(3.0));
+}
+
+#[test]
+fn speech_host_off_with_finished_session_sends_only_delete() {
+    let mut fixture = Fixture::finished();
+    assert!(fixture.run(Mode::RetireFail).is_err());
+    let session = fixture.journal().session().unwrap().to_owned();
+    assert!(fixture.journal().done());
+    assert!(fixture.journal().session_host().is_some());
+
+    Host::load(&fixture.settings)
+        .unwrap()
+        .unwrap()
+        .stop_audio_uploads(&fixture.settings)
+        .unwrap();
+    fixture.server.requests.clear();
+    fixture.server.connections = 0;
+    fixture.server.retired = 0;
+
+    assert!(fixture.run(Mode::RetireFail).is_err());
+    assert_eq!(fixture.server.connections, 1);
+    assert_eq!(
+        fixture.server.requests,
+        vec![("DELETE".to_owned(), format!("/v1/sessions/{session}"))]
+    );
+    assert_eq!(fixture.journal().session(), Some(session.as_str()));
+    assert!(fixture.journal().session_host().is_some());
+
+    fixture.server.requests.clear();
+    fixture.server.connections = 0;
+    fixture.run(Mode::Normal).unwrap();
+    assert_eq!(fixture.server.connections, 1);
+    assert_eq!(
+        fixture.server.requests,
+        vec![("DELETE".to_owned(), format!("/v1/sessions/{session}"))]
+    );
+    assert_eq!(fixture.server.retired, 1);
+    assert!(fixture.journal().session().is_none());
+    assert!(fixture.journal().session_host().is_none());
+
+    fixture.server.requests.clear();
+    fixture.server.connections = 0;
+    fixture.run(Mode::Normal).unwrap();
+    assert_eq!(fixture.server.connections, 0);
+    assert!(fixture.server.requests.is_empty());
+}
+
+#[test]
+fn speech_host_off_sends_no_delete_when_the_session_has_no_recorded_host() {
+    let mut fixture = Fixture::finished();
+    assert!(fixture.run(Mode::RetireFail).is_err());
+    let session = fixture.journal().session().unwrap().to_owned();
+    fixture.journal().forget_session_host();
+
+    Host::load(&fixture.settings)
+        .unwrap()
+        .unwrap()
+        .stop_audio_uploads(&fixture.settings)
+        .unwrap();
+    fixture.server.requests.clear();
+    fixture.server.connections = 0;
+    fixture.server.retired = 0;
+
+    assert!(fixture.run(Mode::Normal).is_err());
+    assert_eq!(fixture.server.connections, 0);
+    assert!(fixture.server.requests.is_empty());
+    assert_eq!(fixture.server.retired, 0);
+    assert_eq!(fixture.journal().session(), Some(session.as_str()));
+}
+
+#[test]
+fn speech_host_off_with_unfinished_session_sends_no_request() {
+    let mut fixture = Fixture::finished();
+    fixture.run(Mode::Partial).unwrap();
+    let session = fixture.journal().session().unwrap().to_owned();
+    assert!(!fixture.journal().done());
+
+    Host::load(&fixture.settings)
+        .unwrap()
+        .unwrap()
+        .stop_audio_uploads(&fixture.settings)
+        .unwrap();
+    fixture.server.requests.clear();
+    fixture.server.connections = 0;
+
+    fixture.run(Mode::Normal).unwrap();
+    assert_eq!(fixture.server.connections, 0);
+    assert!(fixture.server.requests.is_empty());
+    assert_eq!(fixture.journal().session(), Some(session.as_str()));
+}
+
+#[test]
+fn speech_host_off_refuses_delete_for_changed_token_or_host() {
+    let mut fixture = Fixture::finished();
+    assert!(fixture.run(Mode::RetireFail).is_err());
+    let session = fixture.journal().session().unwrap().to_owned();
+    let url = format!("https://{}", fixture.listener.local_addr().unwrap());
+    let other = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    other.set_nonblocking(true).unwrap();
+    let other_url = format!("https://{}", other.local_addr().unwrap());
+
+    fixture.server.requests.clear();
+    fixture.server.connections = 0;
+
+    Host::save_and_consent(&fixture.settings, &url, b"different-synthetic-token").unwrap();
+    assert_eq!(
+        fixture.run(Mode::Normal).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    let old_host = Host::save_and_consent(&fixture.settings, &url, TOKEN).unwrap();
+    Host::save_and_consent(&fixture.settings, &url, b"different-synthetic-token").unwrap();
+    assert_eq!(
+        fixture
+            .run_with_host(Mode::Normal, Some(old_host), None::<LocalSpan>)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::PermissionDenied
+    );
+
+    Host::save_and_consent(&fixture.settings, &other_url, TOKEN).unwrap();
+    assert_eq!(
+        fixture.run(Mode::Normal).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    let old_host = Host::save_and_consent(&fixture.settings, &url, TOKEN).unwrap();
+    Host::save_and_consent(&fixture.settings, &other_url, TOKEN).unwrap();
+    assert_eq!(
+        fixture
+            .run_with_host(Mode::Normal, Some(old_host), None::<LocalSpan>)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::PermissionDenied
+    );
+
+    assert_eq!(fixture.server.connections, 0);
+    assert!(fixture.server.requests.is_empty());
+    assert!(matches!(other.accept(), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+    assert_eq!(fixture.journal().session(), Some(session.as_str()));
 }

@@ -14,6 +14,8 @@ const RESTARTING: &str = "Restarting to install the update…";
 const CONFIRMATION_NOTICE: &str = "update-confirmation";
 pub(super) const READY: &str = "Sidenote tries each update automatically at most once. Choose Install and restart to install or retry.";
 
+pub(super) type InstallRun = Box<dyn FnOnce(&dyn Fn(Phase)) -> Result<(), String> + Send>;
+
 pub struct Updates {
     pub status: Status,
     channel: Channel,
@@ -286,12 +288,21 @@ impl State {
         let events = self.events_tx.clone();
         let wake = self.waker.clone();
         self.start_pending_update(move |publish| {
-            updates::window_start(publish, |status| {
-                let _ = events.send(Event::ListenerStartupStatus(status));
+            let send = |event| {
+                let _ = events.send(event);
                 if let Some(wake) = &wake {
                     wake();
                 }
-            })
+            };
+            updates::window_start(
+                publish,
+                |status| send(Event::ListenerStartupStatus(status)),
+                || {
+                    let (answer, admitted) = std::sync::mpsc::channel();
+                    send(Event::InstallAsked(answer));
+                    admitted.recv().unwrap_or(false)
+                },
+            )
         });
     }
     pub(super) fn listener_startup_status(&mut self, status: updates::ListenerStatus) {
@@ -346,12 +357,17 @@ impl State {
         })
     }
     pub fn update_status(&mut self, status: Status) {
-        if status
-            .channel
-            .as_deref()
-            .is_some_and(|name| !name.eq_ignore_ascii_case(channel_label(self.updates.channel)))
+        self.update_status_with_channel(status, updates::channel);
+    }
+    fn update_status_with_channel(&mut self, status: Status, selected: impl FnOnce() -> Channel) {
+        if let Some(name) = status.channel.as_deref()
+            && !name.eq_ignore_ascii_case(channel_label(self.updates.channel))
         {
-            return;
+            let current = selected();
+            if !name.eq_ignore_ascii_case(channel_label(current)) {
+                return;
+            }
+            self.updates.channel = current;
         }
         let preparing = applying_phase(&status.phase);
         if self.updates.applying && !preparing {
@@ -531,6 +547,10 @@ impl State {
         {
             return None;
         }
+        let next = super::tasks::AfterSave::Install(Box::new(run));
+        let Some(super::tasks::AfterSave::Install(run)) = self.drafts_settled(next) else {
+            return None;
+        };
         self.updates.applying = true;
         self.updates.status.phase = Phase::Preparing;
         self.updates.status.error = None;
@@ -1047,14 +1067,15 @@ pub(super) fn listener_preparing(s: &State) -> bool {
         }
 }
 
+/// Sits in the title bar, which always has the room, so it never moves the page.
 pub(super) fn listener_wait_notice(s: &State, p: Palette) -> Option<El> {
     listener_preparing(s).then(|| {
         roles::SMALL
-            .wrap("Checking the meeting listener…", p.soft)
+            .line("Checking the meeting listener…", p.soft)
             .key("listener-startup-status")
             .role("status")
-            .px(24.0)
-            .py(6.0)
+            .shrink()
+            .min_w(0.0)
     })
 }
 
@@ -1592,6 +1613,34 @@ mod listener_tests {
             assert_eq!(updates.listener.error.as_deref(), Some("mismatched task"));
         }
     }
+    #[test]
+    fn lost_channel_finishes_check_but_a_previous_channels_reply_is_ignored() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        let fallback = Channel::DEFAULT_UPDATE;
+        let choice = if fallback == Channel::Dev {
+            Channel::Stable
+        } else {
+            Channel::Dev
+        };
+        state.updates.channel = choice;
+        state.updates.status.phase = Phase::Checking;
+        let reply = || Status {
+            channel: Some(channel_label(fallback).to_ascii_lowercase()),
+            phase: Phase::Idle,
+            ..Status::default()
+        };
+
+        state.update_status_with_channel(reply(), || choice);
+        assert_eq!(state.updates.channel, choice);
+        assert_eq!(state.updates.status.phase, Phase::Checking);
+
+        state.update_status_with_channel(reply(), || fallback);
+        assert_eq!(state.updates.channel, fallback);
+        assert_eq!(state.updates.status.phase, Phase::Idle);
+        assert!(!busy(&state.updates.status));
+    }
+
     #[test]
     fn channel_row_names_the_local_feed_override() {
         let folder = std::path::Path::new("E:/Sidenote updates");

@@ -106,10 +106,38 @@ impl PauseClock {
 pub(super) struct LevelShared {
     microphone: AtomicU32,
     system: AtomicU32,
+    pub(super) recording_system: AtomicBool,
+    heard_system: AtomicBool,
     pub(super) warnings: TrackWarnings,
 }
 
 impl LevelShared {
+    pub(super) fn observe_system(&self, samples: &[f32]) {
+        if !self.heard_system.load(Ordering::Relaxed) && samples.iter().any(|&sample| sample != 0.0)
+        {
+            self.heard_system.store(true, Ordering::Release);
+        }
+    }
+
+    pub(super) fn computer_silent(&self, pauses: &PauseClock, now_us: u64) -> bool {
+        const FIVE_MINUTES_US: u64 = 300_000_000;
+        if now_us < FIVE_MINUTES_US
+            || !self.recording_system.load(Ordering::Acquire)
+            || self.heard_system.load(Ordering::Acquire)
+        {
+            return false;
+        }
+        let spans = lock(&pauses.spans);
+        spans.current.is_none()
+            && spans
+                .finished
+                .iter()
+                .fold(now_us, |remaining, &(start, end)| {
+                    remaining.saturating_sub(end - start)
+                })
+                >= FIVE_MINUTES_US
+    }
+
     pub(super) fn store(&self, source: Source, level: f32) {
         let bits = level.to_bits();
         match source {
@@ -178,6 +206,8 @@ pub(super) struct PendingFinish {
     /// The voice numbers, or what is still needed to look for them.
     pub(super) labels: Labels,
     pub(super) capture_error: Option<String>,
+    /// The capture thread timed out or a source did not close.
+    pub(super) capture_unclosed: bool,
     pub(super) transcription_error: Option<String>,
     pub(super) has_audio: bool,
     pub(super) interrupted_by_drop: bool,
@@ -304,4 +334,76 @@ pub(super) enum State {
     /// Finalization failed and has not yet succeeded; a repeated stop
     /// retries it instead of reporting the recording finished.
     FinishFailed { pending: Box<PendingFinish> },
+}
+
+#[cfg(test)]
+mod computer_sound_tests {
+    use super::*;
+
+    const SECOND: u64 = 1_000_000;
+
+    fn recording() -> LevelShared {
+        LevelShared {
+            recording_system: AtomicBool::new(true),
+            ..LevelShared::default()
+        }
+    }
+
+    #[test]
+    fn five_minutes_without_packets() {
+        let levels = recording();
+        let pauses = PauseClock::default();
+        assert!(!levels.computer_silent(&pauses, 300 * SECOND - 1));
+        assert!(levels.computer_silent(&pauses, 300 * SECOND));
+    }
+
+    #[test]
+    fn five_minutes_of_zeros() {
+        let levels = recording();
+        let pauses = PauseClock::default();
+        for second in 1..=300 {
+            levels.observe_system(&[0.0, -0.0]);
+            assert_eq!(
+                levels.computer_silent(&pauses, second * SECOND),
+                second == 300
+            );
+        }
+    }
+
+    #[test]
+    fn sound_at_four_fifty_nine_prevents_the_note() {
+        let levels = recording();
+        let pauses = PauseClock::default();
+        assert!(!levels.computer_silent(&pauses, 299 * SECOND));
+        levels.observe_system(&[0.0, -0.00001]);
+        levels.observe_system(&[0.0]);
+        assert!(!levels.computer_silent(&pauses, 600 * SECOND));
+    }
+
+    #[test]
+    fn sound_clears_the_note_for_good() {
+        let levels = recording();
+        let pauses = PauseClock::default();
+        assert!(levels.computer_silent(&pauses, 300 * SECOND));
+        levels.observe_system(&[0.1]);
+        assert!(!levels.computer_silent(&pauses, 300 * SECOND));
+        levels.observe_system(&[0.0]);
+        assert!(!levels.computer_silent(&pauses, 900 * SECOND));
+    }
+
+    #[test]
+    fn paused_minutes_do_not_count() {
+        let levels = recording();
+        let pauses = PauseClock::default();
+        pauses.pause(150 * SECOND);
+        assert!(!levels.computer_silent(&pauses, 450 * SECOND));
+        pauses.resume(450 * SECOND);
+        assert!(!levels.computer_silent(&pauses, 600 * SECOND - 1));
+        assert!(levels.computer_silent(&pauses, 600 * SECOND));
+    }
+
+    #[test]
+    fn unrecorded_computer_track_never_warns() {
+        assert!(!LevelShared::default().computer_silent(&PauseClock::default(), 900 * SECOND));
+    }
 }

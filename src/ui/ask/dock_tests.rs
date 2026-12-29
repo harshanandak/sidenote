@@ -9,7 +9,7 @@ use sidenote::core::{
 use std::cell::Cell;
 
 thread_local! {
-    pub(super) static FIRST_MODEL_LABEL: Cell<Option<&'static str>> = const { Cell::new(None) };
+    pub(super) static MODEL_LABELS: Cell<&'static [&'static str]> = const { Cell::new(&[]) };
 }
 
 pub(super) fn home(size: (f32, f32)) -> Runtime<State> {
@@ -149,7 +149,6 @@ fn reading_ask_focus_layer_has_prompt_and_history_actions() {
     let mut rt = home((1334.0, 900.0));
     click(&mut rt, "nav-meetings");
     click(&mut rt, &format!("meeting-{id}"));
-    click(&mut rt, "notes-inspector-open");
     rt.update(|s, _| {
         s.saved.messages.push(sidenote::core::Message {
             role: "assistant".into(),
@@ -276,6 +275,12 @@ fn ask_picker_shows_no_tooltip_for_a_model_that_fits() {
     });
     settle(&mut rt);
     let key = model_key(0);
+    rt.update(|_, tx| tx.focus(key.as_str(), true));
+    settle(&mut rt);
+    let short = element(&rt, &key);
+    assert!(short.focus_visible && !short.text_cut);
+    assert_eq!(short.accessible_name, short.label);
+    assert!(rt.help_tooltip().is_none());
     let (x, y) = rt.find(&key).unwrap();
     rt.pointer_move(x, y);
     rt.frame(0.0);
@@ -288,7 +293,7 @@ fn ask_picker_shows_no_tooltip_for_a_model_that_fits() {
 fn ask_picker_shows_the_full_tooltip_for_a_clipped_model() {
     const LABEL: &str = "Synthetic model with a deliberately long name and a distinct final suffix";
     let mut rt = home((360.0, 800.0));
-    FIRST_MODEL_LABEL.set(Some(LABEL));
+    MODEL_LABELS.set(&[LABEL]);
     rt.update(|s, _| {
         s.runner_open = true;
         s.ask_settings.picker_page = PickerPage::Models("Claude Code");
@@ -300,9 +305,79 @@ fn ask_picker_shows_the_full_tooltip_for_a_clipped_model() {
     rt.frame(0.0);
     assert!(rt.help_tooltip().is_none());
     rt.frame(rt.help_delay + 0.1);
-    FIRST_MODEL_LABEL.set(None);
+    MODEL_LABELS.set(&[]);
     assert!(element(&rt, &key).hover > 0.0);
     assert_eq!(rt.help_tooltip().map(|(text, _)| text), Some(LABEL));
+}
+
+#[test]
+fn focused_model_rows_keep_distinct_endings_and_full_accessible_names() {
+    const NAMES: &[&str] = &[
+        "Northwind/shared-model-with-a-long-prefix-for-multiple-variants#low",
+        "Northwind/shared-model-with-a-long-prefix-for-multiple-variants#high",
+    ];
+    for width in [360.0, 1280.0] {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let mut rt = home((width, 900.0));
+            MODEL_LABELS.set(NAMES);
+            rt.update(|s, _| {
+                s.theme_mode = mode;
+                s.runner_open = true;
+                s.ask_settings.picker_page = PickerPage::Models("Codex");
+            });
+            settle(&mut rt);
+            let [left, top, w, h] = element(&rt, "ask-model-picker-menu").rect;
+            assert!(left >= 0.0 && left + w <= width && top >= 0.0 && top + h <= 900.0);
+            for (index, &name) in NAMES.iter().enumerate() {
+                let key = model_key(index);
+                rt.update(|_, tx| tx.focus(key.as_str(), true));
+                settle(&mut rt);
+                let row = element(&rt, &key);
+                assert!(row.focused && row.focus_visible && row.text_cut);
+                assert_eq!(row.accessible_name.as_deref(), Some(name));
+                let [x, y, rw, rh] = row.rect;
+                assert!(x >= left && x + rw <= left + w && y >= top && y + rh <= top + h);
+                let offsets: Vec<_> = (0..rw as usize)
+                    .filter_map(|dx| rt.text_offset_at(&key, x + dx as f32, y + rh / 2.0))
+                    .collect();
+                for byte in name.find('#').unwrap()..name.len() {
+                    assert!(
+                        offsets.contains(&byte),
+                        "missing suffix byte {byte} in {name}"
+                    );
+                }
+            }
+            MODEL_LABELS.set(&[]);
+        }
+    }
+}
+
+#[test]
+fn unchecked_auto_has_agent_hover_fill_before_keyboard_navigation() {
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        let mut rt = home((1280.0, 900.0));
+        rt.poll = None;
+        rt.update(|s, _| {
+            s.theme_mode = mode;
+            let (_, runner, models, _) = picker_group(s, "Codex").unwrap();
+            s.ask_settings.pick = Some((runner, models[0].1.clone()));
+        });
+        settle(&mut rt);
+        click(&mut rt, "ask-options");
+        click(&mut rt, "ask-options-model");
+        let hover = |rt: &mut Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_move(x, y);
+            settle(rt);
+            element(rt, key)
+        };
+        let auto = hover(&mut rt, super::PICKER_DEFAULT_KEY);
+        assert!(auto.focused && !auto.focus_visible && !auto.item_selected);
+        let agent = hover(&mut rt, "ask-model-picker-agent-Local");
+        assert!(agent.hover > 0.0 && auto.hover > 0.0);
+        assert!(agent.effective_fill.is_some());
+        assert_eq!(auto.effective_fill, agent.effective_fill);
+    }
 }
 
 #[test]
@@ -407,9 +482,9 @@ fn ask_pill_is_640_and_centred_on_content_column_at_1320() {
     rt.update(|s, _| s.go_meetings());
     settle(&mut rt);
     let pill = element(&rt, "ask-pill").rect;
-    let col_rect = element(&rt, "home").rect;
+    let col_rect = element(&rt, "meetings-title-row").rect;
     assert_eq!((pill[2], pill[3]), (640.0, ASK_HEIGHT));
-    assert_eq!(col_rect[2], 976.0);
+    assert_eq!(col_rect[2], 920.0);
     assert!(
         (pill[0] + pill[2] / 2.0 - (col_rect[0] + col_rect[2] / 2.0)).abs() <= 0.5,
         "Notes Ask pill {pill:?} should align with column {col_rect:?}"
@@ -662,20 +737,20 @@ fn ask_placeholder_and_label_follow_every_page_and_real_scope() {
     });
     settle(&mut rt);
 
-    assert_ask_label(&rt, "Ask about your meetings", "home");
+    assert_ask_label(&rt, "Ask anything", "home");
 
     rt.update(|s, _| {
         s.go_meetings();
         s.filter = crate::ui::nav::Filter::All;
     });
     settle(&mut rt);
-    assert_ask_label(&rt, "Ask about your meetings", "notes-list");
+    assert_ask_label(&rt, "Ask anything", "notes-list");
 
     rt.update(|s, _| {
         s.filter = crate::ui::nav::Filter::Area("Operations".into());
     });
     settle(&mut rt);
-    assert_ask_label(&rt, "Ask about your meetings", "notes-area-unscoped");
+    assert_ask_label(&rt, "Ask anything", "notes-area-unscoped");
 
     rt.update(|s, tx| {
         s.filter = crate::ui::nav::Filter::All;
@@ -687,7 +762,7 @@ fn ask_placeholder_and_label_follow_every_page_and_real_scope() {
 
     rt.update(|s, _| s.set_ask_scope(true));
     settle(&mut rt);
-    assert_ask_label(&rt, "Ask about your meetings", "saved-meeting-all-scope");
+    assert_ask_label(&rt, "Ask anything", "saved-meeting-all-scope");
 
     rt.update(|s, _| s.set_ask_scope(false));
     settle(&mut rt);
@@ -697,10 +772,10 @@ fn ask_placeholder_and_label_follow_every_page_and_real_scope() {
         (
             "tasks",
             (|s: &mut State| s.set_view(crate::ui::tasks::View::Tasks)) as fn(&mut State),
-            "Ask about your meetings",
+            "Ask anything",
         ),
-        ("people", State::open_people, "Ask about your meetings"),
-        ("check", State::open_check, "Ask about your meetings"),
+        ("people", State::open_people, "Ask anything"),
+        ("check", State::open_check, "Ask anything"),
         ("memory", State::open_memory, "Ask about Memory"),
     ] {
         rt.update(|s, _| open(s));
@@ -758,7 +833,7 @@ fn ask_placeholder_and_label_follow_every_page_and_real_scope() {
 
     rt.update(|s, _| s.set_ask_scope(true));
     settle(&mut rt);
-    assert_ask_label(&rt, "Ask about your meetings", "live-recording-all-scope");
+    assert_ask_label(&rt, "Ask anything", "live-recording-all-scope");
 }
 
 #[test]
@@ -1032,7 +1107,12 @@ fn assert_no_bar_overlap(rt: &Runtime<State>, expected_w: f32, with_capsule: boo
 
 #[test]
 fn unified_ask_menu_keyboard_ticks_and_window_bounds() {
-    for (w, h) in [(390.0, 844.0), (1280.0, 900.0)] {
+    for (w, h) in [
+        (360.0, 844.0),
+        (390.0, 844.0),
+        (1280.0, 900.0),
+        (1320.0, 900.0),
+    ] {
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
             let mut rt = home((w, h));
             rt.update(|s, _| s.theme_mode = mode);
@@ -1164,7 +1244,12 @@ fn slash_menu_first_vs_later_filter_escape_backspace_enter_and_no_match() {
     ) {
         return;
     }
-    for (w, h) in [(390.0, 844.0), (1280.0, 900.0)] {
+    for (w, h) in [
+        (360.0, 844.0),
+        (390.0, 844.0),
+        (1280.0, 900.0),
+        (1320.0, 900.0),
+    ] {
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
             let mut rt = home((w, h));
             rt.update(|s, _| s.theme_mode = mode);
@@ -1419,7 +1504,12 @@ fn at_scope_agrees_with_the_unified_ask_menu_in_both_directions() {
 #[test]
 fn ask_scope_token_geometry_and_at_menu_bounds() {
     write_at_scope_meeting("1800000000013");
-    for (w, h) in [(390.0, 844.0), (1280.0, 900.0)] {
+    for (w, h) in [
+        (360.0, 844.0),
+        (390.0, 844.0),
+        (1280.0, 900.0),
+        (1320.0, 900.0),
+    ] {
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
             let mut rt = home((w, h));
             rt.update(|s, _| s.theme_mode = mode);
@@ -1485,7 +1575,7 @@ fn ask_scope_token_geometry_and_at_menu_bounds() {
             let (label, _) = ask_field_a11y(&rt);
             assert_eq!(
                 label.as_deref(),
-                Some("Ask about your meetings"),
+                Some("Ask anything"),
                 "{w}x{h} {mode:?}: input scope label"
             );
 
@@ -1746,6 +1836,7 @@ fn citation_in_a_running_scoped_answer_opens_its_meeting() {
             .scoped_threads
             .insert(format!("scope-{}", scope.hash()), thread_id.clone());
         s.set_ask_target(scope);
+        s.finish_meeting_switch();
         s.chats.running = Some(crate::ui::chats::ChatRun {
             thread_id,
             generation: 7,
@@ -1889,6 +1980,7 @@ fn scoped_ask_stop_clear_poll_and_late_answer_isolation() {
             .scoped_threads
             .insert(key_two.clone(), tid_two.clone());
         s.set_ask_target(scope_one.clone());
+        s.finish_meeting_switch();
     });
     settle(&mut rt);
     assert_eq!(
@@ -1924,6 +2016,7 @@ fn scoped_ask_stop_clear_poll_and_late_answer_isolation() {
 
     rt.update(|s, _| {
         s.set_ask_target(scope_two.clone());
+        s.finish_meeting_switch();
         s.apply_chat_progress(tid_one.clone(), 7, sidenote::core::AskProgress::Finished);
     });
     settle(&mut rt);
@@ -1959,6 +2052,89 @@ fn scoped_ask_stop_clear_poll_and_late_answer_isolation() {
         Some("All notes question")
     );
     isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn recording_ask_placeholder_fits_beside_the_capsule() {
+    use crate::ui::{SCENE_LINES, SCENE_NOTES, live::LiveTab, scene_live};
+
+    let _scoped = crate::test_paths::scoped();
+    for width in [360.0, 390.0, 480.0] {
+        let mut state = State::new();
+        scene_live(&mut state, SCENE_NOTES, SCENE_LINES);
+        state.live.as_mut().unwrap().tab = LiveTab::Transcript;
+        state.ask_settings.recording = true;
+        assert!(state.ask_current_live());
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (width, 900.0),
+            Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        settle(&mut rt);
+        let capsule = element(&rt, "recording-logo-pill").rect;
+        let input = element(&rt, "ask-input").rect;
+        assert!(capsule[0] + capsule[2] <= input[0] + 0.5);
+        let (label, placeholder) = ask_field_a11y(&rt);
+        assert_eq!(label.as_deref(), Some("Ask about this meeting"));
+        let placeholder = placeholder.unwrap();
+        if width == 480.0 {
+            assert_eq!(placeholder, "\u{2009}Ask about this meeting");
+        }
+        let style = super::roles::control_style(rune::TextStyle::new(13.5, 400.0).lh(20.0));
+        let lines = rune::text::measure_line_metrics(&placeholder, style, Some(input[2]));
+        assert_eq!(lines.len(), 1, "{width}: {placeholder:?} in {input:?}");
+    }
+}
+
+#[test]
+fn project_ask_keeps_a_readable_token_and_fitting_placeholder() {
+    let _scoped = crate::test_paths::scoped();
+    let name = "Continental Maritime Logistics Platform Redesign 2026";
+    for width in [360.0, 1280.0] {
+        let mut state = State::new();
+        state.config.features.projects = true;
+        scene_agents(&mut state, ALL_AGENTS);
+        seed_scope_catalog(&mut state);
+        let id = "proj-atlas-111111";
+        state.areas.catalog.projects.get_mut(id).unwrap().name = name.into();
+        state.open_project_detail(Some(id.into()));
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (width, 900.0),
+            Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        settle(&mut rt);
+        let token = element(&rt, "ask-scope-token");
+        assert_eq!(
+            token.label.as_deref(),
+            Some(format!("Ask scope: {name}").as_str())
+        );
+        let text = format!("@{name}");
+        let prefix = format!("{}/", token.path);
+        let title = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                !e.exiting
+                    && e.path.starts_with(&prefix)
+                    && e.text.as_deref() == Some(text.as_str())
+            })
+            .unwrap();
+        assert!(title.rect[2] >= 110.0, "{width}: {:?}", title.rect);
+        assert!(token.rect[0] >= 0.0 && token.rect[0] + token.rect[2] <= width);
+        let expected = if width == 360.0 {
+            "Ask about this project".to_owned()
+        } else {
+            format!("Ask about {name}")
+        };
+        let (label, placeholder) = ask_field_a11y(&rt);
+        assert_eq!(label.as_deref(), Some(expected.as_str()));
+        assert_eq!(placeholder, Some(format!("\u{2009}{expected}")));
+    }
 }
 
 #[test]
@@ -2169,5 +2345,170 @@ fn deleted_scoped_target_shows_placeholder_and_refuses_send() {
         );
         assert_eq!(rt.state.question.text, "Anything new?");
         assert!(rt.state.chats.running.is_none());
+    }
+}
+
+#[test]
+fn something_else_escape_keeps_unrelated_at_token() {
+    let mut rt = home((360.0, 844.0));
+    focus_question(&mut rt);
+    press(&mut rt, Key::Text("@bay draft".into()));
+    click(&mut rt, "ask-options");
+    click(&mut rt, "ask-options-something-else");
+    assert_eq!(rt.state.question.text, "@ @bay draft");
+    rt.update(|s, _| s.question.set_selection(6, 6));
+    settle(&mut rt);
+    assert!(rt.find("ask-at-menu").is_some());
+    press(&mut rt, Key::Escape);
+    assert_eq!(rt.state.question.text, "@ @bay draft");
+}
+
+#[test]
+fn something_else_search_preserves_draft_and_focus() {
+    for keyboard in [false, true] {
+        let mut rt = home((360.0, 844.0));
+        focus_question(&mut rt);
+        press(&mut rt, Key::Text("Keep this draft".into()));
+        click(&mut rt, "ask-options");
+        let key = "ask-options-something-else";
+        assert_eq!(element(&rt, key).rect[3], 32.0);
+        if keyboard {
+            rt.update(|_, tx| tx.focus("ask-options-something-else", true));
+            settle(&mut rt);
+            press(&mut rt, Key::Enter);
+        } else {
+            click(&mut rt, key);
+        }
+        assert!(rt.find("ask-options-menu").is_none());
+        assert!(rt.find("ask-at-menu").is_some());
+        assert!(rt.state.question.focused);
+        press(&mut rt, Key::Text("notes".into()));
+        press(&mut rt, Key::Escape);
+        assert!(rt.find("ask-at-menu").is_none());
+        assert!(rt.state.question.focused);
+        assert_eq!(rt.state.question.text, "Keep this draft");
+    }
+}
+
+#[test]
+fn ask_popovers_keep_the_dock_and_highlight_the_current_choice() {
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        let mut rt = home((1280.0, 900.0));
+        rt.update(|s, _| s.theme_mode = mode);
+        settle(&mut rt);
+        let p = theme::palette(mode.is_dark(rt.env().system_dark));
+        let dock = element(&rt, "ask-pill").rect;
+        assert_eq!(element(&rt, "ask-options-provider").rect[2], 16.0);
+        click(&mut rt, "ask-options");
+        assert_eq!(element(&rt, "ask-options").fill, p.sel);
+        assert_eq!(element(&rt, "ask-pill").rect, dock);
+        press(&mut rt, Key::Escape);
+        focus_question(&mut rt);
+        press(&mut rt, Key::Text("/".into()));
+        for (index, (name, icon)) in [
+            ("Follow-up email", &super::icons::ANNOTATIONS),
+            ("My tasks", &super::icons::LIST_TODO),
+            ("What did we decide?", &super::icons::MESSAGE_SQUARE),
+            ("Prep my next meeting", &super::icons::CALENDAR_CHECK),
+            ("Prompt library", &super::icons::PROMPTS),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let key = if index == 4 {
+                "ask-slash-library".to_owned()
+            } else {
+                format!("ask-slash-{index}")
+            };
+            let item = element(&rt, &key);
+            assert_eq!(item.label.as_deref(), Some(name));
+            assert_eq!(item.rect[3], 32.0);
+            assert_eq!(super::slash_icon(name).name, icon.name);
+        }
+        assert!(rt.find("ask-slash-4").is_none());
+        assert_eq!(element(&rt, "ask-slash-0").fill, p.sel);
+        assert_eq!(element(&rt, "ask-pill").rect, dock);
+        press(&mut rt, Key::Escape);
+        press(&mut rt, Key::Backspace);
+        press(&mut rt, Key::Text("@".into()));
+        assert_eq!(element(&rt, "ask-at-0").fill, p.sel);
+        assert_eq!(element(&rt, "ask-at-0").rect[3], 32.0);
+        assert_eq!(element(&rt, "ask-pill").rect, dock);
+    }
+}
+
+#[test]
+fn home_project_chip_leaves_room_for_the_hint_and_clears_without_blur() {
+    let _scoped = crate::test_paths::scoped();
+    let long = "Continental Maritime Logistics Platform Redesign 2026";
+    for width in [360.0, 480.0, 1280.0] {
+        for name in [long, "Pine"] {
+            let mut state = State::new();
+            state.go_home();
+            state.config.features.projects = true;
+            scene_agents(&mut state, ALL_AGENTS);
+            seed_scope_catalog(&mut state);
+            state
+                .areas
+                .catalog
+                .projects
+                .get_mut("proj-atlas-111111")
+                .unwrap()
+                .name = name.into();
+            let mut rt = Runtime::with_text(
+                state,
+                view,
+                (width, 720.0),
+                Env::default(),
+                rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+            );
+            settle(&mut rt);
+            focus_question(&mut rt);
+            let height = element(&rt, "ask-pill").rect[3];
+            for clear_button in [true, false] {
+                let query = if name == long {
+                    "@Continental"
+                } else {
+                    "@Pine"
+                };
+                press(&mut rt, Key::Text(query.into()));
+                press(&mut rt, Key::Enter);
+                let token = element(&rt, "ask-scope-token");
+                assert_eq!(
+                    token.label.as_deref(),
+                    Some(format!("Ask scope: {name}").as_str())
+                );
+                let input = element(&rt, "ask-input").rect;
+                let chip = token.rect;
+                let above = chip[1] + chip[3] <= input[1];
+                if name == long && width <= 480.0 {
+                    assert!(above);
+                }
+                if name == "Pine" && width >= 480.0 {
+                    assert!(!above);
+                }
+                let start = if above {
+                    input[0]
+                } else {
+                    chip[0] + chip[2] + 6.0
+                };
+                let room = input[0] + input[2] - start;
+                let hint = ask_field_a11y(&rt).1.unwrap();
+                let style = super::roles::control_style(rune::TextStyle::new(13.5, 400.0).lh(20.0));
+                assert_eq!(
+                    rune::text::measure_line_metrics(&hint, style, Some(room)).len(),
+                    1,
+                    "{width}: {hint:?} in {room}"
+                );
+                if clear_button {
+                    click(&mut rt, "ask-scope-token-clear");
+                } else {
+                    press(&mut rt, Key::Backspace);
+                }
+                assert!(rt.find("ask-scope-token").is_none());
+                assert_eq!(element(&rt, "ask-pill").rect[3], height);
+                assert!(rt.state.question.focused);
+            }
+        }
     }
 }

@@ -3,9 +3,13 @@
 Build the service without desktop dependencies:
 
 ```sh
-cargo build --locked --target x86_64-unknown-linux-gnu --no-default-features --features server
-cargo clippy --locked --target x86_64-unknown-linux-gnu --no-default-features --features server -- -D warnings
+cargo build --locked --target x86_64-unknown-linux-gnu --no-default-features --features server,dev
+cargo clippy --locked --target x86_64-unknown-linux-gnu --no-default-features --features server,dev -- -D warnings
 ```
+
+Keep `dev`. A build without it is a Stable build, which refuses the Server and Hub roles
+and the `--server`, `--speech-worker`, `--speech-port`, `--mcp-access`, `--cpu-models` and
+`--ops` flags. Add `asr-runtime` for a build that transcribes speech.
 
 `desktop` is on by default. It owns Rune and wgpu. `ui-kit` requires `desktop`.
 A Full-role device built with `desktop` can open the Linux UI in a supported graphical
@@ -92,7 +96,8 @@ the icon. The icon module is compiled only on Windows with `desktop`; a server-o
 build excludes it entirely.
 
 The Server and Hub supervisor holds a device-local process lock, reconciles transported
-journals every 30 seconds and owns an enabled relay session. Windows also runs the
+journals every 30 seconds and, on Windows, owns an enabled relay session. Relay is not yet
+available on Linux. Windows also runs the
 existing listener, completion watcher and processing queues. Missing Hex leaves Hex features unavailable;
 it does not stop reconciliation. Hub skips Hex and processing. Status uses fixed labels
 without paths, meeting identifiers, content or transport errors. SIGTERM on Unix and
@@ -103,8 +108,9 @@ independent 250 ms stop-marker watcher exits the listener before the updater's
 for every Windows role, including builds without desktop features.
 
 MCP keeps the existing local stdio transport. Launch the same binary with `--mcp` from
-an MCP client. The service status advertises this transport, not a network listener.
-Authenticated phone MCP and continuous transport/pairing work remain later audit steps.
+an MCP client. The service status line names only this transport (`mcp=stdio`). On Linux,
+Server and Hub also run the token-protected loopback listener described above; see
+[MCP and operations](linux-operations.md). It has not been qualified with a phone.
 
 On Linux, data defaults to `$XDG_DATA_HOME/sidenote` or `~/.local/share/sidenote`.
 XDG configuration and state roots have separate helpers. Relative XDG roots are ignored.
@@ -205,7 +211,7 @@ The unattended worker retains its ordinary 512 MiB, 32-task and one-CPU budget.
 Speech admission requires that exact unit and those finite ceilings; ordinary
 helpers retain their existing admission. The speech template copies the unattended
 template's hardening. The outer credential launcher remains at 1 GiB/64 tasks.
-The Server role selects its speech-only lifetime with `--speech-port PORT` (0 chooses an ephemeral port); the packaged speech service defaults to loopback port 6792. `--speech-host box.tail-name.ts.net` adds exactly that HTTPS tailnet authority. Issue and revoke a separate token with `--mcp-access grant NAME /absolute/token speech` and `--mcp-access revoke NAME speech`. Existing grants remain MCP-only. `GET /v1/host` reports the hash-checked runtime probe (`--runtime-library PATH`, or the adjacent library); `ready` describes that runtime only. `languages` and `models` list Hindi or Telugu only when the runtime is ready and both Silero VAD and that language's model are installed. Requests have 8 slots, 32 connections, a 2-second header deadline, a 5-second handler/body deadline, a 10-second connection deadline and a 10,000,000-byte body cap. An event stream is exempt from the 10-second deadline; it closes after 60 seconds without a successful write.
+The Server role selects its speech-only lifetime with `--speech-port PORT` (0 chooses an ephemeral port); the packaged speech service defaults to loopback port 6792. `--speech-host box.tail-name.ts.net` makes the host also accept requests addressed to that name, with or without `:443`. The `SIDENOTE_SPEECH_HOST` environment variable does the same; empty counts as unset. Both get the same check, an invalid name in either stops the service, and the flag wins if both are set. The name does not open another address or add HTTPS. Issue and revoke a separate token with `--mcp-access grant NAME /absolute/token speech` and `--mcp-access revoke NAME speech`. Existing grants remain MCP-only. Speech tokens have no expiry. `GET /v1/host` reports the hash-checked runtime probe (`--runtime-library PATH`, or the adjacent library); `ready` describes that runtime only. It also reports `speech_jobs` and `session_retirement` as `true`, and the number and length of unfinished pieces. `languages` and `models` list Hindi or Telugu only when the runtime is ready and both Silero VAD and that language's model are installed. `language_detection_model` says whether `anuvani-lid-int8` is installed. Requests have 8 slots, 32 connections, a 2-second header deadline, a 5-second handler/body deadline, a 10-second connection deadline and a 10,000,000-byte body cap. An event stream is exempt from the 10-second deadline; it closes after 60 seconds without a successful write.
 
 Speech jobs use these routes, each with the speech token:
 
@@ -216,9 +222,9 @@ Speech jobs use these routes, each with the speech token:
 | `GET /v1/sessions/{session}/pieces/{piece}` | Read one piece's state |
 | `POST /v1/sessions/{session}/finish` | Say how many pieces there are |
 | `GET /v1/sessions/{session}/events` | Follow results as server-sent events |
-| `DELETE /v1/sessions/{session}` | Retire the session |
+| `DELETE /v1/sessions/{session}` | Delete a session once every uploaded piece has finished; otherwise it answers `409` |
 
-The packaged `sidenote-speech@.service` does not pass `--speech-host`, so it answers only requests addressed to its loopback address. Reaching it from another device needs that flag and an HTTPS proxy on the host; that setup has not been tested on a real host.
+The packaged `sidenote-speech@.service` takes `SIDENOTE_SPEECH_HOST` from `/etc/sidenote/speech-UID.env`. Without that file it answers only requests addressed to its loopback address. Reaching it from another device needs the name and an HTTPS proxy on the host; see [Private remote speech over Tailscale HTTPS](#private-remote-speech-over-tailscale-https). That setup has not been tested on a real host.
 
 The speech child's address-space rlimit is 4 GiB, CPU rlimit 120 seconds, core limit
 zero, with no-new-privileges and nice +10. The existing namespace launcher's
@@ -239,6 +245,207 @@ loader but has no real-model qualification in this lane.
 version the library reports (`runtime=onnxruntime-<version>-linux-x64-api22 loaded`);
 without the flag the status line says `not-loaded` and names the pin.
 
+## Private remote speech over Tailscale HTTPS
+
+**Not tested on a real host yet.** These steps come from the code, the packaged unit
+and Tailscale's documentation. Nobody has run the full setup, so do not treat it as
+supported. Use synthetic audio until you have checked it on your own host.
+
+The Windows app accepts only an `https://` address with no path. The speech host speaks
+plain HTTP on `127.0.0.1:6792` and has no option to bind another address. Tailscale Serve
+joins the two inside your tailnet. Never use `tailscale funnel` for this port: Funnel
+publishes it to the internet. Tailscale access rules also apply to Serve; let only your
+own devices reach this host on port 443. People you share the machine with can reach it
+unless those rules stop them.
+
+You need systemd, Tailscale 1.52 or later on both devices, and an account reserved for
+Sidenote. In these examples `1234` is that account's numeric uid and
+`speech-box.tail-name.ts.net` is the host's full tailnet name. Run the host commands in
+one shell, because later steps reuse `uid`, `name` and `token_file`.
+
+### 1. Install the host
+
+Build with `dev` and `asr-runtime`. Without `dev` the binary refuses to run as a server.
+Without `asr-runtime` it answers but cannot transcribe.
+
+```sh
+uid=1234
+RUSTUP_TOOLCHAIN=1.101.0 cargo build --release --locked --no-default-features --features server,dev,asr-runtime --target x86_64-unknown-linux-gnu
+sudo bash packaging/install-linux-server.sh "$uid" target/x86_64-unknown-linux-gnu/release
+```
+
+Create `/etc/credstore.encrypted/sidenote-1234` with the `systemd-creds` command in
+[Install a user service](#install-a-user-service-with-headless-credentials), using this
+uid. The unit does not start without it. Do not replace a credential already in use.
+
+The installer does not include the ONNX library. Put the pinned one beside the binary:
+
+```sh
+archive=sherpa-onnx-v2.0.1-linux-x64-shared-no-tts
+work=$(mktemp -d)
+curl --fail --location --output "$work/$archive.tar.bz2" "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/$archive.tar.bz2"
+echo "b3b095f619059d54914027ff38f8a0a132ea3bbc5df32a212a9743a8bd1467b2  $work/$archive.tar.bz2" | sha256sum --check &&
+  tar -xjf "$work/$archive.tar.bz2" -C "$work" "$archive/lib/libonnxruntime.so" &&
+  sudo install -m 0644 "$work/$archive/lib/libonnxruntime.so" /usr/local/libexec/sidenote/
+```
+
+### 2. Start it on loopback and add models
+
+```sh
+sudo systemctl enable --now "sidenote-speech@$uid.service"
+for model in silero-vad indicconformer-hi-ctc indicconformer-te-ctc anuvani-lid-int8; do
+  sudo -u "#$uid" /usr/local/libexec/sidenote/sidenote --data-dir "/var/lib/sidenote-$uid/state" --cpu-models fetch "$model" || break
+done
+curl --include http://127.0.0.1:6792/v1/host
+```
+
+`silero-vad` is always needed. Leave out the Hindi (`hi`) or Telugu (`te`) model if you do
+not use that language. `anuvani-lid-int8` tells languages apart, so it is needed when the
+app has more than one meeting language, including English. Without it, an app with
+more than one meeting language sends no meeting audio to the host, and Settings says so.
+The last command should answer `401`, because it sends no token.
+If it cannot connect, read `sudo journalctl -u "sidenote-speech@$uid.service"`.
+
+### 3. Turn on Tailscale HTTPS
+
+On the DNS page of the Tailscale admin console, turn on MagicDNS and HTTPS certificates.
+This publishes the machine name and tailnet name in a public certificate log, so rename
+the machine first if its name is sensitive. The name does not give anyone access.
+
+```sh
+sudo tailscale serve status
+sudo tailscale serve --bg --https=443 http://127.0.0.1:6792
+sudo tailscale serve status
+```
+
+If the first command shows that port 443 is already in use, stop: the second command would
+change what it serves. Use port 443 only, because the speech host refuses a tailnet name
+with any other port. With `--bg`, Serve comes back after a reboot. The output shows the
+`https://` address; its host name is the name to use in the next step.
+
+### 4. Allow that name on the host
+
+Put the name in a settings file for this uid. The packaged unit reads it, and installing a
+newer version does not touch it:
+
+```sh
+name=speech-box.tail-name.ts.net
+sudo install -d -m 0755 /etc/sidenote
+echo "SIDENOTE_SPEECH_HOST=$name" | sudo tee "/etc/sidenote/speech-$uid.env"
+sudo systemctl restart "sidenote-speech@$uid.service"
+```
+
+Use the lowercase name only: no `https://`, port or final dot. It must end in `.ts.net`.
+With any other name the service does not start, and its journal says `SPEECH_HOST_INVALID`.
+Without the file, or with nothing after the `=`, the host answers only to its loopback address.
+
+After a few seconds, check that the host took the name:
+
+```sh
+curl --include --header "Host: $name" http://127.0.0.1:6792/v1/host
+```
+
+It should answer `401`, because it accepts the name but got no token. A `403` means the name
+did not reach it: check the file's own name and the spelling of the setting.
+
+**If you followed an older version of this guide**, you have a drop-in that repeats the
+unit's whole command. It hides changes to the packaged unit, and its name is used instead of
+the one in the settings file. Install the current version, write the settings file above, then
+remove the drop-in:
+
+```sh
+sudo rm -- "/etc/systemd/system/sidenote-speech@$uid.service.d/speech-host.conf"
+sudo systemctl daemon-reload
+sudo systemctl restart "sidenote-speech@$uid.service"
+```
+
+### 5. Create a token and check the host
+
+```sh
+token_file="/var/lib/sidenote-$uid/state/laptop.token"
+sudo -u "#$uid" /usr/local/libexec/sidenote/sidenote --data-dir "/var/lib/sidenote-$uid/state" --mcp-access grant laptop "$token_file" speech
+sudo sh -c 'printf "Authorization: Bearer "; cat "$1"' sh "$token_file" |
+  curl --silent --show-error --header @- "https://$name/v1/host"
+```
+
+Keep `--data-dir` before `--mcp-access`. The token goes into a new private file; the host
+keeps only its digest. The second command passes the token through a pipe, so it does not
+appear in a command line. Never type the token into a command, put it in a unit or
+environment file, or commit it. Speech tokens do not expire: they work until you revoke
+them or grant the same name again.
+
+The reply should contain `"speech_jobs":true`, `"session_retirement":true` and
+`"state":"ready"`, and list your languages under `asr`. `needs-download` means the ONNX
+library is missing; restart the service after adding it. A `403` means the request's host
+name does not match step 4. Tailscale's pages do not say that Serve passes the original
+host name through, so check this first if the loopback address works and this one does not.
+
+### 6. Connect the Windows app
+
+1. On the PC, with Tailscale connected, run
+   `curl.exe --include https://speech-box.tail-name.ts.net/v1/host`. It should answer
+   `401`. A device outside your tailnet should not be able to connect at all.
+2. Move the token to the PC through a private channel, such as a password manager.
+3. Open **Settings > Recording > Engine > Speech host**. Enter the `https://` address in
+   **Host address** and the token in **Device token**. Windows protects the saved token
+   with DPAPI.
+4. Press **Allow status checks**. The card should say **Host ready**. This means
+   the host found the right library, not that it has transcribed anything. If it adds that
+   the language model is missing, go back to step 2.
+5. To send audio, enter the token again, because the field clears after each save, and
+   press **Allow audio uploads**.
+6. Delete the host's copy: `sudo rm -- "$token_file"`.
+7. Record a short synthetic meeting. The card shows how many audio windows were sent and
+   how many the host finished.
+
+Uploads cover only meetings that start after you allow them. The app sends audio only when
+the meeting languages are English, Hindi or Telugu, at least one is Hindi or Telugu,
+language mode is automatic, and the host lists every Hindi or Telugu language you chose.
+
+### Limits
+
+- **Turning uploads off does not cancel work.** **Stop audio uploads**, **Clear host** and
+  revoking the token stop new requests only. The host still processes audio it has already
+  accepted, and carries on after a restart
+  ([#1740](https://github.com/harshanandak/sidenote/issues/1740)).
+- Audio and results can stay on the host. The app asks the host to delete a session when
+  its work is done, but it cannot ask after uploads are off, the host is cleared or the
+  token has changed. The host refuses to delete a session with unfinished audio, and it
+  has no expiry or cleanup of its own. The files are plain audio and text under
+  `/var/lib/sidenote-UID/state/local/speech`.
+- The host transcribes Hindi and Telugu. It returns no text for English.
+- The host works on one audio piece at a time. It holds four unfinished pieces in all and
+  two per token, and keeps at most 128 sessions. Leftover sessions count toward that limit.
+- The host allows five seconds to receive and store each piece. A full five-minute window
+  is about 9.6 MB, so a slow connection can fail; it needs roughly 16 Mbit/s.
+- Only the Windows app can send audio to a speech host.
+
+### Undo it
+
+1. In the app, press **Stop audio uploads**, then **Clear host**.
+2. On the host, remove access and the proxy, stop the service, then remove the host name:
+
+```sh
+sudo -u "#$uid" /usr/local/libexec/sidenote/sidenote --data-dir "/var/lib/sidenote-$uid/state" --mcp-access revoke laptop speech
+sudo tailscale serve --https=443 off
+sudo tailscale serve status
+sudo systemctl disable --now "sidenote-speech@$uid.service"
+sudo rm -- "/etc/sidenote/speech-$uid.env"
+```
+
+If you still have the drop-in from an older version of this guide, also run the first two
+commands at the end of step 4.
+
+Do not use `tailscale serve reset` unless you want to remove everything this machine serves.
+Stopping the service leaves its audio and results in place, and unfinished work starts again
+if you start it again. To delete them for every connected device, keep the service stopped
+and run `sudo rm -r -- "/var/lib/sidenote-${uid:?}/state/local/speech"`. This cannot be
+undone. The public certificate log entry stays.
+
+Tailscale commands follow its [Serve](https://tailscale.com/docs/features/tailscale-serve),
+[serve command](https://tailscale.com/docs/reference/tailscale-cli/serve) and
+[HTTPS](https://tailscale.com/docs/how-to/set-up-https-certificates) pages.
+
 ## Install a user service with headless credentials
 
 Build and install as the unprivileged service owner. The installer maps the current
@@ -248,7 +455,7 @@ It starts the broker before starting the current session's Sidenote; it does not
 restart an already running user manager or interrupt other user services.
 
 ```sh
-RUSTUP_TOOLCHAIN=1.101.0 cargo build --release --locked --no-default-features --features server --target x86_64-unknown-linux-gnu
+RUSTUP_TOOLCHAIN=1.101.0 cargo build --release --locked --no-default-features --features server,dev --target x86_64-unknown-linux-gnu
 owner=$(id -un)
 uid=$(id -u "$owner")
 sudo install -d -m 700 /etc/credstore.encrypted

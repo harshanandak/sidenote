@@ -191,6 +191,14 @@ pub(crate) fn read_fresh(path: &Path, cap: u64) -> io::Result<Arc<[u8]>> {
 pub fn read(path: &Path, cap: u64) -> io::Result<Arc<[u8]>> {
     read_with(path, cap, read_fresh)
 }
+/// A Windows publisher can still hold write and delete access while flushing the renamed file.
+pub(super) fn read_published(path: &Path, cap: u64) -> io::Result<Arc<[u8]>> {
+    read_with(path, cap, |path, cap| {
+        use super::meeting_router::inputs::{Snapshot, retry_changed};
+        retry_changed(|| Snapshot::read_file_live(path, cap))
+            .map(|(bytes, _)| Arc::<[u8]>::from(bytes))
+    })
+}
 /// Like `read`, for the live transcript: the recorder can add to it meanwhile, so the last
 /// line can be cut.
 pub fn read_live(path: &Path, cap: u64) -> io::Result<Arc<[u8]>> {
@@ -348,4 +356,24 @@ pub fn dir_iter(path: &Path) -> io::Result<impl Iterator<Item = io::Result<Arc<f
 
 pub(crate) fn nofollow(path: &Path) -> io::Result<fs::File> {
     super::meeting_router::inputs::Snapshot::open_file(path)
+}
+
+#[test]
+fn published_read_caches_only_the_stable_retry() {
+    use super::meeting_router::inputs::AFTER_FILE_READ;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("english-summary.json");
+    fs::write(&path, br#"{"title":"#).unwrap();
+    AFTER_FILE_READ.set(Some(|path| {
+        fs::write(path, br#"{"title":"Fern workshop"}"#).unwrap();
+    }));
+    let scope = Scope::begin();
+    for _ in 0..2 {
+        assert_eq!(
+            read_published(&path, SUMMARY_MAX).unwrap().as_ref(),
+            br#"{"title":"Fern workshop"}"#
+        );
+    }
+    assert_eq!(scope.stats().reads, 1);
+    assert!(scope.failed().is_empty());
 }

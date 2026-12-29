@@ -1,6 +1,7 @@
 //! Meeting data and background work, with no Rune or other UI dependencies.
 pub mod agent_instructions;
 pub mod annotations;
+pub(crate) mod app_log;
 pub mod area_ops;
 pub mod area_version;
 pub mod areas;
@@ -76,7 +77,7 @@ pub mod speech_sessions;
 #[cfg(windows)]
 pub(crate) mod tls12;
 pub use paths::{
-    TestScopedPaths, configure_paths, is_proof_path, restore_test_scoped_paths,
+    TestScopedPaths, configure_paths, is_proof_path, restore_test_scoped_paths, scene_isolated,
     set_test_scoped_paths,
 };
 pub mod agent_tools;

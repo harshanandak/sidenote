@@ -18,6 +18,7 @@ mod language;
 mod long_meetings;
 pub mod partial;
 mod prompt;
+pub(super) use prompt::TYPED_CAP;
 pub mod queue;
 mod schema;
 pub(crate) mod source;
@@ -298,7 +299,18 @@ pub fn status(meeting_id: &str) -> Option<JobState> {
 pub const REGENERATE_CONFIRM: &str = "Regenerate notes? Your edits will be sent as corrections. Edits that no longer match will be kept for review.";
 
 pub fn regenerate(meeting_id: &str) -> io::Result<()> {
-    submit_request(meeting_id, Request::TryAgain, true)?.wake
+    submit_request(meeting_id, Request::TryAgain, true, None)?.wake
+}
+
+pub fn pending_edit_consent(meeting_id: &str, mode: Request) -> io::Result<Option<String>> {
+    let settings = settings()?;
+    if settings.engine() != Engine::App {
+        return Ok(None);
+    }
+    let root = super::state_dir();
+    let hex = super::meetings_dir();
+    let source = super::meeting_parts::source(&root, &hex, meeting_id);
+    queue::pending_edit_consent(&root, &source, meeting_id, mode, &settings)
 }
 
 pub fn request(meeting_id: &str, mode: Request) -> io::Result<Admission> {
@@ -311,13 +323,22 @@ pub fn request(meeting_id: &str, mode: Request) -> io::Result<Admission> {
 
 /// Submit to the durable queue and report whether requesting a worker wake succeeded.
 pub fn submit(meeting_id: &str, mode: Request) -> io::Result<Submission> {
-    submit_request(meeting_id, mode, false)
+    submit_request(meeting_id, mode, false, None)
+}
+
+pub fn submit_with_consent(
+    meeting_id: &str,
+    mode: Request,
+    edit_consent: Option<String>,
+) -> io::Result<Submission> {
+    submit_request(meeting_id, mode, false, edit_consent)
 }
 
 fn submit_request(
     meeting_id: &str,
     mode: Request,
     confirmed_regeneration: bool,
+    edit_consent: Option<String>,
 ) -> io::Result<Submission> {
     let settings = settings()?;
     if settings.engine() != Engine::App {
@@ -326,18 +347,38 @@ fn submit_request(
         ));
     }
     let root = super::state_dir();
-    let source = super::meeting_parts::source(&root, &super::meetings_dir(), meeting_id);
-    submit_in(
+    let hex = super::meetings_dir();
+    if matches!(
+        mode,
+        Request::MakeNotes | Request::TryAgain | Request::FirstPart
+    ) && let Some(mut session) = super::meeting_parts::read(&root, meeting_id)?
+        && !session.ended_in_hex()
+        && session.phase == super::meeting_parts::Phase::Ended
+        && session.pending_start_ms.is_none()
+        && (session.requested_parts == 0 || session.requested_parts == session.parts.len())
+    {
+        let folder = super::meeting_parts::inputs(&root).join(meeting_id);
+        if !folder.join("manifest.json").is_file() || !folder.join("transcript.ndjson").is_file() {
+            session.prepare_notes_leaving_out(&root, &hex, true)?;
+        }
+    }
+    let source = super::meeting_parts::source(&root, &hex, meeting_id);
+    let admission = queue::enqueue_with_consent(
         &root,
         &source,
         meeting_id,
-        mode,
-        confirmed_regeneration,
+        Some(mode),
         &settings,
-        queue::start_worker,
-    )
+        confirmed_regeneration,
+        edit_consent,
+    )?;
+    Ok(Submission {
+        admission,
+        wake: queue::start_worker(),
+    })
 }
 
+#[cfg(test)]
 fn submit_in(
     root: &Path,
     meetings: &Path,

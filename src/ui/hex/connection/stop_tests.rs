@@ -1393,7 +1393,7 @@ fn summary_fixture() -> (Fixture, State) {
     }
     fs::write(
         root.join("config.json"),
-        r#"{"version":1,"notes":{"engine":"off","auto":false}}"#,
+        r#"{"version":1,"features":{},"notes":{"engine":"off","auto":false}}"#,
     )
     .unwrap();
 
@@ -1408,6 +1408,9 @@ fn capture_summary(state: &mut State, id: &str) -> Box<dyn FnOnce() + Send> {
     assert!(state.parts_select());
     let work = state.capture_live_work();
     state.meeting_generate();
+    if state.ai_notes.pending.is_some() {
+        state.apply_event(summary_admission::next_notes_reply(state));
+    }
     assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
     let submit = work.try_recv().expect("summary submission");
     state.live_writer = None;
@@ -1575,13 +1578,14 @@ fn pending_generate_refuses_summary_writes_until_its_reply() {
     let saved = meeting_parts::read(&root, id).unwrap().unwrap();
     assert_eq!(saved.phase, meeting_parts::Phase::Paused);
     assert_eq!(
-        state.hex.notes_error.as_ref().map(|(_, msg)| *msg),
+        state.hex.notes_error.get(id).copied(),
         Some("Notes could not start. Check the notes engine and try Generate notes again.")
     );
     assert_eq!(notes::status(id), None);
 
     let work = state.capture_live_work();
     state.request_notes(id.into(), Request::MakeNotes);
+    state.apply_event(summary_admission::next_notes_reply(&state));
     work.try_recv()
         .expect("Write summary is accepted after Generate resolves")();
     assert_eq!(notes::status(id), Some(notes::JobState::Queued));
@@ -1646,7 +1650,7 @@ fn pending_generate_allows_other_meetings_and_task_only_requests() {
         state.apply_event(reply);
         assert_eq!(notes::status(id), Some(notes::JobState::Queued));
         assert!(state.pending_notes_submissions.contains_key(alpha));
-        assert!(state.hex.notes_error.is_none());
+        assert!(state.hex.notes_error.is_empty());
     }
 }
 
@@ -1663,7 +1667,7 @@ fn refused_summary_preserves_another_meetings_error() {
     capture_summary(&mut state, beta)();
     state.apply_event(receive_summary_failure(&state, beta));
     let failure = "Notes could not start. Check the notes engine and try Generate notes again.";
-    let expected = Some((beta.into(), failure));
+    let expected = std::collections::HashMap::from([(beta.into(), failure)]);
     assert_eq!(state.hex.notes_error, expected);
 
     state.select(alpha, &mut Tx::default());
@@ -2028,6 +2032,8 @@ fn stop_and_pause_reach_hex_while_notes_are_busy() {
             r#"{"state":"running","attempts":1,"updated_at":0,"model":"","instructions":"default","message":""}"#,
         )
         .unwrap();
+        let claim = std::fs::File::create(jobs.join("100-1.lock")).unwrap();
+        claim.lock().unwrap();
         assert_eq!(notes::status("100-1"), Some(notes::JobState::Running));
         control(pause, &mut state);
         finish_control(&mut state);
@@ -2258,6 +2264,7 @@ fn finished_refresh_view(view: &str) {
     let apply = |state: &mut State| {
         let options = state.refresh_options();
         state.apply_event(Event::Refreshed(refresh::Result {
+            transcript: None,
             generation: core::mutation_generation(),
             options,
             data: Some(Box::new(refresh::Data::read(options))),

@@ -168,12 +168,28 @@ impl RecorderBackend for HandoffRecorder {
         self.inner.is_paused(id)
     }
 
+    fn saving_progress(&self, id: &sidenote_recorder::RecordingId) -> Option<(u64, bool)> {
+        self.inner.saving_progress(id)
+    }
+
+    fn capture_reconnecting(&self, id: &sidenote_recorder::RecordingId) -> bool {
+        self.inner.capture_reconnecting(id)
+    }
+
+    fn capture_ended(&self, id: &sidenote_recorder::RecordingId) -> bool {
+        self.inner.capture_ended(id)
+    }
+
     fn status(&self) -> Result<sidenote_recorder::RecorderStatus, RecorderError> {
         self.inner.status()
     }
 
     fn levels(&self) -> Result<Option<sidenote_recorder::Levels>, RecorderError> {
         self.inner.levels()
+    }
+
+    fn computer_silent(&self, id: &sidenote_recorder::RecordingId) -> bool {
+        self.inner.computer_silent(id)
     }
 
     fn warning(&self) -> Option<sidenote_recorder::warning::TrackWarning> {
@@ -191,6 +207,7 @@ pub fn native_backend_with_dir(meetings_dir: PathBuf) -> Arc<dyn RecorderBackend
         Box::new(open_sources),
         native_availability,
     )
+    .with_diagnostic(crate::listener::log_process)
     .with_speaker_pass(
         || speaker_pass(&crate::core::state_dir(), worker_exe()),
         SPEAKER_RUNS.clone(),
@@ -505,6 +522,59 @@ pub fn set_native_ready_for_tests(ready: Option<bool>) {
     TEST_NATIVE_READY.set(ready);
 }
 
+struct Recovery {
+    running: bool,
+    wake: Option<Box<dyn FnOnce() + Send>>,
+}
+
+static RECOVERY: std::sync::Mutex<Recovery> = std::sync::Mutex::new(Recovery {
+    running: false,
+    wake: None,
+});
+
+fn recovery() -> std::sync::MutexGuard<'static, Recovery> {
+    RECOVERY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The startup pass over recordings a killed app left open. It ends when this is dropped.
+pub struct RecoveryPass(());
+
+impl RecoveryPass {
+    pub fn begin() -> Self {
+        recovery().running = true;
+        Self(())
+    }
+}
+
+impl Drop for RecoveryPass {
+    fn drop(&mut self) {
+        let wake = {
+            let mut recovery = recovery();
+            recovery.running = false;
+            recovery.wake.take()
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+}
+
+pub fn recovering() -> bool {
+    recovery().running
+}
+
+/// Calls `wake` once when the running pass ends, in place of any earlier one. False, without
+/// keeping it, when no pass is running.
+pub fn wake_after_recovery(wake: impl FnOnce() + Send + 'static) -> bool {
+    let mut recovery = recovery();
+    if recovery.running {
+        recovery.wake = Some(Box::new(wake));
+    }
+    recovery.running
+}
+
 /// Whether the built-in recorder can start now, and what is missing if not.
 pub fn native_availability() -> Availability {
     if TEST_NATIVE_READY.get() == Some(true) {
@@ -530,6 +600,14 @@ fn log_worker_startup_error(error: &RecorderError) {
     crate::listener::log_process(&format!(
         "built-in recorder transcription engine failed to start: {error}"
     ));
+}
+
+fn local_detector() -> Option<PathBuf> {
+    crate::core::meeting_router::vad::resolve_model(
+        &crate::core::model_catalog::ModelStore::default(),
+        &sidenote_recorder::hex_models::hex_models_dirs(),
+    )
+    .ok()
 }
 
 /// Builds one worker transcriber for a recording, or fails with
@@ -562,7 +640,11 @@ pub fn worker_transcriber() -> Result<Box<dyn Transcriber>, RecorderError> {
     let allowed_languages = crate::core::config::Config::allowed_languages(&state_dir);
     let vocabulary = crate::core::config::Config::vocabulary(&state_dir);
     match WorkerTranscriber::spawn(&exe, &model_path, kind, vocabulary) {
-        Ok(worker) => Ok(Box::new(worker.with_allowed_languages(allowed_languages))),
+        Ok(worker) => Ok(Box::new(
+            worker
+                .with_detector(local_detector())
+                .with_allowed_languages(allowed_languages),
+        )),
         Err(error) => {
             let error = RecorderError::Unavailable(error.to_string());
             log_worker_startup_error(&error);
@@ -587,7 +669,11 @@ pub(crate) fn saved_audio_transcriber(
         let allowed_languages = crate::core::config::Config::allowed_languages(&state_dir);
         let vocabulary = crate::core::config::Config::vocabulary(&state_dir);
         match WorkerTranscriber::spawn_cancellable(&worker, &model, kind, vocabulary, cancelled) {
-            Ok(worker) => Ok(Box::new(worker.with_allowed_languages(allowed_languages))),
+            Ok(worker) => Ok(Box::new(
+                worker
+                    .with_detector(local_detector())
+                    .with_allowed_languages(allowed_languages),
+            )),
             Err(error) => {
                 let error = RecorderError::Unavailable(error.to_string());
                 if !cancel.load(Ordering::Acquire) {
@@ -1054,6 +1140,8 @@ mod tests {
             Ok(sidenote_recorder::StopReport {
                 id: id.clone(),
                 duration_ms: Some(5),
+                capture_interrupted: false,
+                capture_unclosed: false,
                 no_speech: true,
             })
         }
@@ -1433,6 +1521,30 @@ mod tests {
             own_gguf_model(&store)
                 .is_none_or(|(path, _)| path.file_name().is_some_and(|name| name != file.name)),
             "the VAD file was selected as the speech model"
+        );
+
+        let speech = crate::core::model_catalog::model("parakeet_v2").unwrap();
+        let dir = root.path().join("models").join(speech.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let receipt: Vec<_> = speech
+            .files
+            .iter()
+            .map(|f| {
+                std::fs::File::create(dir.join(f.name))
+                    .unwrap()
+                    .set_len(f.bytes)
+                    .unwrap();
+                (f.name, f.sha256, f.bytes)
+            })
+            .collect();
+        std::fs::write(
+            dir.join("installed.json"),
+            serde_json::to_vec(&receipt).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            own_gguf_model(&store),
+            Some((dir.join(speech.files[0].name), ModelKind::Parakeet))
         );
     }
 

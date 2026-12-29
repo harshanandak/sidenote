@@ -1,5 +1,5 @@
 //! Meeting-only model files. This module never invokes Hex or loads model code.
-pub use super::model_catalog_data::VOICE_MODEL;
+pub use super::model_catalog_data::{CLEANUP_TAGGER_MODEL, VOICE_MODEL};
 use super::{model_catalog_data::MODELS, state_dir, store_io};
 pub mod speech_packs;
 use sha2::{Digest, Sha256};
@@ -44,6 +44,7 @@ pub enum Role {
     LanguageId,
     Diarization,
     VoiceActivity,
+    Cleanup,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SizeTier {
@@ -129,11 +130,15 @@ impl Model {
 pub fn catalog() -> &'static [Model] {
     MODELS
 }
-/// Any model Sidenote can hold, including the voice model that [`catalog`] leaves out.
+/// The optional on-device cleanup model, kept out of [`catalog`] and off by default.
+pub fn cleanup_model() -> &'static Model {
+    &CLEANUP_TAGGER_MODEL
+}
+/// Any model Sidenote can hold, including the voice and cleanup models that [`catalog`] leaves out.
 pub fn model(id: &str) -> io::Result<&'static Model> {
     catalog()
         .iter()
-        .chain(std::iter::once(&VOICE_MODEL))
+        .chain([&VOICE_MODEL, &CLEANUP_TAGGER_MODEL])
         .find(|m| m.id == id)
         .ok_or_else(|| store_io::invalid("Unknown model id"))
 }
@@ -728,9 +733,10 @@ fn plain_https(url: &url::Url) -> bool {
         && url.port_or_known_default() == Some(443)
 }
 /// Whether a download of `m` may ask `url`, `hop` redirects after its catalogue address.
-/// GitHub serves only the voice model: its pinned address, then one release-asset redirect.
+/// GitHub serves only the pinned voice and cleanup models: each model's own pinned address,
+/// then one release-asset redirect.
 fn allowed_for(m: &Model, hop: usize, url: &url::Url) -> bool {
-    if m.id != VOICE_MODEL.id {
+    if m.id != VOICE_MODEL.id && m.id != CLEANUP_TAGGER_MODEL.id {
         return allowed(url);
     }
     plain_https(url)
@@ -952,6 +958,72 @@ mod integrity_tests {
                 .iter()
                 .all(|other| other.id != m.id && other.runtime != Runtime::Tract)
         );
+    }
+
+    #[test]
+    fn cleanup_tagger_model_is_isolated_pinned_and_off_by_default() {
+        let m = model("hex-cleanup-tagger-v3").unwrap();
+        assert!(std::ptr::eq(m, cleanup_model()));
+        assert!(std::ptr::eq(m, &CLEANUP_TAGGER_MODEL));
+        assert_eq!(m.name, "Hex Cleanup Tagger v3.1");
+        assert_eq!((m.role, m.runtime), (Role::Cleanup, Runtime::Tract));
+        assert_eq!(m.languages, ["en"]);
+        assert_eq!(m.licence, "Apache-2.0");
+        assert_eq!(m.minimum_ram_mb, Some(128));
+        assert_eq!(m.bytes(), 26_975_342);
+        assert_eq!(m.size_tier(), SizeTier::OptIn);
+        assert!(!PROVISIONAL_DEFAULT_IDS.contains(&m.id));
+        assert!(!CPU_LANGUAGE_PACKS.contains(&m.id));
+        assert_eq!(m.files.len(), 1);
+        let file = &m.files[0];
+        assert_eq!(file.name, "HexCleanupTagger-3-onnx.zip");
+        assert_eq!(
+            file.sha256,
+            "e8e468e3e36b45a0c62f6aab136a49ecb0de451e43690f02bffe5303140c42ce"
+        );
+        assert_eq!(file.sha256.len(), 64);
+        assert!(
+            file.sha256
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
+        assert_ne!(m.runtime, Runtime::SherpaOnnx);
+        assert_ne!(m.id, "silero-vad");
+        assert!(m.runtime_note.contains("off by default"));
+        assert!(catalog().iter().all(|other| other.id != m.id
+            && other.runtime != Runtime::Tract
+            && other.role != Role::Cleanup));
+    }
+
+    #[test]
+    fn the_cleanup_tagger_model_follows_only_its_pinned_github_release() {
+        let pin = CLEANUP_TAGGER_MODEL.files[0].url;
+        let (result, asked) = walk(&CLEANUP_TAGGER_MODEL, pin, &[ASSET]);
+        result.unwrap();
+        assert_eq!(asked, [pin, ASSET]);
+
+        for refused in [
+            "https://objects.githubusercontent.com/github-production-release-asset/1/2?sig=signed",
+            "http://release-assets.githubusercontent.com/github-production-release-asset/1/2?sig=signed",
+            "https://user@release-assets.githubusercontent.com/github-production-release-asset/1/2?sig=signed",
+            pin,
+        ] {
+            let (result, asked) = walk(&CLEANUP_TAGGER_MODEL, pin, &[refused]);
+            assert!(result.is_err(), "{refused}");
+            assert_eq!(asked, [pin], "{refused}");
+        }
+        let (result, asked) = walk(&CLEANUP_TAGGER_MODEL, pin, &[ASSET, ASSET]);
+        assert!(result.is_err());
+        assert_eq!(asked, [pin, ASSET]);
+
+        for start in [
+            VOICE_MODEL.files[0].url,
+            "https://huggingface.co/model",
+            ASSET,
+        ] {
+            let (result, asked) = walk(&CLEANUP_TAGGER_MODEL, start, &[]);
+            assert!(result.is_err() && asked.is_empty(), "{start}");
+        }
     }
 
     /// Serves `body` by range and can cancel the install while it answers.

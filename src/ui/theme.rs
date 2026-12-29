@@ -202,6 +202,8 @@ struct SurfaceTokens {
     open_status: Color,
     warning: Color,
     danger: Color,
+    /// The done colour on this surface. `None` uses the page's.
+    positive: Option<Color>,
 }
 
 struct MeaningTokens {
@@ -327,6 +329,7 @@ mod classic {
             open_status: pick(VIOLET_700, VIOLET_400),
             warning: pick(AMBER_700, AMBER_400),
             danger: pick(RED_700, RED_300),
+            positive: None,
         };
         let inset = pick(GREY_50, GREY_950);
         MeaningTokens {
@@ -377,6 +380,16 @@ const OLIVE_CHARCOAL_SIDE: &str = "#252820";
 const OLIVE_CHARCOAL_LINE: &str = "#3f4337";
 
 fn olive(dark: bool) -> MeaningTokens {
+    let mut tokens = olive_base(dark);
+    if dark {
+        tokens.page.text.primary = hex("#f0f2ea");
+        tokens.page.text.body = hex("#e0e2d6");
+        tokens.page.text.secondary = hex("#b7baab");
+    }
+    tokens
+}
+
+fn olive_base(dark: bool) -> MeaningTokens {
     let pick = |light, night| hex(if dark { night } else { light });
     let base = classic::meaning(dark);
     let accent = pick("#55682a", "#b7ce64");
@@ -424,6 +437,7 @@ fn olive(dark: bool) -> MeaningTokens {
             open_status: hex("#b49ee3"),
             warning: hex("#e8b25e"),
             danger: hex("#f4a19a"),
+            positive: Some(hex("#7f9a3c")),
         }
     };
     MeaningTokens {
@@ -560,7 +574,7 @@ struct BenchmarkColors {
 }
 
 fn light_benchmark_theme(c: BenchmarkColors) -> MeaningTokens {
-    let base = olive(false);
+    let base = olive_base(false);
     let accent = hex(c.accent);
     let white = hex("#ffffff");
     let page = SurfaceTokens {
@@ -612,7 +626,7 @@ fn light_benchmark_theme(c: BenchmarkColors) -> MeaningTokens {
 }
 
 fn dark_benchmark_theme(c: BenchmarkColors) -> MeaningTokens {
-    let base = olive(true);
+    let base = olive_base(true);
     let accent = hex(c.accent);
     let ink_on_accent = hex("#14180d");
     let line = hex(c.line);
@@ -794,6 +808,7 @@ fn component_sidebar_palette(sidebar: SurfaceTokens, page: Palette) -> Palette {
         danger: sidebar.danger,
         chip: sidebar.quiet_fill,
         sel: sidebar.selected_fill,
+        ok: sidebar.positive.unwrap_or(page.ok),
         ..page
     }
 }
@@ -1034,6 +1049,24 @@ fn search_readable(rgb: [u8; 3], target: u8, bg: Color, min_ratio: f32) -> Optio
     Some((dist, best))
 }
 
+/// The least contrast a small mark needs against what it sits on.
+const MIN_MARKER_CONTRAST: f32 = 3.0;
+
+pub(super) fn sidebar_marker(ink: Color, selected: bool, p: Palette) -> Color {
+    let rgb = color_to_rgb(ink);
+    let fill = if selected { p.sel } else { p.side };
+    let normal = nearest_readable_rgb(rgb, fill, MIN_MARKER_CONTRAST).map_or(ink, accent_color);
+    if selected || contrast_ratio(normal, p.chip) >= MIN_MARKER_CONTRAST {
+        return normal;
+    }
+    [0, 255]
+        .into_iter()
+        .filter_map(|target| search_readable(rgb, target, p.chip, MIN_MARKER_CONTRAST))
+        .filter(|(_, candidate)| text_contrast_ratio(*candidate, fill) >= MIN_MARKER_CONTRAST)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map_or(normal, |(_, candidate)| accent_color(candidate))
+}
+
 pub fn nearest_readable_rgb(rgb: [u8; 3], bg: Color, min_ratio: f32) -> Option<[u8; 3]> {
     if contrast_ratio(accent_color(rgb), bg) >= min_ratio {
         return Some(rgb);
@@ -1192,6 +1225,10 @@ fn apply_colour_overrides(
         tokens.sidebar.fill = c;
         tokens.sidebar.quiet_fill = mix(c, tokens.sidebar.text.primary, 0.08);
         tokens.sidebar.border_subtle = mix(c, tokens.sidebar.text.primary, 0.12);
+        tokens.sidebar.positive = tokens.sidebar.positive.map(|marker| {
+            nearest_readable_rgb(color_to_rgb(marker), c, MIN_MARKER_CONTRAST)
+                .map_or(marker, accent_color)
+        });
     }
     if let Some(c) = color_for(ColourToken::SideInk) {
         tokens.sidebar.text.primary = c;
@@ -1206,6 +1243,7 @@ fn apply_colour_overrides(
     }
     if let Some(c) = color_for(ColourToken::Ok) {
         tokens.positive = c;
+        tokens.sidebar.positive = None;
         tokens.positive_fill = mix(tokens.page.fill, c, 0.14);
     }
     if let Some(c) = color_for(ColourToken::Warn) {
@@ -1289,7 +1327,8 @@ pub(super) fn preset_palettes(
     dark: bool,
 ) -> PresetPalettes {
     let constructor: PresetConstructor = match preset {
-        ThemePreset::Olive | ThemePreset::Custom => olive,
+        ThemePreset::Olive => olive,
+        ThemePreset::Custom => olive_base,
         ThemePreset::Lime => lime,
         ThemePreset::RoseClay => rose_clay,
     };
@@ -1478,9 +1517,50 @@ pub fn kit(p: &Palette) -> Kit {
         radius: super::kit::tokens::corner(super::kit::tokens::Radius::SEGMENTED),
         ..rune_kit::SegmentedMetrics::kit(&kit)
     });
+    let switch = rune_kit::SwitchMetrics {
+        track_width: 32.0,
+        track_height: 18.0,
+        knob_width: 14.0,
+        knob_height: 14.0,
+        inset: 2.0,
+    };
+    kit.metrics.switch = Some(rune_kit::BySize {
+        mini: switch,
+        small: switch,
+        regular: switch,
+        large: switch,
+        extra_large: switch,
+    });
     kit.ty.ui = super::roles::CONTROL.style();
     kit.ty.small = super::roles::META.style();
     kit
+}
+
+/// `kit` with the label size of a menu that fits its text.
+pub fn short_menu_kit(mut kit: Kit) -> Kit {
+    kit.ty.ui_medium = super::roles::CONTROL.style();
+    kit
+}
+
+/// `kit` with 32 pt menu rows matching the benchmark.
+pub fn menu_kit(mut kit: Kit) -> Kit {
+    kit.metrics.popup_row = Some(rune_kit::PopupRowMetrics {
+        height: super::kit::tokens::Space::X32,
+        ..rune_kit::PopupRowMetrics::kit(&kit)
+    });
+    kit
+}
+
+/// Attaches submenu items to a `MenuItem`.
+pub fn menu_submenu(
+    item: rune_kit::MenuItem,
+    entries: Vec<rune_kit::MenuItem>,
+    open: bool,
+) -> rune_kit::MenuItem {
+    item.submenu(
+        entries.into_iter().map(rune_kit::MenuEntry::item).collect(),
+        open,
+    )
 }
 
 /// Reading text: summary points, to-dos and answers.
@@ -1525,6 +1605,30 @@ pub fn display(size: f32) -> TextStyle {
     TextStyle::new(size, 400.0)
         .family(title_font_family(active_title_font()))
         .lh(line_height)
+}
+
+#[cfg(test)]
+pub(super) fn builtin_palettes() -> impl Iterator<Item = (Palette, Palette)> {
+    let light = [
+        LightTheme::Olive,
+        LightTheme::OliveSoft,
+        LightTheme::Sage,
+        LightTheme::Lime,
+        LightTheme::Rose,
+    ]
+    .map(|t| (false, t, DarkTheme::default()));
+    let dark = [
+        DarkTheme::OliveCharcoal,
+        DarkTheme::OliveLayers,
+        DarkTheme::Charcoal,
+        DarkTheme::Lime,
+        DarkTheme::Rose,
+    ]
+    .map(|t| (true, LightTheme::default(), t));
+    light.into_iter().chain(dark).map(|(dark, light, night)| {
+        let page = palette_for(dark, light, night);
+        (page, sidebar_palette_for(dark, light, night, page))
+    })
 }
 
 #[cfg(test)]
@@ -2014,6 +2118,32 @@ mod token_tests {
                 assert_eq!(actual, expected, "{name}, dark={dark}");
             }
         }
+    }
+
+    #[test]
+    fn olive_text_colours_resolve_independently() {
+        let text = |p: Palette| [p.ink, p.body, p.soft, p.faint, p.link.unwrap()];
+        let light = LightTheme::Olive;
+        let dark = DarkTheme::OliveCharcoal;
+        let page = palette_for(true, light, dark);
+        assert_eq!(
+            text(page),
+            ["#f0f2ea", "#e0e2d6", "#b7baab", "#a7a890", "#b8cf6c"].map(hex)
+        );
+        assert_eq!(
+            text(palette_for(true, light, DarkTheme::OliveLayers)),
+            ["#f0f2e8", "#e0e3d3", "#b8bda7", "#a3a992", "#b4cc62"].map(hex)
+        );
+        assert_eq!(
+            text(palette_for(false, light, dark)),
+            ["#1f2118", "#3b3d31", "#4f5143", "#5f6152", "#55682a"].map(hex)
+        );
+        let original = ["#eef0e6", "#d3d7c6", "#b3b8a2", "#a7a890", "#b8cf6c"].map(hex);
+        assert_eq!(text(sidebar_palette_for(true, light, dark, page)), original);
+        assert_eq!(
+            text(preset_palettes(ThemePreset::Custom, None, true).page),
+            original
+        );
     }
 
     #[test]
@@ -2788,6 +2918,70 @@ mod type_and_contrast_tests {
                     assert!(contrast >= 4.5, "dark={dark}: {contrast:.2}:1");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn project_markers_stay_visible_on_every_sidebar_row() {
+        use crate::ui::projects_page::project_dot_color;
+
+        let olive = sidebar_palette(false, palette(false));
+        assert_eq!(
+            sidebar_marker(
+                project_dot_color(Some("green"), "alpha", olive),
+                false,
+                olive
+            ),
+            hex("#7f9a3c")
+        );
+        for (_, p) in builtin_palettes() {
+            for token in [
+                Some("green"),
+                Some("amber"),
+                Some("red"),
+                Some("blue"),
+                None,
+            ] {
+                let ink = project_dot_color(token, "alpha", p);
+                let normal = sidebar_marker(ink, false, p);
+                let selected = sidebar_marker(ink, true, p);
+                assert!(contrast_ratio(normal, p.side) >= 3.0);
+                assert!(contrast_ratio(normal, p.chip) >= 3.0);
+                assert!(contrast_ratio(selected, p.sel) >= 3.0);
+                for side in [ink, Color::WHITE, Color::BLACK] {
+                    let custom = Palette {
+                        side,
+                        chip: mix(side, p.ink, 0.08),
+                        ..p
+                    };
+                    let marker = sidebar_marker(ink, false, custom);
+                    assert!(contrast_ratio(marker, side) >= 3.0);
+                    assert!(contrast_ratio(marker, custom.chip) >= 3.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_light_sidebar_done_marker_is_visible_and_keeps_a_chosen_colour() {
+        let sidebar = sidebar_palette(false, palette(false));
+        let contrast = ratio(sidebar.ok, sidebar.side);
+        assert!(contrast >= 3.0, "{contrast:.2}:1");
+
+        let (light, dark) = (LightTheme::Olive, DarkTheme::default());
+        let mine = [200, 220, 120];
+        let overrides = std::collections::BTreeMap::from([(ColourToken::Ok.id().to_owned(), mine)]);
+        let page = palette_for_overrides(false, light, dark, None, &overrides);
+        let side = sidebar_palette_for_overrides(false, light, dark, None, &overrides, page);
+        assert_eq!(side.ok, accent_color(mine));
+
+        for fill in [[127, 154, 60], [255, 255, 255], [20, 24, 16]] {
+            let overrides =
+                std::collections::BTreeMap::from([(ColourToken::SideBg.id().to_owned(), fill)]);
+            let page = palette_for_overrides(false, light, dark, None, &overrides);
+            let side = sidebar_palette_for_overrides(false, light, dark, None, &overrides, page);
+            let contrast = ratio(side.ok, side.side);
+            assert!(contrast >= 3.0, "{fill:?}: {contrast:.2}:1");
         }
     }
 

@@ -1,4 +1,5 @@
 use super::{State, area, roles, theme::Palette};
+use crate::ui::kit::line_input::LineInput;
 use crate::ui::widgets::ButtonDisabled;
 use rune::{El, TextEdit, col};
 use rune_kit::{Kit, Menu, MenuItem, Placement, TextInput};
@@ -31,6 +32,7 @@ pub struct Editor {
 impl Editor {
     pub fn set_inventory(&mut self, inventory: sidenote::core::area_ops::Inventory) {
         for row in &mut self.rows {
+            let query = sidenote::core::normalize_search_text(&row.search.text);
             row.visible_items = inventory
                 .by_project
                 .get(&row.project_id)
@@ -38,11 +40,9 @@ impl Editor {
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|i| {
-                    row.search.text.is_empty()
-                        || inventory.references[*i]
-                            .label
-                            .to_lowercase()
-                            .contains(&row.search.text.to_lowercase())
+                    query.is_empty()
+                        || sidenote::core::normalize_search_text(&inventory.references[*i].label)
+                            .contains(&query)
                 })
                 .collect();
         }
@@ -230,7 +230,7 @@ fn name_input(s: &State, k: &Kit, p: Palette) -> El {
     TextInput::new(&editor.name)
         .plain()
         .placeholder("Area name")
-        .on_edit(|s: &mut State| match s.areas.editor.as_mut() {
+        .on_line_edit(|s: &mut State| match s.areas.editor.as_mut() {
             Some(e) => &mut e.name,
             None => &mut s.areas.input_sink,
         })

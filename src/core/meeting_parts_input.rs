@@ -98,6 +98,14 @@ fn backfill_baselines(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PartPolicy {
+    Complete,
+    LeaveOut,
+    QueuedReprepare,
+    Retranscribed,
+}
+
 impl Meeting {
     fn same_parts(&self, other: &Self) -> bool {
         self.parts
@@ -136,7 +144,7 @@ impl Meeting {
         else {
             return Ok(EndedNotes::Refused);
         };
-        if let Err(error) = saved.prepare_locked(root, hex, &record, false) {
+        if let Err(error) = saved.prepare_locked(root, hex, &record, PartPolicy::Complete) {
             return Ok(EndedNotes::Waiting(error));
         }
         Ok(match admit(intent, &inputs(root), &saved.id) {
@@ -157,6 +165,63 @@ impl Meeting {
         hex: &Path,
         leave_out: bool,
     ) -> io::Result<PreparedNotes> {
+        self.prepare_with_policy(
+            root,
+            hex,
+            if leave_out {
+                PartPolicy::LeaveOut
+            } else {
+                PartPolicy::Complete
+            },
+        )
+    }
+    pub(crate) fn prepare_retranscribed(&mut self, root: &Path, hex: &Path) -> io::Result<()> {
+        self.prepare_with_policy(root, hex, PartPolicy::Retranscribed)
+            .map(drop)
+    }
+    /// Rebuild missing or mismatched prepared inputs for a queued job owned by the notes worker.
+    pub(crate) fn reprepare_for_queued_job(
+        &mut self,
+        root: &Path,
+        hex: &Path,
+        allow: impl FnOnce() -> io::Result<bool>,
+        commit: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<bool> {
+        let _claim = self.claim(root).map_err(record_busy)?;
+        let record = path(root, &self.id)?;
+        let _lock = crate::core::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))
+            .map_err(record_busy)?;
+        let mut saved = read_locked(&record, &self.id)?.ok_or(io::ErrorKind::NotFound)?;
+        if !saved.same_parts(self)
+            || saved.ended_in_hex()
+            || saved.phase != Phase::Ended
+            || saved.pending_start_ms.is_some()
+            || (saved.requested_parts != 0 && saved.requested_parts != saved.parts.len())
+        {
+            return Err(store_io::invalid("The saved recording changed"));
+        }
+        let _job =
+            super::super::notes::queue::try_job_claim(root, &self.id).map_err(record_busy)?;
+        if !allow()? {
+            return Ok(false);
+        }
+        let folder = saved.prepare_inner(
+            root,
+            hex,
+            &record,
+            PartPolicy::QueuedReprepare,
+            &mut Vec::new(),
+        )?;
+        commit(&folder)?;
+        *self = saved;
+        Ok(true)
+    }
+    fn prepare_with_policy(
+        &mut self,
+        root: &Path,
+        hex: &Path,
+        policy: PartPolicy,
+    ) -> io::Result<PreparedNotes> {
         let _claim = self.claim(root)?;
         let record = path(root, &self.id)?;
         let _lock =
@@ -166,12 +231,12 @@ impl Meeting {
             return Err(store_io::invalid("The saved recording changed"));
         }
         if saved.terminal_reason.is_none() && self.terminal_reason.is_none() {
-            return self.prepare_locked(root, hex, &record, leave_out);
+            return self.prepare_locked(root, hex, &record, policy);
         }
         if !saved.ended_in_hex() || !self.ended_in_hex() {
             return Err(store_io::invalid("The saved recording changed"));
         }
-        let prepared = saved.prepare_locked(root, hex, &record, leave_out)?;
+        let prepared = saved.prepare_locked(root, hex, &record, policy)?;
         *self = saved;
         Ok(prepared)
     }
@@ -180,10 +245,10 @@ impl Meeting {
         root: &Path,
         hex: &Path,
         record: &Path,
-        leave_out: bool,
+        policy: PartPolicy,
     ) -> io::Result<PreparedNotes> {
         let mut left_out = Vec::new();
-        let folder = self.prepare_inner(root, hex, record, leave_out, &mut left_out)?;
+        let folder = self.prepare_inner(root, hex, record, policy, &mut left_out)?;
         Ok(PreparedNotes { folder, left_out })
     }
     fn prepare_inner(
@@ -191,7 +256,7 @@ impl Meeting {
         root: &Path,
         hex: &Path,
         record: &Path,
-        leave_out: bool,
+        policy: PartPolicy,
         left_out: &mut Vec<LeftOut>,
     ) -> io::Result<PathBuf> {
         if self.parts.is_empty() {
@@ -199,10 +264,11 @@ impl Meeting {
         }
         let external = self.ended_in_hex();
         let reuse = external && self.requested_parts == self.parts.len();
-        let _job = (external && !reuse)
+        let claimed_queued = policy == PartPolicy::QueuedReprepare;
+        let _job = (!claimed_queued && external && !reuse)
             .then(|| super::super::notes::queue::try_job_claim(root, &self.id).map_err(record_busy))
             .transpose()?;
-        if !reuse && super::super::notes::queue::active(root, &self.id)? {
+        if !claimed_queued && !reuse && super::super::notes::queue::active(root, &self.id)? {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "notes_busy"));
         }
         let folder = inputs(root).join(&self.id);
@@ -226,15 +292,34 @@ impl Meeting {
         }
         let mut manifests = Vec::with_capacity(self.parts.len());
         for part in &self.parts {
-            manifests.push(serde_json::from_slice::<Value>(&Snapshot::read_file(
+            let mut manifest = serde_json::from_slice::<Value>(&Snapshot::read_file(
                 &hex.join(&part.id).join("manifest.json"),
                 1024 * 1024,
-            )?)?);
+            )?)?;
+            if let Some(duration) = super::super::meetings::interrupted_audio_ms(&manifest) {
+                manifest["duration_ms"] = duration.into();
+            }
+            manifests.push(manifest);
         }
+        let leave_out = matches!(policy, PartPolicy::LeaveOut | PartPolicy::QueuedReprepare);
+        let interrupted = !external
+            && manifests.len() == 1
+            && manifests[0]["status"] == "interrupted"
+            && (leave_out || policy == PartPolicy::Retranscribed);
+        let mut saved_text = if interrupted && leave_out {
+            super::super::notes::queue::notes_input(
+                &hex.join(&self.parts[0].id),
+                &manifests[0],
+                true,
+            )?
+        } else {
+            None
+        };
         let mut usable = Vec::with_capacity(manifests.len());
         for (part, manifest) in self.parts.iter().zip(&manifests) {
             let ok = match manifest["status"].as_str() {
                 Some("complete") => true,
+                Some("interrupted") if interrupted || policy == PartPolicy::Retranscribed => true,
                 Some("failed" | "interrupted") if leave_out => false,
                 _ => {
                     return Err(if leave_out {
@@ -278,7 +363,14 @@ impl Meeting {
             } else if external {
                 return Err(store_io::invalid("Invalid final recording duration"));
             }
-            let raw = Snapshot::read_file(&input.join("transcript.ndjson"), TRANSCRIPT_MAX)?;
+            let raw = match saved_text.take() {
+                Some(bytes) => bytes,
+                None => match Snapshot::read_file(&input.join("transcript.ndjson"), TRANSCRIPT_MAX)
+                {
+                    Err(e) if interrupted && e.kind() == io::ErrorKind::NotFound => Vec::new(),
+                    read => read?,
+                },
+            };
             if external {
                 let preferred =
                     super::super::notes::capture_transcript_override(&input, TRANSCRIPT_MAX)?;
@@ -325,6 +417,9 @@ impl Meeting {
         let mut manifest = serde_json::json!({"schema_version":1,"status":"complete",
             "created_at_ms":self.parts[0].started_ms,"duration_ms":self.elapsed_ms(),
             "ended_at_ms": self.parts.last().map(|p| p.started_ms.saturating_add(p.duration_ms as i64))});
+        if interrupted {
+            manifest["status"] = "interrupted".into();
+        }
         if !left_out.is_empty() {
             manifest["left_out_parts"] = left_out.iter().map(|part| part.id.as_str()).collect();
         }
@@ -468,28 +563,40 @@ impl Meeting {
         Ok(out)
     }
     pub fn live_lines(&self, hex: &Path, manifests: &[Value]) -> Vec<super::super::live::LiveLine> {
+        self.live_transcript(hex, manifests).0
+    }
+
+    pub fn live_transcript(
+        &self,
+        hex: &Path,
+        manifests: &[Value],
+    ) -> (Vec<super::super::live::LiveLine>, io::Result<String>) {
+        let mut saved = Ok(String::new());
         let mut out = Vec::new();
         let mut offset = 0u64;
         for (i, part) in self.parts.iter().enumerate() {
             if i > 0 {
                 out.push(super::super::live::LiveLine {
                     seconds: offset / 1000,
+                    subsec_ms: None,
                     you: false,
                     speaker: None,
                     text: "Recording resumed".into(),
                 });
             }
-            if let Ok(text) = part_text(
+            let text = part_text(
                 &hex.join(&part.id),
                 self.phase == Phase::Recording && i + 1 == self.parts.len(),
                 manifests.get(i).unwrap_or(&Value::Null),
                 self.parts.len() == 1,
-            ) {
+            );
+            if let Ok(text) = text.as_ref() {
                 out.extend(
-                    super::super::parse_transcript(&text)
+                    super::super::meetings::parse_transcript_with_ms(text)
                         .into_iter()
-                        .map(|line| super::super::live::LiveLine {
+                        .map(|(line, subsec_ms)| super::super::live::LiveLine {
                             seconds: line.seconds.unwrap_or(0).saturating_add(offset / 1000),
+                            subsec_ms,
                             you: line.who.eq_ignore_ascii_case("You"),
                             speaker: (!matches!(line.who.as_str(), "You" | "Them"))
                                 .then_some(line.who),
@@ -497,9 +604,16 @@ impl Meeting {
                         }),
                 );
             }
+            saved = saved.and_then(|mut raw| {
+                raw.push_str(&super::super::notes::shift_transcript(&text?, offset)?);
+                if raw.len() as u64 > super::super::live::ROLLING_MAX_BYTES {
+                    return Err(store_io::invalid("Meeting transcript is too large"));
+                }
+                Ok(raw)
+            });
             offset = offset.saturating_add(part.duration_ms);
         }
-        out
+        (out, saved)
     }
 }
 fn part_text(folder: &Path, active: bool, manifest: &Value, only: bool) -> io::Result<String> {
@@ -549,4 +663,41 @@ fn paused_part_keeps_transcribing_names_only_for_rolling_rows() {
     assert_eq!(speaker(), "Alice");
     std::fs::write(folder.path().join("transcript.ndjson"), row).unwrap();
     assert_eq!(speaker(), "Them");
+}
+
+#[test]
+fn live_transcript_keeps_subsec_ms_from_ndjson_only() {
+    let hex = tempfile::tempdir().unwrap();
+    let part_id = "1800000000000-1";
+    let folder = hex.path().join(part_id);
+    std::fs::create_dir_all(&folder).unwrap();
+    let meeting = Meeting {
+        id: part_id.into(),
+        phase: Phase::Paused,
+        parts: vec![Part {
+            id: part_id.into(),
+            started_ms: 1_800_000_000_000,
+            duration_ms: 5_000,
+        }],
+        ..Default::default()
+    };
+    std::fs::write(
+        folder.join("transcript.rolling.ndjson"),
+        "{\"source\":\"microphone\",\"start_ms\":3100,\"text\":\"First\"}\n\
+         {\"source\":\"microphone\",\"start_ms\":3800,\"text\":\"Second\"}\n",
+    )
+    .unwrap();
+    let times = |m: &Meeting| -> Vec<(u64, Option<u16>)> {
+        m.live_lines(hex.path(), &[])
+            .into_iter()
+            .map(|line| (line.seconds, line.subsec_ms))
+            .collect()
+    };
+    assert_eq!(times(&meeting), [(3, Some(100)), (3, Some(800))]);
+    std::fs::write(
+        folder.join("english-transcript.md"),
+        "[00:00:03] You (en): First\n[00:00:03] You (en): Second\n",
+    )
+    .unwrap();
+    assert_eq!(times(&meeting), [(3, None), (3, None)]);
 }

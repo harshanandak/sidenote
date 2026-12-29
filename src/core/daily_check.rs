@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    fs::{self, OpenOptions},
+    fs,
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
@@ -672,7 +672,7 @@ fn report_prompt(
     for meeting in meetings {
         let summary = || {
             if meeting.has_summary() {
-                serde_json::from_str::<Value>(&meeting.summary_raw)
+                serde_json::from_str::<Value>(meeting.selected_summary_raw())
             } else {
                 Ok(Value::Null)
             }
@@ -1056,17 +1056,11 @@ fn daily_codex_validator_rejects_ignored_user_config() {
     assert!(super::runners::validate(&runner).is_err());
 }
 fn log_line(message: &str) {
-    let path = super::log_path();
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(
-            file,
-            "{} daily-check: {message}",
-            Local::now().format("%Y-%m-%dT%H:%M:%S")
-        );
-    }
+    let line = format!(
+        "{} daily-check: {message}\n",
+        Local::now().format("%Y-%m-%dT%H:%M:%S")
+    );
+    let _ = crate::listener::append_log(super::log_path(), line);
 }
 fn parse_report(
     answer: &str,
@@ -1386,6 +1380,7 @@ mod reliability_tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: String::new(),
             lines: Default::default(),
@@ -1393,7 +1388,7 @@ mod reliability_tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: String::new(),
+            search: Default::default(),
         }
     }
     fn prompt_data(summaries: &[(&str, &str)]) -> io::Result<(Value, PromptCounts)> {

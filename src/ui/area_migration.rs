@@ -3,10 +3,11 @@ use super::{
     State, area, roles,
     theme::{self, Palette},
 };
+use crate::ui::kit::line_input::LineInput;
 use crate::ui::widgets::ButtonDisabled;
 use rune::{El, GrowthSpec, ScrollSpec, col, row};
 use rune_kit::{Kit, Menu, MenuItem, Placement, TextInput};
-use sidenote::core::project_merge::normalized_name;
+use sidenote::core::{normalize_search_text, project_merge::normalized_name};
 
 fn changed(s: &mut State) {
     if let Some(e) = &mut s.areas.editor {
@@ -17,7 +18,7 @@ fn changed(s: &mut State) {
 fn project_search(s: &mut State) {
     let names = &s.areas.catalog.projects;
     if let Some(e) = &mut s.areas.editor {
-        let query = e.search.text.to_lowercase();
+        let query = normalize_search_text(&e.search.text);
         e.visible_projects = e
             .rows
             .iter()
@@ -25,8 +26,8 @@ fn project_search(s: &mut State) {
             .filter(|(_, r)| {
                 names
                     .get(&r.project_id)
-                    .is_some_and(|p| p.name.to_lowercase().contains(&query))
-                    || r.area.text.to_lowercase().contains(&query)
+                    .is_some_and(|p| normalize_search_text(&p.name).contains(&query))
+                    || normalize_search_text(&r.area.text).contains(&query)
             })
             .map(|(i, _)| i)
             .collect();
@@ -35,7 +36,7 @@ fn project_search(s: &mut State) {
 fn item_search(s: &mut State, index: usize) {
     if let Some(e) = &mut s.areas.editor {
         let r = &mut e.rows[index];
-        let query = r.search.text.to_lowercase();
+        let query = normalize_search_text(&r.search.text);
         r.visible_items = e
             .inventory
             .by_project
@@ -43,12 +44,7 @@ fn item_search(s: &mut State, index: usize) {
             .into_iter()
             .flatten()
             .copied()
-            .filter(|i| {
-                e.inventory.references[*i]
-                    .label
-                    .to_lowercase()
-                    .contains(&query)
-            })
+            .filter(|i| normalize_search_text(&e.inventory.references[*i].label).contains(&query))
             .collect();
     }
 }
@@ -192,7 +188,7 @@ fn project(s: &State, index: usize, p: Palette, narrow: bool) -> El {
     let input = TextInput::new(&r.area)
         .plain()
         .placeholder("Choose or enter area")
-        .on_edit(move |s: &mut State| {
+        .on_line_edit(move |s: &mut State| {
             match s.areas.editor.as_mut().and_then(|e| e.rows.get_mut(index)) {
                 Some(r) => &mut r.area,
                 None => &mut s.areas.input_sink,
@@ -286,7 +282,7 @@ fn project(s: &State, index: usize, p: Palette, narrow: bool) -> El {
                 TextInput::new(&r.search)
                     .plain()
                     .placeholder("Search these items")
-                    .on_edit(move |s: &mut State| {
+                    .on_line_edit(move |s: &mut State| {
                         match s.areas.editor.as_mut().and_then(|e| e.rows.get_mut(index)) {
                             Some(r) => &mut r.search,
                             None => &mut s.areas.input_sink,
@@ -369,7 +365,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
             TextInput::new(&e.search)
                 .plain()
                 .placeholder("Find a project or area")
-                .on_edit(|s: &mut State| match s.areas.editor.as_mut() {
+                .on_line_edit(|s: &mut State| match s.areas.editor.as_mut() {
                     Some(e) => &mut e.search,
                     None => &mut s.areas.input_sink,
                 })
@@ -487,4 +483,73 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
                 .child(rows),
         )
         .child(footer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::area_editor::{Editor, migration};
+    use rune::TextEdit;
+    use sidenote::core::{
+        area_ops::{Inventory, Reference},
+        areas::{Project, Status},
+    };
+
+    #[test]
+    fn migration_searches_find_projects_and_items_by_the_names_shown() {
+        crate::test_paths::isolate();
+        for name in [
+            "Contoso\nautumn review",
+            "Contoso\r\nautumn review",
+            "Contoso  autumn review",
+        ] {
+            let mut s = State::new();
+            s.areas.catalog = Default::default();
+            for (id, name) in [("a", name), ("b", "Fabrikam")] {
+                s.areas.catalog.projects.insert(
+                    id.into(),
+                    Project {
+                        schema_version: 1,
+                        id: id.into(),
+                        name: name.into(),
+                        area_id: None,
+                        status: Status::Active,
+                        converted_to: None,
+                        extra: Default::default(),
+                    },
+                );
+            }
+            let item = |key: &str, label: &str| Reference {
+                key: key.into(),
+                kind: "meeting".into(),
+                label: label.into(),
+                project_id: Some("a".into()),
+                area_id: None,
+                baseline: Default::default(),
+            };
+            let inventory = Inventory::new(vec![item("one", name), item("two", "Fabrikam")]);
+            let mut editor = Editor::new(migration(&s.areas.catalog));
+            editor.set_inventory(inventory.clone());
+            let row = editor
+                .rows
+                .iter()
+                .position(|r| r.project_id == "a")
+                .unwrap();
+            s.areas.editor = Some(editor);
+            for (typed, matches) in [("contoso autumn", 1), ("Contoso  autumn", 1), ("  ", 2)] {
+                let editor = s.areas.editor.as_mut().unwrap();
+                editor.search = TextEdit::new(typed);
+                editor.rows[row].search = TextEdit::new(typed);
+                project_search(&mut s);
+                item_search(&mut s, row);
+                let editor = s.areas.editor.as_mut().unwrap();
+                assert_eq!(editor.visible_projects.len(), matches, "{name:?} {typed:?}");
+                assert!(editor.visible_projects.contains(&row));
+                let items: Vec<usize> = (0..matches).collect();
+                assert_eq!(editor.rows[row].visible_items, items, "{name:?} {typed:?}");
+                editor.set_inventory(inventory.clone());
+                assert_eq!(editor.rows[row].visible_items, items, "{name:?} {typed:?}");
+            }
+        }
+    }
 }

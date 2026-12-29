@@ -58,7 +58,7 @@ pub(super) fn configure(app: rune::App<State>) -> rune::App<State> {
     .on_ready(|_| note_shown())
 }
 
-fn note_shown() {
+pub(super) fn note_shown() {
     if cfg!(not(windows)) || super::hex::window_shown() {
         super::startup::observe(super::startup::WINDOW_SHOWN, std::time::Instant::now());
     }
@@ -123,13 +123,17 @@ pub(super) fn request_close(state: &mut State, tx: &mut rune::Tx) -> bool {
     if CLOSE_ACCEPTED.get() {
         return true;
     }
-    if !state.personal.allow_quit() || !state.memory_close() {
+    if state
+        .drafts_settled(super::tasks::AfterSave::Close)
+        .is_none()
+    {
         return false;
     }
     let safe = state.live_close();
     if safe {
         CLOSE_ACCEPTED.set(true);
         state.capture_launch_snapshot();
+        state.launch_writer.finish();
         tx.quit();
     }
     safe

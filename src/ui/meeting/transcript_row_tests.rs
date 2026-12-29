@@ -106,6 +106,7 @@ fn workshop() -> State {
         routed: Some(routed),
         routed_revision: "test".into(),
         summary_language: None,
+        interrupted: false,
         notes_freshness: Default::default(),
         notes: String::new(),
         lines,
@@ -113,7 +114,7 @@ fn workshop() -> State {
         minutes: None,
         export_path: None,
         tags: Vec::new(),
-        search: String::new(),
+        search: Default::default(),
     }];
     state.meeting_ui.tabs = true;
     state.highlight = Some(2);

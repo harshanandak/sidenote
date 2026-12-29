@@ -50,11 +50,19 @@ pub struct NativeRecorder {
     /// `join_timeout` so a slow transcriber never costs the captured audio.
     pub(super) transcription_join_timeout: Duration,
     pub(super) capture_clock: Option<CaptureClock>,
+    pub(super) diagnostic: fn(&str),
     pub(super) speaker_pass: Option<ChoosePass>,
     pub(super) speaker_runs: SpeakerRuns,
 }
 
 impl NativeRecorder {
+    /// Receives content-free recording failure diagnostics.
+    #[must_use]
+    pub fn with_diagnostic(mut self, diagnostic: fn(&str)) -> Self {
+        self.diagnostic = diagnostic;
+        self
+    }
+
     /// A recorder whose transcriber is built by the caller, once per meeting:
     /// `transcriber` is handed to the first recording's worker thread, so a
     /// second recording on this recorder preserves its audio while
@@ -139,6 +147,7 @@ impl NativeRecorder {
             join_timeout: DEFAULT_JOIN_TIMEOUT,
             transcription_join_timeout: DEFAULT_JOIN_TIMEOUT,
             capture_clock: None,
+            diagnostic: |_| {},
             speaker_pass: None,
             speaker_runs: SpeakerRuns::default(),
         }
@@ -179,6 +188,13 @@ impl NativeRecorder {
         *lock(&self.hint) = hint;
     }
 
+    fn capture_time_us(&self, active: &Active) -> u64 {
+        match &self.capture_clock {
+            Some(now_us) => now_us(),
+            None => u64::try_from(active.clock.elapsed().as_micros()).unwrap_or(u64::MAX),
+        }
+    }
+
     /// Sets the paused flag for the active recording `id`; any other id or state is [`RecorderError::NotRecording`], so pause and resume stay scoped to the recording they name.
     /// A resume adds the pause to the paused total before the flag clears, so
     /// capture never sees a resumed recording without its pause.
@@ -188,10 +204,7 @@ impl NativeRecorder {
                 if active.paused.load(Ordering::Acquire) == paused {
                     return Ok(());
                 }
-                let now_us = match &self.capture_clock {
-                    Some(now_us) => now_us(),
-                    None => u64::try_from(active.clock.elapsed().as_micros()).unwrap_or(u64::MAX),
-                };
+                let now_us = self.capture_time_us(active);
                 let pause = &active.pause_clock;
                 if paused {
                     pause.pause(now_us);
@@ -377,6 +390,8 @@ impl RecorderBackend for NativeRecorder {
                     return Ok(StopReport {
                         id: id.clone(),
                         duration_ms,
+                        capture_interrupted: false,
+                        capture_unclosed: false,
                         no_speech: false,
                     });
                 }
@@ -399,6 +414,29 @@ impl RecorderBackend for NativeRecorder {
             }
             _ => false,
         }
+    }
+
+    fn saving_progress(&self, id: &RecordingId) -> Option<(u64, bool)> {
+        match &*lock(&self.state) {
+            State::Recording { active } if active.id == *id => {
+                let progress = &active.capture_progress;
+                Some((
+                    progress.displayed_ms(),
+                    progress.failed.load(Ordering::Acquire),
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    fn capture_reconnecting(&self, id: &RecordingId) -> bool {
+        matches!(&*lock(&self.state), State::Recording { active }
+            if active.id == *id && active.capture_progress.reconnecting.load(Ordering::Acquire))
+    }
+
+    fn capture_ended(&self, id: &RecordingId) -> bool {
+        matches!(&*lock(&self.state), State::Recording { active }
+            if active.id == *id && lock(&active.capture_progress.state).stage != super::CaptureStage::Capturing)
     }
 
     fn status(&self) -> Result<RecorderStatus, RecorderError> {
@@ -428,10 +466,26 @@ impl RecorderBackend for NativeRecorder {
         })
     }
 
+    fn computer_silent(&self, id: &RecordingId) -> bool {
+        let state = lock(&self.state);
+        let State::Recording { active } = &*state else {
+            return false;
+        };
+        if active.id != *id || active.paused.load(Ordering::Acquire) {
+            return false;
+        }
+        let now_us = self.capture_time_us(active);
+        active.levels.computer_silent(&active.pause_clock, now_us)
+    }
+
     fn warning(&self) -> Option<TrackWarning> {
         match &*lock(&self.state) {
             State::Recording { active } if !active.paused.load(Ordering::Acquire) => {
-                active.levels.warnings.live()
+                if active.capture_progress.mic_stalled.load(Ordering::Acquire) {
+                    Some(TrackWarning::DigitalSilence)
+                } else {
+                    active.levels.warnings.live()
+                }
             }
             _ => None,
         }

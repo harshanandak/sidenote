@@ -25,4 +25,13 @@ install -m 0644 "$source_dir/systemd/sidenote-speech@.service" /etc/systemd/syst
 systemctl daemon-reload
 systemd-analyze verify /etc/systemd/system/sidenote-server@.service
 systemd-analyze verify /etc/systemd/system/sidenote-speech@.service
-echo "Installed. Provision the encrypted credential, then enable sidenote-server@$account_uid.service."
+cat <<MESSAGE
+Installed. Provision the encrypted credential first; both services need it.
+Then enable what this host should run:
+  sidenote-server@$account_uid.service   folder sync, MCP and unattended processing
+  sidenote-speech@$account_uid.service   speech for the Windows app, loopback only by default
+Speech also needs the pinned ONNX library, which this installer does not include. It goes here:
+  /usr/local/libexec/sidenote/libonnxruntime.so
+"Private remote speech over Tailscale HTTPS" in docs/linux-server.md covers the library,
+the speech models and the tailnet host name.
+MESSAGE

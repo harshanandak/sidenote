@@ -1,4 +1,5 @@
 use super::{Event, State, hex, roles, theme::Palette, widgets::pressable};
+use crate::ui::kit::line_input::LineInput;
 use rune::{El, col, row};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::model_catalog::{self, ModelStore, Phase, Progress, Role, Runtime, SizeTier};
@@ -102,8 +103,10 @@ pub(in crate::ui) const LANGUAGES: &[(&str, &str)] = &[
     ("te", "Telugu"),
     ("mr", "Marathi"),
 ];
-fn hex_gguf_speech_models() -> HashSet<&'static str> {
-    sidenote::recorder::hex_gguf_models()
+fn hex_gguf_speech_models(
+    models: Vec<(&'static str, std::path::PathBuf)>,
+) -> HashSet<&'static str> {
+    models
         .into_iter()
         .map(|(id, _)| id)
         .filter(|id| model_catalog::model(id).is_ok_and(|m| m.role == Role::Asr))
@@ -187,7 +190,7 @@ impl Models {
             })
             .map(|(m, _)| m.id)
             .collect();
-        let hex_gguf = hex_gguf_speech_models();
+        let hex_gguf = hex_gguf_speech_models(sidenote::recorder::hex_gguf_models());
         Self {
             store,
             voice_store,
@@ -236,7 +239,7 @@ impl Models {
                 } else {
                     self.partial.remove(id);
                 }
-                self.hex_gguf = hex_gguf_speech_models();
+                self.hex_gguf = hex_gguf_speech_models(sidenote::recorder::hex_gguf_models());
                 match result {
                     Ok(()) => {
                         self.errors.remove(id);
@@ -727,20 +730,14 @@ fn language_column(s: &State, k: &Kit, p: Palette) -> El {
             .placeholder("Search languages")
             .label("Search languages")
             .height(34.0)
-            .on_edit(|s: &mut State| &mut s.hex.shell.language_query)
+            .on_line_edit(|s: &mut State| &mut s.hex.shell.language_query)
             .build(k)
             .key("language-search")
             .w_full(),
     );
     for &(id, name) in LANGUAGES {
-        if !name.to_lowercase().contains(
-            s.hex
-                .shell
-                .language_query
-                .text
-                .trim()
-                .to_lowercase()
-                .as_str(),
+        if !sidenote::core::normalize_search_text(name).contains(
+            &sidenote::core::normalize_search_text(&s.hex.shell.language_query.text),
         ) {
             continue;
         }
@@ -808,7 +805,7 @@ fn catalog_view(s: &State, p: Palette, routing: El, advanced: bool) -> El {
                             .placeholder("Search speech models")
                             .label("Search speech models")
                             .height(34.0)
-                            .on_edit(|s: &mut State| &mut s.hex.shell.model_query)
+                            .on_line_edit(|s: &mut State| &mut s.hex.shell.model_query)
                             .build(&k)
                             .key("model-search")
                             .grow(1.0)
@@ -868,11 +865,9 @@ fn catalog_view(s: &State, p: Palette, routing: El, advanced: bool) -> El {
             if m.role == model_catalog::Role::LanguageId && !cpu_language {
                 return false;
             }
-            if !m
-                .name
-                .to_lowercase()
-                .contains(s.hex.shell.model_query.text.trim().to_lowercase().as_str())
-            {
+            if !sidenote::core::normalize_search_text(m.name).contains(
+                &sidenote::core::normalize_search_text(&s.hex.shell.model_query.text),
+            ) {
                 return false;
             }
             if s.hex.shell.model_recommended
@@ -1235,6 +1230,16 @@ mod tests {
     }
 
     #[test]
+    fn hex_speech_catalog_filters_detector_and_unknown_ids() {
+        let ids = hex_gguf_speech_models(vec![
+            ("silero-vad", "vad.gguf".into()),
+            ("unknown", "unknown.gguf".into()),
+            ("parakeet_v2", "speech.gguf".into()),
+        ]);
+        assert_eq!(ids, HashSet::from(["parakeet_v2"]));
+    }
+
+    #[test]
     fn vad_only_hex_install_is_not_a_speech_gguf() {
         let mut models = Models::default();
         models.hex_gguf.insert("silero-vad");
@@ -1249,5 +1254,86 @@ mod tests {
         models.hex_gguf.insert("parakeet_v2");
         assert!(models.any_gguf_installed());
         assert!(models.gguf_shared_from_hex());
+    }
+
+    /// Shift+Tab reveals the text line inside the search box, so without room around it the page
+    /// stopped with the top of the box and of the button beside it scrolled out of view.
+    #[cfg(feature = "asr-runtime")]
+    #[test]
+    fn the_model_search_row_is_whole_on_opening_and_after_tabbing_back_to_it() {
+        use crate::ui::hex::settings::{Page, navigate, tests::settings_runtime};
+        use rune::{Key, KeyEvent, Mods};
+
+        fn shown(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+            rt.elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+        }
+        fn whole(e: &rune::ElementInfo) -> bool {
+            e.rect
+                .iter()
+                .zip(e.visible)
+                .all(|(full, seen)| (full - seen).abs() <= 0.5)
+        }
+        fn assert_whole(rt: &rune::Runtime<State>, when: &str) {
+            let top = shown(rt, "hex-scroll").rect[1];
+            for key in ["model-search", "model-recommended"] {
+                let e = shown(rt, key);
+                assert!(
+                    whole(&e),
+                    "{key} is cut off {when}: {:?} shows {:?}",
+                    e.rect,
+                    e.visible
+                );
+                assert!(
+                    e.rect[1] >= top + 4.0,
+                    "{key} has no room for its focus ring {when}"
+                );
+            }
+        }
+        fn settle(rt: &mut rune::Runtime<State>) {
+            rt.frame(0.2);
+            rt.settle_all();
+            rt.frame(0.0);
+        }
+
+        for size in [(1280.0, 900.0), (390.0, 844.0)] {
+            let _scoped = crate::test_paths::scoped();
+            let mut state = State::new();
+            scene(&mut state, "empty");
+            state.config.features.indic_engine = true;
+            state.models.languages = LANGUAGES.iter().map(|(id, _)| (*id).to_owned()).collect();
+            navigate(&mut state, Page::Helpers, 1);
+            let mut rt = settings_runtime(state, size);
+            assert_whole(&rt, &format!("on opening at {size:?}"));
+
+            rt.update(|_, tx| tx.focus("model-recommended", true));
+            settle(&mut rt);
+            let [x, y, w, h] = shown(&rt, "hex-scroll").rect;
+            rt.wheel(x + w / 2.0, y + h / 2.0, -5000.0);
+            settle(&mut rt);
+            assert!(
+                !whole(&shown(&rt, "model-search")),
+                "the page did not scroll at {size:?}"
+            );
+
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods {
+                    shift: true,
+                    ..Mods::default()
+                },
+            });
+            settle(&mut rt);
+            let search = shown(&rt, "model-search").path;
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.focused && e.path.starts_with(&search)),
+                "Shift+Tab did not reach the search box at {size:?}"
+            );
+            assert_whole(&rt, &format!("after Shift+Tab at {size:?}"));
+        }
     }
 }

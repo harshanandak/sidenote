@@ -31,7 +31,13 @@ impl Part {
     fn text(self, m: &Meeting) -> String {
         match self {
             Self::Notes => export::notes_markdown(m),
-            Self::Decisions => export::decisions_markdown(m),
+            Self::Decisions => {
+                let mut decisions = export::decisions_markdown(m);
+                if m.summary.edited_raw.is_some() && !decisions.is_empty() {
+                    decisions.insert_str(0, "Summary edited by you\n\n");
+                }
+                decisions
+            }
             Self::Todos => export::todos_markdown(m),
         }
     }
@@ -166,35 +172,45 @@ impl State {
     }
 }
 
-/// The "..." button and its menu for one meeting. `scope` tells the meeting page's button from
-/// each Home row's, so every menu has its own key.
-pub fn menu(s: &State, k: &Kit, m: &Meeting, scope: &str, p: Palette, layer: &mut Vec<El>) -> El {
-    let key = format!("more-{scope}-{}", m.id);
-    let open = s.more_menu.as_deref() == Some(key.as_str());
-    let toggle = key.clone();
-    let trigger_key = format!("{key}-button");
+pub(super) fn trigger(
+    m: &Meeting,
+    key: &str,
+    trigger_key: &str,
+    is_meeting: bool,
+    open: bool,
+    p: Palette,
+) -> El {
+    let toggle = key.to_owned();
     let trigger = super::widgets::icon_button(
         &super::icons::MORE,
         "More actions",
-        &trigger_key,
+        trigger_key,
         super::widgets::ButtonRole::Ghost,
         p,
     );
-    let trigger = if scope == "meeting" {
+    let trigger = if is_meeting {
         trigger.size(28.0, 28.0).px(6.0)
     } else {
         trigger
     };
-    let is_meeting = scope == "meeting";
     let meeting_id = m.id.clone();
-    let trigger = menu_trigger(trigger, open, p, move |s| {
+    menu_trigger(trigger, open, p, move |s| {
         let same = s.more_menu.as_deref() == Some(toggle.as_str());
         if !same && is_meeting {
             s.meeting_ui
                 .refresh_summary_template(&s.store.root, &meeting_id);
         }
         s.more_menu = (!same).then(|| toggle.clone());
-    });
+    })
+}
+
+/// The "..." button and its menu for one meeting. `scope` tells the meeting page's button from
+/// each Home row's, so every menu has its own key.
+pub fn menu(s: &State, k: &Kit, m: &Meeting, scope: &str, p: Palette, layer: &mut Vec<El>) -> El {
+    let key = format!("more-{scope}-{}", m.id);
+    let open = s.more_menu.as_deref() == Some(key.as_str());
+    let trigger_key = format!("{key}-button");
+    let trigger = trigger(m, &key, &trigger_key, scope == "meeting", open, p);
     if open {
         let copy = |label: &str, part: Part, enabled: bool, shortcut: Option<&str>| {
             let id = m.id.clone();
@@ -235,7 +251,7 @@ pub fn menu(s: &State, k: &Kit, m: &Meeting, scope: &str, p: Palette, layer: &mu
                 .child(copy(
                     "Copy decisions",
                     Part::Decisions,
-                    !export::decisions_markdown(m).is_empty(),
+                    m.points().any(|point| point.kind == "decided"),
                     None,
                 ))
                 .child(copy(
@@ -299,4 +315,46 @@ pub(super) fn live_delete_menu(
         let same = s.more_menu.as_deref() == Some(key.as_str());
         s.more_menu = (!same).then(|| key.clone());
     })
+}
+
+#[test]
+fn summary_and_decision_copy_follow_saved_points() {
+    use sidenote::core::{
+        scan_catalog,
+        summary_edits::{Field, Store},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let local = root.join("meetings");
+    let folder = local.join("100-200");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("english-summary.json"),
+        br#"{"topics":[{"points":[{"type":"decided","text":"Northwind"}]}]}"#,
+    )
+    .unwrap();
+    let copy = || {
+        let (meetings, warnings) = scan_catalog(root, &local, &root.join("peers"));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        [Part::Notes, Part::Decisions].map(|part| part.text(&meetings[0]))
+    };
+    let original = copy();
+    for text in &original {
+        assert!(text.contains("Northwind"));
+        assert!(!text.contains("Summary edited by you"));
+    }
+    let store = Store::new(root, &folder, "100-200");
+    let field = Field::Point(0, 0);
+    store
+        .save(field, &store.current(field).unwrap(), "Contoso")
+        .unwrap();
+    for text in copy() {
+        assert!(text.contains("Contoso"));
+        assert!(!text.contains("Northwind"));
+        assert!(text.contains("Summary edited by you"));
+    }
+    store
+        .revert_to_original(&[(field, store.current(field).unwrap())])
+        .unwrap();
+    assert_eq!(copy(), original);
 }

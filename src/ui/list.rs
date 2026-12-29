@@ -1,21 +1,20 @@
-//! The home page: every summarised meeting in one calm column, grouped by day, with the
-//! sidebar's project and device filters narrowing it.
-mod inspector;
-
+//! The Notes page: every note in one calm column under day headings, with the view control,
+//! the Filter menu and the sidebar's project and device filters narrowing it.
 use super::{
-    ListGroup, ListItem, ListKind, State,
+    ListItem, ListKind, State,
     annotations::MarkScreen,
     ask,
     nav::Filter,
     project, roles,
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
-        ButtonDisabled, highlighted, icon_button, link, menu_row, menu_surface, menu_trigger,
-        notice_bar, page_shell, pressable, quiet_button, row_button, screen_header, scroll,
-        shell_is_wide, state::empty_state,
+        ButtonDisabled, highlighted, home_page_shell_with_outset, icon_button, link, menu_row,
+        menu_surface, menu_trigger, notice_bar, page_notices, pressable, quiet_button, scroll,
+        state::empty_state,
     },
 };
-use rune::{Align, El, Key, Side, TextEdit, TextStyle, col, el, row, text};
+use crate::ui::kit::line_input::LineInput;
+use rune::{Align, El, Key, Side, Span, TextEdit, TextStyle, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::{
     self, Meeting, SearchHit, SearchSource,
@@ -57,23 +56,57 @@ fn source_name(source: SearchSource) -> &'static str {
     match source {
         SearchSource::Title => "Title",
         SearchSource::Summary => "Summary",
-        SearchSource::Notes => "Typed notes",
+        SearchSource::Notes => "Your notes",
         SearchSource::Transcript => "Transcript",
     }
 }
 
 pub(super) fn snippet(hit: &SearchHit, p: Palette) -> El {
+    let (text, matches) = flat_ranges(&hit.snippet.text, &hit.snippet.matches);
     col()
         .mt(4.0)
         .gap(1.0)
         .child(roles::CAPTION.wrap(source_name(hit.source), p.faint))
-        .child(highlighted(
-            &hit.snippet.text,
-            &hit.snippet.matches,
-            roles::SMALL,
-            p.soft,
-            p.hit,
-        ))
+        .child(highlighted(&text, &matches, roles::SMALL, p.soft, p.hit))
+}
+
+pub(super) fn excerpt(snippet: &core::Snippet, p: Palette) -> El {
+    let (text, matches) = flat_ranges(&snippet.text, &snippet.matches);
+    highlighted(&text, &matches, roles::SMALL, p.soft, p.hit)
+        .truncate()
+        .min_w(0.0)
+}
+
+struct RowSnippet {
+    text: String,
+    matches: Vec<std::ops::Range<usize>>,
+}
+
+impl RowSnippet {
+    fn new(hit: &SearchHit) -> Option<Self> {
+        if hit.source == SearchSource::Title {
+            return None;
+        }
+        let lead = format!("{}: ", source_name(hit.source));
+        let (text, matches) = flat_ranges(&hit.snippet.text, &hit.snippet.matches);
+        let matches = matches
+            .into_iter()
+            .map(|r| r.start + lead.len()..r.end + lead.len())
+            .collect();
+        Some(Self {
+            text: format!("{lead}{text}"),
+            matches,
+        })
+    }
+
+    fn draw(&self, p: Palette) -> El {
+        let spans = self
+            .matches
+            .iter()
+            .map(|r| Span::new(r.start, r.end).weight(600.0).bg(p.hit, 1.5))
+            .collect::<Vec<_>>();
+        roles::SMALL.line(self.text.clone(), p.soft).spans(spans)
+    }
 }
 
 fn clear_search(s: &mut State) {
@@ -92,7 +125,6 @@ fn search_key(s: &mut State, e: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
             s.move_cursor(1, tx)
         }
         Key::Enter => s.open_cursor(tx),
-        Key::Escape if s.notes_inspector.take().is_some() => {}
         Key::Escape => {
             clear_search(s);
             tx.blur();
@@ -102,25 +134,36 @@ fn search_key(s: &mut State, e: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     true
 }
 
-fn search_box(s: &State, k: &Kit, height: f32, placeholder: &str, p: Palette) -> El {
+fn search_box(s: &State, k: &Kit, p: Palette) -> El {
+    use crate::ui::kit::tokens::{Radius, Size};
     TextInput::new(&s.search)
+        .leading_icon(&super::icons::SEARCH)
+        .leading_icon_size(super::icons::INLINE)
         .plain()
-        .placeholder(placeholder)
-        .on_edit(|s: &mut State| &mut s.search)
+        .placeholder("Search notes")
+        .label("Search notes")
+        .on_line_edit(|s: &mut State| &mut s.search)
         .on_change(|s: &mut State, _| s.on_search_changed())
         .on_key(search_key)
-        .height(height)
+        .height(Size::ICON_BUTTON)
         .build(k)
         .key("search")
-        .border(1.0, if s.search.focused { p.accent } else { p.line })
-        .radius(999.0)
-        .fill(p.card)
+        .border(
+            1.0,
+            if s.search.focused {
+                p.accent
+            } else {
+                rune::Color::TRANSPARENT
+            },
+        )
+        .radius(Radius::ICON_BUTTON)
+        .fill(p.chip)
         .w_full()
         .min_w(0.0)
 }
 
 fn list_empty_state(s: &State, p: Palette) -> El {
-    let no_notes = s.list_total_count() == 0;
+    let no_notes = !s.list_has_notes;
     let load_failed = !s.scan_errors.is_empty()
         || s.note_catalog.captures_unavailable
         || s.note_catalog.notebooks_unavailable;
@@ -177,7 +220,9 @@ fn list_empty_state(s: &State, p: Palette) -> El {
             None,
         )
     };
-    empty_state(title, body, action, p).key("meetings-empty-state")
+    empty_state(title, body, action, p)
+        .px(crate::ui::kit::tokens::Space::X10)
+        .key("meetings-empty-state")
 }
 
 // ---- home --------------------------------------------------------------------------------
@@ -279,8 +324,8 @@ impl State {
 }
 
 /// One round initial for a person on a meeting row: a 20px circle on the chip fill with a
-/// 2px ring matching the row fill, the first letter upcased in 10/600, labelled with the full
-/// name. Each circle after the first pulls left 5px so the row reads as a stack.
+/// 2px ring matching the row fill, the first letter upcased in 9.5/600, labelled with the full
+/// name. The 24px rings overlap by 10px, leaving the disc centres 14px apart.
 fn row_avatar(name: &str, overlap: bool, ring: rune::Color, p: Palette) -> El {
     // The first letter or digit, so leading spaces or symbols do not leave a blank circle.
     let initial: String = name
@@ -290,42 +335,164 @@ fn row_avatar(name: &str, overlap: bool, ring: rune::Color, p: Palette) -> El {
         .into_iter()
         .flat_map(char::to_uppercase)
         .collect();
-    let mut avatar = col()
+    let disc = col()
         .size(20.0, 20.0)
         .radius(10.0)
         .fill(p.chip)
-        .border(2.0, ring)
         .center()
         .label(name)
         .child(
             text(initial)
-                .font(TextStyle::new(10.0, 600.0).lh(20.0))
-                .color(p.soft),
+                .font(TextStyle::new(9.5, 600.0).lh(20.0))
+                .color(p.ink),
         );
+    let mut avatar = col()
+        .size(24.0, 24.0)
+        .radius(12.0)
+        .fill(ring)
+        .center()
+        .child(disc);
     if overlap {
-        avatar = avatar.ml(-5.0);
+        avatar = avatar.ml(-10.0);
     }
     avatar
 }
 
 /// Saved text on one line: line breaks and runs of spaces become single spaces.
-fn flat(s: &str) -> String {
+pub(super) fn flat(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Compact avatar stack: up to 3 initial circles and "+n" for the rest.
-fn row_people(m: &Meeting, ring: rune::Color, p: Palette) -> Option<El> {
-    let shown: Vec<&String> = m.summary.people.iter().take(3).collect();
+#[cfg(test)]
+pub(super) const BROKEN_TITLES: [&str; 2] = ["Supplier\ncatch up", "Supplier\r\ncatch up"];
+#[cfg(test)]
+pub(super) const TITLED_MEETING: &str = "1800000000000-1";
+
+/// Draws `view` with a saved meeting title that has a line break, and checks that every text and
+/// label is on one line, that `want` is among them, and that the saved title is unchanged.
+#[cfg(test)]
+pub(super) fn assert_titles_on_one_line(
+    want: &[&str],
+    setup: impl Fn(&mut State),
+    view: fn(&State, &mut rune::Cx<State>) -> El,
+) {
+    use chrono::TimeZone;
+
+    let _scoped = crate::test_paths::scoped();
+    for raw in BROKEN_TITLES {
+        let mut state = State::new();
+        let mut meeting = super::perf_meeting(
+            TITLED_MEETING.into(),
+            raw.into(),
+            chrono::Local
+                .with_ymd_and_hms(2026, 11, 12, 9, 0, 0)
+                .unwrap(),
+            serde_json::from_value(serde_json::json!({
+                "title": "Supplier",
+                "topics": [{
+                    "title": "Plan",
+                    "points": [{"type": "decided", "text": "Ship on Friday"}]
+                }],
+                "todo": [
+                    {"task": "Send the quote", "owner": "Avery"},
+                    {"task": "Send the quote", "owner": "Avery"}
+                ]
+            }))
+            .unwrap(),
+        );
+        meeting.diary_title = raw.into();
+        state.meetings = vec![meeting];
+        let tasks = &mut state.tasks;
+        tasks.all = core::build_tasks(
+            &state.meetings,
+            &tasks.pipeline,
+            &tasks.projects,
+            &tasks.overrides,
+            &tasks.checked,
+        );
+        tasks.items = tasks.all.clone();
+        tasks.items_changed();
+        setup(&mut state);
+        let mut rt = rune::Runtime::with_text(
+            state,
+            view,
+            (900.0, 2000.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(
+                super::theme::fonts(),
+                (super::theme::SANS, "Inter Variable"),
+            ),
+        );
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let shown: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .flat_map(|e| [e.text, e.label, e.help, e.accessible_name])
+            .flatten()
+            .collect();
+        for text in &shown {
+            assert!(!text.contains(['\n', '\r']), "{raw:?} drew {text:?}");
+        }
+        for text in want {
+            assert!(
+                shown.iter().any(|s| s == text),
+                "{raw:?} is missing {text:?} in {shown:?}"
+            );
+        }
+        assert_eq!(rt.state.meetings[0].title, raw);
+    }
+}
+
+pub(super) fn flat_ranges(
+    s: &str,
+    ranges: &[std::ops::Range<usize>],
+) -> (String, Vec<std::ops::Range<usize>>) {
+    let mut out = String::with_capacity(s.len());
+    let mut map = vec![0; s.len() + 1];
+    let mut space = false;
+    for (i, ch) in s.char_indices() {
+        let pos = if ch.is_whitespace() {
+            space |= !out.is_empty();
+            out.len()
+        } else {
+            if std::mem::take(&mut space) {
+                out.push(' ');
+            }
+            let at = out.len();
+            out.push(ch);
+            at
+        };
+        map[i..i + ch.len_utf8()].fill(pos);
+    }
+    map[s.len()] = out.len();
+    let mapped = ranges
+        .iter()
+        .filter_map(|r| {
+            let (a, b) = (map[r.start.min(s.len())], map[r.end.min(s.len())]);
+            (a < b).then_some(a..b)
+        })
+        .collect();
+    (out, mapped)
+}
+
+/// Compact avatar stack: up to 3 initial circles and "+n" for the rest. A count of two digits
+/// takes the third circle's place, so it still fits the column.
+fn row_people(m: &Meeting, extra: Option<&str>, ring: rune::Color, p: Palette) -> Option<El> {
+    let people = &m.summary.people;
+    let shown = &people[..people.len().min(if people.len() > 12 { 2 } else { 3 })];
     if shown.is_empty() {
         return None;
     }
-    let extra = m.summary.people.len().saturating_sub(shown.len());
+
     let mut stack = row().items_center();
     for (i, name) in shown.iter().enumerate() {
         stack = stack.child(row_avatar(name, i > 0, ring, p));
     }
-    if extra > 0 {
-        stack = stack.child(roles::META.line(format!("+{extra}"), p.faint).ml(4.0));
+    if let Some(extra) = extra {
+        stack = stack.child(row_line(extra, (10.0, 400.0, 16.0), p.faint).ml(-2.0));
     }
     Some(stack)
 }
@@ -336,23 +503,14 @@ fn row_project(s: &State, id: &str, p: Palette) -> Option<El> {
         .meeting_project(id)?
         .name
         .filter(|n| !n.trim().is_empty())?;
-    let token = s
-        .areas
-        .catalog
-        .projects
-        .values()
-        .find(|pr| pr.name.eq_ignore_ascii_case(&name))
-        .and_then(|pr| s.areas.catalog.project_meta.get(&pr.id))
-        .and_then(|meta| meta.core.as_ref())
-        .and_then(|core| core.data.color_token.as_deref());
-    let dot_color = super::projects_page::project_dot_color(token, true, p);
+    let dot_color = super::projects_page::named_project_dot_color(s, &name, p);
     Some(
         row()
             .items_center()
-            .gap(6.0)
-            .min_w(0.0)
+            .gap(8.0)
+            .shrink()
             .child(el().size(8.0, 8.0).radius(4.0).fill(dot_color))
-            .child(roles::META.line(name, p.soft).min_w(0.0)),
+            .child(row_line(&name, ROW_FACT, p.soft).label(name)),
     )
 }
 
@@ -360,6 +518,12 @@ static PICTURE_ICON: rune::Icon = rune::Icon {
     name: "solar-gallery-picture",
     view: 24.0,
     body: r#"<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"><rect x="2.5" y="3.5" width="19" height="17" rx="4"/><circle cx="16" cy="8.5" r="1.7"/><path d="m3 15 3.2-2.8a2 2 0 0 1 2.7.1l4.2 4.2a2 2 0 0 0 2.6.2l.3-.2a2.4 2.4 0 0 1 3 .3l2 1.9"/></g>"#,
+};
+
+static FILTER_ICON: rune::Icon = rune::Icon {
+    name: "solar-tuning",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8"><path d="M9.5 14C11.1569 14 12.5 15.3431 12.5 17C12.5 18.6568 11.1569 20 9.5 20C7.84315 20 6.5 18.6568 6.5 17C6.5 15.3431 7.84315 14 9.5 14Z"/><path d="M14.5 3.99998C12.8431 3.99998 11.5 5.34312 11.5 6.99998C11.5 8.65683 12.8431 9.99998 14.5 9.99998C16.1569 9.99998 17.5 8.65683 17.5 6.99998C17.5 5.34312 16.1569 3.99998 14.5 3.99998Z"/><path d="M15 16.9585L22 16.9585"/><path d="M9 6.9585L2 6.9585"/><path d="M2 16.9585L4 16.9585"/><path d="M22 6.9585L20 6.9585"/></g>"#,
 };
 
 fn picture_count_label(count: u32) -> String {
@@ -370,58 +534,140 @@ fn picture_count_label(count: u32) -> String {
     }
 }
 
-fn picture_count(count: u32, p: Palette) -> Option<El> {
+fn picture_text(count: u32) -> Option<(String, String)> {
+    (count > 0).then(|| (picture_count_label(count), count.to_string()))
+}
+
+fn picture_count(value: Option<&(String, String)>, p: Palette) -> Option<El> {
     use crate::ui::kit::tokens::Space;
-    if count == 0 {
-        return None;
-    }
+    let (label, count) = value?;
     Some(
         row()
             .items_center()
             .gap(Space::X5)
-            .label(picture_count_label(count))
+            .label(label.as_str())
             .child(rune::icon(&PICTURE_ICON, super::icons::INLINE).color(p.soft))
-            .child(roles::META.line(count.to_string(), p.soft)),
+            .child(roles::META.line(count.clone(), p.soft)),
     )
 }
 
-const DAY_COL_W: f32 = 76.0;
 const TIME_COL_W: f32 = 44.0;
 const PICTURE_COL_W: f32 = 40.0;
 const PEOPLE_COL_W: f32 = 64.0;
 const PROJECT_COL_W: f32 = 104.0;
-const ACTION_COL_W: f32 = 180.0;
-const MIN_TITLE_W: f32 = 180.0;
-const INLINE_META_MIN_LIST_W: f32 = 2.0 * crate::ui::kit::tokens::Size::PAGE_GUTTER
-    + DAY_COL_W
-    + crate::ui::kit::tokens::Space::X8
-    + 2.0 * crate::ui::kit::tokens::Space::X10
-    + MIN_TITLE_W
-    + ACTION_COL_W
-    + 2.0 * crate::ui::kit::tokens::Elevation::RING_SPREAD
-    + TIME_COL_W
-    + PICTURE_COL_W
-    + PEOPLE_COL_W
-    + PROJECT_COL_W
-    + crate::ui::kit::tokens::Size::ICON_BUTTON
-    + 6.0 * crate::ui::kit::tokens::Space::X12;
 
-const _: () = assert!(crate::ui::widgets::WIDE_WIDTH >= INLINE_META_MIN_LIST_W);
+/// Size, weight and line height of a row's title, and of the facts beside it.
+const ROW_TITLE: (f32, f32, f32) = (14.0, 500.0, 20.0);
+const ROW_FACT: (f32, f32, f32) = (13.0, 400.0, 20.0);
 
-/// Whether row metadata (people and project) stacks under the title.
-/// Non-wide windows use the 640px `page_shell` cap, so inline columns never fit.
-/// Wide windows keep metadata inline when the inspector is closed (`WIDE_WIDTH >=
-/// INLINE_META_MIN_LIST_W`), and stack it when `notes-split` minus `PANE_WIDTH`
-/// falls below `INLINE_META_MIN_LIST_W`.
-fn stack_row_meta(wide: bool, inspector_open: bool) -> bool {
-    if !wide {
-        return true;
+/// One line of row text that ends in an ellipsis when it does not fit.
+fn row_line(s: impl Into<String>, (size, weight, lh): (f32, f32, f32), ink: rune::Color) -> El {
+    text(s.into())
+        .font(roles::text_style(TextStyle::new(size, weight).lh(lh)))
+        .color(ink)
+        .truncate()
+        .min_w(0.0)
+}
+
+/// The heading a day sits under: the last two days by name, then this week and last week, then
+/// the month.
+fn day_heading(date: Option<chrono::NaiveDate>, today: chrono::NaiveDate) -> String {
+    use chrono::Datelike as _;
+    let Some(date) = date else {
+        return "Date unknown".into();
+    };
+    let monday = today.week(chrono::Weekday::Mon).first_day();
+    if date == today {
+        "Today".into()
+    } else if Some(date) == today.pred_opt() {
+        "Yesterday".into()
+    } else if date > today {
+        "Later".into()
+    } else if date >= monday {
+        "This week".into()
+    } else if date >= monday - chrono::Days::new(7) {
+        "Last week".into()
+    } else if date.year() == today.year() {
+        date.format("%B").to_string()
+    } else {
+        date.format("%B %Y").to_string()
     }
-    if !inspector_open {
-        return false;
+}
+
+/// When a note was made, as far as its heading does not already say: the time today and
+/// yesterday, the weekday up to last week, then the day of the month.
+fn row_when(at: Option<chrono::DateTime<chrono::Local>>, today: chrono::NaiveDate) -> String {
+    let Some(at) = at.map(|t| t.with_timezone(&chrono::Local)) else {
+        return String::new();
+    };
+    let date = at.date_naive();
+    let last_week = today.week(chrono::Weekday::Mon).first_day() - chrono::Days::new(7);
+    if date == today || Some(date) == today.pred_opt() {
+        at.format("%H:%M").to_string()
+    } else if date < today && date >= last_week {
+        at.format("%a").to_string()
+    } else {
+        at.format("%-d %b").to_string()
     }
-    rune::memo::layout_with("notes-split", |rect| rect[2])
-        .is_none_or(|split_width| split_width - super::widgets::PANE_WIDTH < INLINE_META_MIN_LIST_W)
+}
+
+/// The leading time cell, the same width on every row so the titles line up.
+fn when_cell(when: &str, p: Palette) -> El {
+    let (size, weight, lh) = ROW_FACT;
+    row().w(TIME_COL_W).child(
+        text(when.to_owned())
+            .font(roles::text_style(
+                TextStyle::new(size, weight).lh(lh).features("'tnum' 1"),
+            ))
+            .color(p.soft),
+    )
+}
+
+/// The pictures, people and project columns of a wide row.
+fn meta_columns(pictures: Option<El>, people: Option<El>, project: Option<El>) -> [El; 3] {
+    [
+        (PICTURE_COL_W, pictures),
+        (PEOPLE_COL_W, people),
+        (PROJECT_COL_W, project),
+    ]
+    .map(|(width, cell)| row().w(width).items_center().min_w(0.0).children(cell))
+}
+
+/// The same facts under the title, when the page has no room for the columns.
+fn meta_line(pictures: Option<El>, people: Option<El>, project: Option<El>) -> Option<El> {
+    use crate::ui::kit::tokens::Space;
+    let cells: Vec<El> = [pictures, people, project].into_iter().flatten().collect();
+    (!cells.is_empty()).then(|| {
+        row()
+            .items_center()
+            .gap(Space::X8)
+            .flex_wrap()
+            .children(cells)
+    })
+}
+
+/// How the page lays its rows out: below the narrow breakpoint, with room for the columns, and
+/// the day the times are written for.
+#[derive(Clone, Copy)]
+struct RowLayout {
+    narrow: bool,
+    wide: bool,
+    today: chrono::NaiveDate,
+}
+
+/// The card every row sits in, at the approved 36px for one line of text.
+fn row_card(top: El) -> El {
+    use crate::ui::kit::tokens::{Radius, Size, Space, corner, row_height};
+    col()
+        .w_full()
+        .min_h(row_height(Size::ROW))
+        .justify_center()
+        .gap(Space::X6)
+        .px(Space::X10)
+        .py(row_height(Size::ROW - Size::ICON_BUTTON) / 2.0)
+        .radius(corner(Radius::ROW))
+        .cursor(rune::Cursor::Pointer)
+        .child(top)
 }
 
 fn home_row(
@@ -429,17 +675,14 @@ fn home_row(
     k: &Kit,
     item: &ListItem,
     position: usize,
-    (narrow, wide, stack_meta): (bool, bool, bool),
+    RowLayout { narrow, wide, .. }: RowLayout,
     p: Palette,
-    layer: &mut Vec<El>,
 ) -> El {
-    use crate::ui::kit::tokens::{Radius, Size, Space, corner, row_height};
+    use crate::ui::kit::tokens::Space;
     let m = &s.meetings[item.index];
-    let at = m
-        .started
-        .map(|t| t.format("%H:%M").to_string())
-        .unwrap_or_default();
-    let notes_job = super::notes_status::job(s, m);
+    let prepared = &s.list_rows[position];
+    let notes_job = super::notes_status::list_job(s, m)
+        .filter(|j| j.state != JobState::NoHelper || !super::ai_notes::setup_visible(s));
     let failed = notes_job
         .as_ref()
         .is_some_and(|j| super::notes_status::is_failure(&j.state));
@@ -460,7 +703,7 @@ fn home_row(
         let tasks_only = matches!(job.request, Some(Request::SortAgain | Request::RedoTasks));
         match job.state {
             _ if tasks_only || job.waiting_for_transcript() => super::notes_status::list_label(job),
-            JobState::Queued | JobState::Running => Some("Writing the summary now."),
+            JobState::Running => Some("Writing the summary now."),
             JobState::BackendError {
                 next_try_ms: None, ..
             } => Some("Summary failed."),
@@ -469,25 +712,24 @@ fn home_row(
     });
     let hovered = s.hovered_meeting.as_deref() == Some(m.id.as_str());
     let keyboard = s.shows_cursor_at(position);
-    let selected = wide && s.notes_inspector.as_deref() == Some(m.id.as_str());
-    let ring = if selected {
-        p.sel
-    } else if keyboard {
+    let ring = if keyboard {
         p.chip
     } else if hovered {
         p.card
     } else {
         p.bg
     };
-    let mut people = row_people(m, ring, p);
-    let mut project = row_project(s, &m.id, p);
-    let device = m.device.as_deref().map(|d| format!("from {d}"));
-
-    let mut text_col = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(2.0)
-        .child(roles::TITLE.line(flat(&m.title), p.ink));
+    let pictures = picture_count(prepared.pictures.as_ref(), p);
+    let people = row_people(m, prepared.extra.as_deref(), ring, p);
+    let project = row_project(s, &m.id, p);
+    let device = prepared.device.clone();
+    let title = prepared.title.clone();
+    let mut text_col =
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(2.0)
+            .child(row_line(title.as_str(), ROW_TITLE, p.ink));
     if let Some(status) = status {
         text_col = text_col.child(roles::META.wrap(
             status.to_owned(),
@@ -509,43 +751,23 @@ fn home_row(
     if let Some(device) = device {
         text_col = text_col.child(roles::META.line(device, p.soft));
     }
-    if stack_meta {
-        if people.is_some() || project.is_some() {
-            let mut meta_row = row().items_center().gap(Space::X8).flex_wrap().mt(2.0);
-            if let Some(ppl) = people {
-                meta_row = meta_row.child(ppl);
-            }
-            if let Some(pj) = project {
-                meta_row = meta_row.child(pj);
-            }
-            text_col = text_col.child(meta_row);
-        }
-        people = None;
-        project = None;
-    }
-    if let Some(hit) = &item.hit {
-        text_col = text_col.child(snippet(hit, p));
-    }
-    let id = m.id.clone();
-    let main = pressable(row().gap(Space::X12).items_center().child(text_col))
-        .key(format!("meeting-{}", m.id))
-        .press_on_return()
-        .label(&m.title)
+    let columns = if wide {
+        Some(meta_columns(pictures, people, project))
+    } else {
+        text_col = text_col.children(meta_line(pictures, people, project));
+        None
+    };
+    text_col = text_col.children(prepared.snippet.as_ref().map(|line| line.draw(p)));
+    let open = {
+        let id = m.id.clone();
+        move |s: &mut State, tx: &mut rune::Tx| s.open_notes_row(&id, tx)
+    };
+    let main = pressable(row().items_center().child(text_col))
+        .key(prepared.key.clone())
+        .label(title)
         .grow(1.0)
         .min_w(0.0)
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-            if wide {
-                if let Some(position) = s.notes_row_position(&id) {
-                    s.put_cursor(position);
-                }
-                s.notes_inspector = Some(id.clone());
-                if !tx.by_keys() {
-                    tx.blur();
-                }
-            } else {
-                s.open_notes_row(&id, tx);
-            }
-        });
+        .on_press(open.clone());
     // The row action ("Try again", "Choose an agent", "Turn on Meeting summary",
     // "Use first 4 hours"). Same key, label and press in both layouts; only its
     // placement changes.
@@ -584,12 +806,12 @@ fn home_row(
                 } else {
                     "Try again"
                 },
-                &format!("notes-list-action-{id}"),
+                &prepared.action,
                 p,
             )
             .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 if setup {
-                    s.open_ai_notes();
+                    s.open_ai_notes_from_page(tx);
                 } else if needs_page {
                     s.select(&id, tx);
                 } else {
@@ -598,54 +820,31 @@ fn home_row(
             }),
         );
     }
-    let more = super::more::menu(s, k, m, "row", p, layer);
-    let time = roles::meta(at, p);
-    // Every row is a card whose first child is the title's row, at any width and with
-    // or without an action, so the title keeps its element path (and its keyboard
-    // focus) when an action appears or the window crosses the narrow breakpoint.
-    let mut top = row().w_full().gap(Space::X12).child(main);
+
+    let menu_open = s.more_menu.as_deref() == Some(prepared.menu.as_str());
+    let mut more = super::more::trigger(m, &prepared.menu, &prepared.trigger, false, menu_open, p);
+    if !menu_open && !keyboard {
+        more = more.group_opacity(0.0, 1.0);
+    }
+    let mut top = row()
+        .w_full()
+        .gap(Space::X12)
+        .items_center()
+        .child(when_cell(&prepared.when, p))
+        .child(main);
     let mut below = None;
     if narrow {
-        // At phone width the action would squeeze the title to about 40px, so it
-        // sits under the row text, left-aligned with the title.
-        top = top
-            .items_start()
-            .child(col().items_end().child(more).child(time));
         below = action;
     } else {
-        top = top.items_center();
-        if let Some(button) = action {
-            top = top.child(button);
-        }
-        top = top.child(row().w(TIME_COL_W).justify_end().child(time));
-        if !stack_meta {
-            let picture_slot = row().w(PICTURE_COL_W).justify_start();
-            let people_slot = row().w(PEOPLE_COL_W).justify_start();
-            let people_slot = match people {
-                Some(ppl) => people_slot.child(ppl),
-                None => people_slot,
-            };
-            let project_slot = row().w(PROJECT_COL_W).justify_start().min_w(0.0);
-            let project_slot = match project {
-                Some(pj) => project_slot.child(pj),
-                None => project_slot,
-            };
-            top = top
-                .child(picture_slot)
-                .child(people_slot)
-                .child(project_slot);
-        }
-        top = top.child(more);
+        top = top.children(action);
     }
+    if let Some(columns) = columns {
+        top = top.children(columns);
+    }
+    top = top.child(more);
     let hover_id = m.id.clone();
-    let mut r = col()
-        .w_full()
-        .min_h(row_height(Size::ROW))
-        .justify_center()
-        .gap(Space::X6)
-        .px(Space::X10)
-        .py(row_height(2.0 * Space::X6) / 2.0)
-        .radius(corner(Radius::ROW))
+    let mut r = row_card(top)
+        .hover_group()
         .on_hover_change(move |s: &mut State, inside, _| {
             if inside {
                 s.hovered_meeting = Some(hover_id.clone());
@@ -653,18 +852,17 @@ fn home_row(
                 s.hovered_meeting = None;
             }
         })
-        .child(top);
+        .focusable(false)
+        .on_press(open);
     if let Some(button) = below {
-        r = r.child(row().w_full().child(button));
+        r = r.child(row().w_full().pl(TIME_COL_W + Space::X12).child(button));
     }
-    if selected {
-        r = r.fill(p.sel);
-    } else if keyboard {
+    if keyboard {
         r = r.fill(p.chip);
     } else if hovered {
         r = r.fill(p.card).shadow(1.0, 2.0, p.shadow);
     }
-    let mut out = col().key(format!("meeting-row-{}", m.id)).w_full().child(r);
+    let mut out = col().key(prepared.outer.clone()).w_full().child(r);
     if let Some(form) = project::form(s, k, &m.id, p) {
         out = out.child(form.mx(10.0).mb(6.0));
     }
@@ -675,219 +873,166 @@ fn annotation_row(
     s: &State,
     item: &ListItem,
     position: usize,
-    (narrow, stack_meta): (bool, bool),
+    RowLayout { wide, .. }: RowLayout,
     p: Palette,
 ) -> El {
-    use crate::ui::kit::tokens::{Radius, Size, Space, corner, row_height};
-    let ListKind::Annotation {
-        catalog_id,
-        pictures,
-    } = &item.kind
-    else {
+    use crate::ui::kit::tokens::{Size, Space};
+    let ListKind::Annotation { catalog_id, .. } = &item.kind else {
         return col();
     };
     let Some(note) = s.note_catalog.rows.get(item.index) else {
         return col();
     };
-    let at = note
-        .at
-        .map(|t| t.format("%H:%M").to_string())
-        .unwrap_or_default();
     let keyboard = s.shows_cursor_at(position);
-    let count = picture_count(*pictures, p);
-    let text_col = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(Space::X2)
-        .child(roles::TITLE.line(flat(&note.title), p.ink));
-    let id = catalog_id.clone();
-    let main = pressable(row().gap(Space::X12).items_center().child(text_col))
-        .key(format!("note-{catalog_id}"))
-        .press_on_return()
+    let prepared = &s.list_rows[position];
+    let count = picture_count(prepared.pictures.as_ref(), p);
+    let mut text_col = col().grow(1.0).min_w(0.0).gap(Space::X2).child(row_line(
+        prepared.title.clone(),
+        ROW_TITLE,
+        p.ink,
+    ));
+    let columns = if wide {
+        Some(meta_columns(count, None, None))
+    } else {
+        text_col = text_col.children(meta_line(count, None, None));
+        None
+    };
+    let open = {
+        let id = catalog_id.clone();
+        move |s: &mut State, tx: &mut rune::Tx| s.open_annotation_catalog_row(&id, tx)
+    };
+    let main = pressable(row().items_center().child(text_col))
+        .key(prepared.key.clone())
         .label(&note.title)
         .grow(1.0)
         .min_w(0.0)
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-            s.open_annotation_catalog_row(&id, tx);
-        });
-    let time = roles::meta(at, p);
-    let mut top = row().w_full().gap(Space::X12).child(main);
-    if narrow {
-        let mut right = col().items_end().gap(Space::X2).child(time);
-        if let Some(c) = count {
-            right = right.child(c);
-        }
-        top = top.items_start().child(right);
-    } else {
-        top = top
-            .items_center()
-            .child(row().w(TIME_COL_W).justify_end().child(time));
-        if !stack_meta {
-            let mut picture_slot = row().w(PICTURE_COL_W).justify_start();
-            if let Some(c) = count {
-                picture_slot = picture_slot.child(c);
-            }
-            top = top
-                .child(picture_slot)
-                .child(el().w(PEOPLE_COL_W))
-                .child(el().w(PROJECT_COL_W))
-                .child(el().w(Size::ICON_BUTTON));
-        } else if let Some(c) = count {
-            top = top.child(c);
-        }
-    }
-    let mut r = col()
+        .on_press(open.clone());
+    let top = row()
         .w_full()
-        .min_h(row_height(Size::ROW))
-        .justify_center()
-        .gap(Space::X6)
-        .px(Space::X10)
-        .py(row_height(2.0 * Space::X6) / 2.0)
-        .radius(corner(Radius::ROW))
-        .child(top);
+        .gap(Space::X12)
+        .items_center()
+        .child(when_cell(&prepared.when, p))
+        .child(main)
+        .children(columns.into_iter().flatten())
+        .children(wide.then(|| el().w(Size::ICON_BUTTON)));
+    let mut r = row_card(top).hover(p.card).focusable(false).on_press(open);
     if keyboard {
         r = r.fill(p.chip);
     }
-    col()
-        .key(format!("note-row-{catalog_id}"))
-        .w_full()
-        .child(r)
+    col().key(prepared.outer.clone()).w_full().child(r)
 }
 
-/// Meetings from the current calendar week (Monday to today, local time): how many there
-/// are, their recorded minutes, and the open tasks filed against them. `today` is a
-/// parameter so tests can pin the week without depending on the clock.
-///
-/// The counts are kept until the day, the list or the tasks change, so hovering and
-/// scrolling do not walk every meeting and task again.
-fn this_week_stats(s: &State, today: chrono::NaiveDate) -> WeekStats {
-    let key = (today, s.list_rev, s.tasks.items_rev);
-    if let Some((kept, stats)) = s.week_stats.get()
-        && kept == key
-    {
-        return stats;
-    }
-    let stats = count_week(s, today);
-    s.week_stats.set(Some((key, stats)));
-    stats
+#[cfg(test)]
+thread_local! {
+    static ROW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Meetings, recorded minutes and open tasks.
-type WeekStats = (usize, u64, usize);
-/// [`WeekStats`] with the day, list revision and task revision they were counted at.
-pub(super) type KeptWeekStats = ((chrono::NaiveDate, u64, u64), WeekStats);
+pub(super) struct PreparedRow {
+    pub(super) group: usize,
+    pub(super) within: usize,
+    heading: Option<(String, String)>,
+    menu: String,
+    trigger: String,
+    action: String,
+    when: String,
+    title: String,
+    device: Option<String>,
+    key: String,
+    outer: String,
+    snippet: Option<RowSnippet>,
+    pictures: Option<(String, String)>,
+    extra: Option<String>,
+}
 
-fn count_week(s: &State, today: chrono::NaiveDate) -> WeekStats {
-    let week_start = today.week(chrono::Weekday::Mon).first_day();
-    let mut ids = std::collections::HashSet::new();
-    let mut minutes = 0u64;
-    for m in &s.meetings {
-        // Read the day in the current zone, the same one `today` comes from.
-        let in_week = m.started.as_ref().is_some_and(|t| {
-            let date = t.with_timezone(&chrono::Local).date_naive();
-            date >= week_start && date <= today
-        });
-        // A meeting loaded twice (two peer copies of one id) counts once.
-        if in_week && ids.insert(m.id.as_str()) {
-            minutes = minutes.saturating_add(m.minutes.unwrap_or(0));
+pub(super) fn prepare_rows(s: &State, today: chrono::NaiveDate) -> Vec<PreparedRow> {
+    let mut rows = Vec::new();
+    let mut previous = None;
+    for (group, day) in s.groups.iter().enumerate() {
+        let label = day_heading(day.date, today);
+        let mut heading = (previous.as_ref() != Some(&label))
+            .then(|| (format!("notes-group-{label}"), label.clone()));
+        previous = Some(label);
+        for (within, item) in day.items.iter().enumerate() {
+            let (at, title, device, count, extra) = match &item.kind {
+                ListKind::Meeting { pictures, .. } => {
+                    let m = &s.meetings[item.index];
+                    let n = m.summary.people.len();
+                    let shown = if n > 12 { 2 } else { 3 };
+                    (
+                        m.started,
+                        flat(&m.title),
+                        m.device.as_ref().map(|d| format!("from {d}")),
+                        *pictures,
+                        (n > shown).then(|| format!("+{}", n - shown)),
+                    )
+                }
+                ListKind::Annotation { pictures, .. } => {
+                    let note = &s.note_catalog.rows[item.index];
+                    (note.at, flat(&note.title), None, *pictures, None)
+                }
+            };
+            let (menu, trigger, action) = match &item.kind {
+                ListKind::Meeting { id, .. } => (
+                    format!("more-row-{id}"),
+                    format!("more-row-{id}-button"),
+                    format!("notes-list-action-{id}"),
+                ),
+                ListKind::Annotation { .. } => Default::default(),
+            };
+            rows.push(PreparedRow {
+                menu,
+                trigger,
+                action,
+                group,
+                within,
+                heading: heading.take(),
+                when: row_when(at, today),
+                title,
+                device,
+                key: item.row_key(&s.meetings),
+                outer: item.outer_row_key(&s.meetings),
+                snippet: item.hit.as_ref().and_then(RowSnippet::new),
+                pictures: picture_text(count),
+                extra,
+            });
         }
     }
-    let open: std::collections::HashSet<(&str, usize)> = s
-        .tasks
-        .all
-        .iter()
-        .filter(|t| !t.done && ids.contains(t.meeting_id.as_str()))
-        .map(|t| (t.meeting_id.as_str(), t.index))
-        .collect();
-    (ids.len(), minutes, open.len())
+    rows
 }
 
-/// Recorded minutes as the chip prints them: hours to one decimal, `.0` dropped.
-fn week_hours(minutes: u64) -> String {
-    let hours = format!("{:.1}", minutes as f64 / 60.0);
-    format!("{} h", hours.strip_suffix(".0").unwrap_or(&hours))
-}
-
-fn week_chip(meetings: usize, minutes: u64, open: usize, p: Palette) -> El {
-    use crate::ui::kit::tokens::{Space, corner};
-    row()
-        .key("meetings-week-chip")
-        .items_center()
-        .gap(Space::X6)
-        .px(Space::X8)
-        .py(Space::X4)
-        .radius(corner(Space::X8))
-        .fill(p.card)
-        .child(roles::meta("This week \u{b7}", p))
-        .child(roles::meta(plural(meetings, "meeting", "meetings"), p).key("week-meetings"))
-        .child(roles::meta("\u{b7}", p))
-        .child(roles::meta(week_hours(minutes), p).key("week-recorded"))
-        .child(roles::meta("\u{b7}", p))
-        .child(roles::meta(plural(open, "open task", "open tasks"), p).key("week-open-tasks"))
-}
-
-/// The `i`-th row of the flattened day groups: its group, item, position in
-/// the whole list (the keyboard cursor's index) and whether it opens its day.
-fn flat_item(s: &State, i: usize) -> Option<(&ListGroup, &ListItem, usize, bool)> {
-    let mut position = 0;
-    for group in &s.groups {
-        if i < position + group.items.len() {
-            let within = i - position;
-            return Some((group, &group.items[within], position + within, within == 0));
-        }
-        position += group.items.len();
-    }
-    None
-}
-
-/// Row identities for [`El::virtual_rows_version`]: the day-group order, each
-/// row's meeting index, id and title, the search text the hits are cut from,
-/// the layout width class, the palette and the font epoch. Unchanged across
-/// steady and scroll-only commits, so Rune skips its per-row key calls there.
-fn meetings_version(s: &State, narrow: bool, p: Palette) -> (u64, u64, u64) {
-    use chrono::Datelike as _;
+/// The narrowing the list was built for, without the search text. A new one starts a new list, so
+/// its rows appear at once instead of gliding out of the old one.
+fn filter_version(s: &State) -> u64 {
     let mut hash = super::theme::Fnv::new();
-    hash.value(u64::from(narrow));
-    hash.text(&s.search.text);
-    hash.text(s.notes_inspector.as_deref().unwrap_or_default());
     hash.value(s.meetings_view as u64);
     hash.value(s.meetings_facet as u64);
     hash.value(s.notes_filter.date as u64);
     hash.value(u64::from(s.notes_filter.with_pictures));
     hash.text(s.notes_filter.person_key.as_deref().unwrap_or_default());
-    for group in &s.groups {
-        match group.date {
-            Some(date) => {
-                hash.value(1);
-                hash.value(i64::from(date.num_days_from_ce()) as u64);
-            }
-            None => hash.value(0),
-        }
-        for item in &group.items {
-            hash.value(item.index as u64);
-            match &item.kind {
-                ListKind::Meeting { .. } => {
-                    hash.value(1);
-                    if let Some(m) = s.meetings.get(item.index) {
-                        hash.text(&m.id);
-                        hash.text(&m.title);
-                    }
-                }
-                ListKind::Annotation {
-                    catalog_id,
-                    pictures,
-                } => {
-                    hash.value(2);
-                    hash.text(catalog_id);
-                    hash.value(u64::from(*pictures));
-                    if let Some(row) = s.note_catalog.rows.get(item.index) {
-                        hash.text(&row.title);
-                    }
-                }
-            }
-            hash.value(u64::from(item.hit.is_some()));
-        }
+    match &s.filter {
+        Filter::Project(name) => hash.text(name),
+        Filter::Area(id) => hash.text(id),
+        filter => hash.value(u64::from(*filter != Filter::All)),
     }
+    hash.finish()
+}
+
+/// Refresh rebuilds the row index and advances list_rev. Scrolling and hover leave it alone.
+fn meetings_version(
+    s: &State,
+    RowLayout {
+        narrow,
+        wide,
+        today,
+    }: RowLayout,
+    p: Palette,
+) -> (u64, u64, u64) {
+    use chrono::Datelike as _;
+    let mut hash = super::theme::Fnv::new();
+    hash.value(u64::from(narrow));
+    hash.value(u64::from(wide));
+    hash.value(i64::from(today.num_days_from_ce()) as u64);
+    hash.value(s.list_rev);
     (
         hash.finish(),
         super::theme::palette_epoch(&p),
@@ -895,13 +1040,7 @@ fn meetings_version(s: &State, narrow: bool, p: Palette) -> (u64, u64, u64) {
     )
 }
 
-/// Builds the open row menu's surface into the view's layer. The trigger is
-/// built by the virtual row; the surface it returns here is discarded, only
-/// the layer entries `more::menu` pushes matter. Only one row menu can be
-/// open, and its surface is anchored to its trigger by key, so the view
-/// builds it into the real layer while the virtual rows build their
-/// triggers; a layout-time build cannot reach the layer, so it uses a
-/// scratch layer that is discarded.
+/// Virtual rows build only the trigger. The open menu belongs in the page layer.
 fn row_surface(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
     let Some(id) = s
         .more_menu
@@ -910,151 +1049,34 @@ fn row_surface(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
     else {
         return;
     };
-    if let Some(m) = s.meetings.iter().find(|m| m.id == id) {
+    if let Some(m) = s.list_meetings.get(id).and_then(|&i| s.meetings.get(i)) {
         let _ = super::more::menu(s, k, m, "row", p, layer);
     }
 }
 
-/// The home page: saved and pending meetings, newest day first, with the Ask bar floating over
-/// it. Ask here covers all of them. The day label sits in the gutter beside
-/// its day's first row, so flattened rows keep the grouped layout while only
-/// rows in the mounted window are built.
+/// The Notes page: saved and pending notes, newest first under day headings, with the Ask bar
+/// floating over it. Ask here covers all of them. Rows are flattened, each heading riding on the
+/// first row under it, so only the rows in the mounted window are built.
 pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     if s.filter == Filter::Short {
         return short_recordings(s, p, narrow);
     }
-    // Bare count `24`, or `shown of total` when filtered or searched (old: `24 meetings`).
-    let total = s.list_total_count();
-    let shown = s.row_count();
-    let filtered = s.filter != Filter::All
-        || s.meetings_view != MeetingsView::All
-        || s.meetings_facet != MeetingsFacet::Any
-        || s.notes_filter.is_active()
-        || !s.search.text.trim().is_empty();
-    let count = if filtered {
-        format!("{shown} of {total}")
-    } else {
-        format!("{total}")
-    };
-    let today = chrono::Local::now().date_naive();
-    let wide = inspector::wide();
-    let detail = wide.then(|| inspector::view(s, p)).flatten();
-    let stack_meta = stack_row_meta(wide, detail.is_some());
-    let title = row()
-        .key("meetings-title-row")
-        .w_full()
-        .items_center()
-        .gap(8.0)
-        .child(text_title("Notes", PAGE_TITLE, p))
-        .child(roles::meta(count, p))
-        .children((wide && detail.is_none()).then(|| {
-            let (meetings, minutes, open) = this_week_stats(s, today);
-            week_chip(meetings, minutes, open, p)
-        }))
-        .child(el().grow(1.0))
-        .child(new_note_actions(s, k, p, narrow, layer))
-        .child(title_more(s, k, p, layer));
-    let doc = col()
-        .key("home")
-        .child(screen_header(title, None, Vec::new(), p))
-        .children((s.filter != Filter::All).then(|| {
-            link("Show all notes", p)
-                .key("filter-clear")
-                .self_start()
-                .mb(10.0)
-                .on_press(|s: &mut State| s.show_all_notes())
-        }))
-        .children(
-            (s.filter == Filter::All && s.search.text.trim().is_empty())
-                .then(|| super::ai_notes::setup_card(s, p))
-                .flatten(),
-        )
-        .children(super::project_merge::panel(s, k, p, layer))
-        .children(super::area::project_tools(s, k, p, layer))
-        .child(toolbar(s, k, p, layer));
-    let total = s.row_count();
-    let mut list_col = col().w_full().max_w(920.0).min_w(0.0).mt(10.0);
-    if total == 0 {
-        list_col = list_col.child(list_empty_state(s, p));
-    } else {
-        let version = (meetings_version(s, narrow, p), wide, stack_meta);
-        let kit = k.clone();
-        list_col = list_col.child(
-            col()
-                .key("meetings-rows")
-                .w_full()
-                .gap(2.0)
-                .growth(rune::GrowthSpec::default())
-                .virtual_rows(
-                    total,
-                    crate::ui::kit::tokens::row_height(crate::ui::kit::tokens::Size::ROW),
-                    move |s: &State, i| {
-                        flat_item(s, i).map_or_else(
-                            || format!("meeting-row-missing-{i}").into(),
-                            |(_, item, _, _)| item.outer_row_key(&s.meetings).into(),
-                        )
-                    },
-                    move |s: &State, i| {
-                        let Some((group, item, position, first)) = flat_item(s, i) else {
-                            return col();
-                        };
-                        let day_column = if first {
-                            let (day, date) = core::day_column(group.date, today);
-                            let key = group
-                                .date
-                                .map_or_else(|| "unknown".into(), |d| d.to_string());
-                            col()
-                                .key(format!("day-{key}"))
-                                // Wide enough for "Wednesday" at the group heading size.
-                                .w(DAY_COL_W)
-                                .pt(10.0)
-                                .child(roles::GROUP.wrap(day, p.ink))
-                                .children(
-                                    (!date.is_empty()).then(|| roles::META.line(date, p.faint)),
-                                )
-                        } else {
-                            el().w(DAY_COL_W)
-                        };
-                        let body = match item.kind {
-                            ListKind::Meeting { .. } => {
-                                let mut scratch = Vec::new();
-                                home_row(
-                                    s,
-                                    &kit,
-                                    item,
-                                    position,
-                                    (narrow, wide, stack_meta),
-                                    p,
-                                    &mut scratch,
-                                )
-                            }
-                            ListKind::Annotation { .. } => {
-                                annotation_row(s, item, position, (narrow, stack_meta), p)
-                            }
-                        };
-                        row()
-                            .w_full()
-                            .items_start()
-                            .gap(crate::ui::kit::tokens::Space::X8)
-                            .mt(if first {
-                                crate::ui::kit::tokens::Space::X6
-                            } else {
-                                crate::ui::kit::tokens::Space::X0
-                            })
-                            .child(day_column)
-                            .child(body.grow(1.0).min_w(0.0))
-                    },
-                )
-                .virtual_rows_version(version),
-        );
-        row_surface(s, k, p, layer);
-    }
-    let body = doc.child(list_col);
-    let content = if wide {
-        super::widgets::wide_page_shell(narrow, body, p)
-    } else {
-        page_shell(body, None, p)
-    }
+    let today = s
+        .list_day
+        .unwrap_or_else(|| chrono::Local::now().date_naive());
+    let content = home_page_shell_with_outset(
+        narrow,
+        |wide| {
+            let layout = RowLayout {
+                narrow,
+                wide,
+                today,
+            };
+            home_body(s, k, layout, p, layer)
+        },
+        p,
+        crate::ui::kit::tokens::Space::X10,
+    )
     .pt(if narrow { 8.0 } else { 20.0 })
     .pb(ask::FADE_CLEAR);
     // "meeting-pane" is the key the Ask thread measures to size itself.
@@ -1065,42 +1087,144 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_h(0.0)
         .w_full()
         .fill(p.bg);
-    if let Some(note) = &s.notice {
-        pane = pane.child(notice_bar(note, p));
-    }
-    let ask = ask::overlay(s, k, p, "list-scroll", layer);
-    let list = pane
-        .child(ask::page_scroll(s, content, "list-scroll"))
-        .child(ask.pin(Some(0.0), None, Some(0.0), Some(0.0)));
-    super::widgets::list_and_panel(list, detail, super::widgets::PANE_WIDTH, false, p)
-        .key("notes-split")
+    pane = pane.children(page_notices(
+        s.notice.as_ref().map(|note| notice_bar(note, p)),
+    ));
+    let ask = ask::overlay(s, k, p, layer);
+    pane.child(scroll(content, "list-scroll"))
+        .child(ask.pin(Some(0.0), None, Some(0.0), Some(0.0)))
 }
 
-fn new_note_actions(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
-    let Some(record) = super::screen_recording::entry(s, None, p) else {
-        return new_note("notes-new", p, narrow);
+fn home_body(s: &State, k: &Kit, layout: RowLayout, p: Palette, layer: &mut Vec<El>) -> El {
+    let inset = |panel: El| {
+        col()
+            .w_full()
+            .px(crate::ui::kit::tokens::Space::X10)
+            .child(panel)
     };
-    const MENU: &str = "notes-new-actions";
-    let open = s.more_menu.as_deref() == Some(MENU);
-    if open {
-        let start = menu_row("Start a meeting", p, None, None, None)
-            .key("notes-new-meeting")
-            .on_press(|s: &mut State, tx: &mut rune::Tx| {
-                s.more_menu = None;
-                super::nav::start_meeting_key(s, tx);
-            });
-        menu_surface(
-            k,
-            p,
-            layer,
-            col().child(start).child(record),
-            (MENU, "notes-new", Side::Bottom, Align::End, 240.0),
-            |s| s.more_menu = None,
-        );
+    let doc = col()
+        .key("home")
+        .child(title_bar(s, k, layout.narrow, p, layer))
+        .child(view_control(s, p))
+        .children(filter_line(s, p))
+        .children(super::ai_notes::setup_card(s, p).map(inset))
+        .children(super::project_merge::panel(s, k, p, layer).map(inset))
+        .children(super::area::project_tools(s, k, p, layer).map(inset));
+    let total = s.row_count();
+    if total == 0 {
+        return doc.child(list_empty_state(s, p));
     }
-    menu_trigger(new_note_button("notes-new", p, narrow), open, p, |s| {
-        s.more_menu = (s.more_menu.as_deref() != Some(MENU)).then(|| MENU.to_owned());
-    })
+    let version = meetings_version(s, layout, p);
+    let kit = k.clone();
+    let rows = col()
+        .key("meetings-rows")
+        .w_full()
+        .growth(rune::GrowthSpec::default())
+        .virtual_rows(
+            total,
+            crate::ui::kit::tokens::row_height(crate::ui::kit::tokens::Size::ROW),
+            move |s: &State, i| {
+                s.list_rows.get(i).map_or_else(
+                    || format!("meeting-row-missing-{i}").into(),
+                    |row| row.outer.clone().into(),
+                )
+            },
+            move |s: &State, position| {
+                let Some(item) = s.row_at(position) else {
+                    return col();
+                };
+                #[cfg(test)]
+                ROW_BUILDS.with(|count| count.set(count.get() + 1));
+                let heading = s.list_rows[position].heading.as_ref();
+                let body = match item.kind {
+                    ListKind::Meeting { .. } => home_row(s, &kit, item, position, layout, p),
+                    ListKind::Annotation { .. } => annotation_row(s, item, position, layout, p),
+                };
+                col()
+                    .w_full()
+                    .child(heading.map_or_else(el, |label| group_heading(&label.0, &label.1, p)))
+                    .child(body)
+            },
+        )
+        .virtual_rows_version(version);
+    row_surface(s, k, p, layer);
+    doc.child(
+        col()
+            .key(format!("meetings-list-{}", filter_version(s)))
+            .child(rows),
+    )
+}
+
+fn group_heading(key: &str, label: &str, p: Palette) -> El {
+    use crate::ui::kit::tokens::Space;
+    col()
+        .key(key.to_owned())
+        .w_full()
+        .px(Space::X10)
+        .pt(Space::X16)
+        .pb(Space::X4)
+        .child(row_line(label, (12.0, 600.0, 20.0), p.soft).role("heading"))
+}
+
+/// The page name with search, Filter and More on the same line.
+fn title_bar(s: &State, k: &Kit, narrow: bool, p: Palette, layer: &mut Vec<El>) -> El {
+    use crate::ui::kit::tokens::Space;
+    let search = search_box(s, k, p);
+    let search = if narrow {
+        el().grow(1.0).min_w(0.0).child(search)
+    } else {
+        el().w(200.0).child(search)
+    };
+    col().key("screen-header").w_full().px(Space::X10).child(
+        row()
+            .key("meetings-title-row")
+            .w_full()
+            .items_center()
+            .gap(Space::X8)
+            .child(
+                text("Notes")
+                    .font(display(PAGE_TITLE).lh(32.0))
+                    .color(p.ink)
+                    .role("heading"),
+            )
+            .children((!narrow).then(|| el().grow(1.0)))
+            .child(search)
+            .child(filter_button(s, k, p, layer))
+            .child(title_more(s, k, p, layer)),
+    )
+}
+
+/// What the sidebar narrows the list to, and the way back to all of it. The project's own tools
+/// follow this line, so it names the project they act on.
+fn filter_line(s: &State, p: Palette) -> Option<El> {
+    use crate::ui::kit::tokens::Space;
+    if s.filter == Filter::All {
+        return None;
+    }
+    let project = match &s.filter {
+        Filter::Project(name) => Some(
+            roles::TITLE
+                .bold()
+                .line(name.clone(), p.ink)
+                .key("notes-filter-project"),
+        ),
+        _ => None,
+    };
+    Some(
+        row()
+            .w_full()
+            .px(Space::X10)
+            .items_center()
+            .gap(Space::X12)
+            .mt(Space::X4)
+            .mb(Space::X10)
+            .children(project)
+            .child(
+                link("Show all notes", p)
+                    .key("filter-clear")
+                    .on_press(|s: &mut State| s.show_all_notes()),
+            ),
+    )
 }
 
 pub(super) fn new_note(key: &'static str, p: Palette, narrow: bool) -> El {
@@ -1123,7 +1247,7 @@ fn new_note_button(key: &'static str, p: Palette, narrow: bool) -> El {
 pub(super) const TITLE_MENU: &str = "meetings-title-menu";
 
 /// The title row's More button. Its menu holds `Mark the screen` (when annotation recording is
-/// available), `Deleted notes`, and `Short recordings`.
+/// available), `Record the screen`, `Deleted notes`, and `Short recordings`.
 /// One row of the title menu: a named, focusable menu item that closes the menu.
 fn title_menu_row(label: &str, key: &str, p: Palette, press: impl Fn(&mut State) + 'static) -> El {
     menu_row(label, p, None, None, None)
@@ -1219,7 +1343,9 @@ fn title_more(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         },
     );
     if open {
-        let mut menu = col().children(mark_screen_row(s, p));
+        let mut menu = col()
+            .children(mark_screen_row(s, p))
+            .children(super::screen_recording::entry(s, None, p));
         // The delete gate stays, as with the old button; hidden without the capability.
         if s.delete_available() {
             menu = menu.child(title_menu_row(
@@ -1263,117 +1389,104 @@ fn title_more(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
 /// The key of the open Filter popover, so only one menu is ever open.
 const FILTER_MENU: &str = "meetings-filter";
 
-/// One toolbar row under the title: the list-local view tabs, the persistent search
-/// field, and one Filter button whose popover lists only existing project filters.
-fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
-    row()
-        .key("meetings-toolbar")
-        .w_full()
-        .gap(8.0)
-        .items_center()
-        .flex_wrap()
-        .child(view_tab(
-            s,
-            "All",
-            "meetings-view-all",
-            MeetingsView::All,
-            p,
-        ))
-        .child(view_tab(
-            s,
-            "Mine",
-            "meetings-view-mine",
-            MeetingsView::Mine,
-            p,
-        ))
-        .child(view_tab(
-            s,
+/// The All, Mine and With others control under the title.
+fn view_control(s: &State, p: Palette) -> El {
+    use crate::ui::kit::{
+        segmented::{SegmentedVariant, segment, segment_label, segmented_track},
+        tokens::Space,
+    };
+    let compact = SegmentedVariant::Compact;
+    let segments = [
+        (MeetingsView::All, "All", "meetings-view-all"),
+        (MeetingsView::Mine, "Mine", "meetings-view-mine"),
+        (
+            MeetingsView::WithOthers,
             "With others",
             "meetings-view-with-others",
-            MeetingsView::WithOthers,
+        ),
+    ]
+    .map(|(view, label, key)| {
+        let selected = s.meetings_view == view;
+        segment(
+            "meetings-view",
+            segment_label(label, selected, compact, p),
+            None,
+            selected,
+            compact,
             p,
-        ))
-        .child(facet_button(
-            s,
-            "With tasks",
-            "meetings-view-with-tasks",
-            MeetingsFacet::WithTasks,
-            p,
-        ))
-        .child(facet_button(
-            s,
-            "With decisions",
-            "meetings-view-with-decisions",
-            MeetingsFacet::WithDecisions,
-            p,
-        ))
-        .child(el().grow(1.0))
-        .child(
-            el().w(200.0)
-                .child(search_box(s, k, 28.0, "Search notes", p)),
         )
-        .child(filter_button(s, k, p, layer))
-}
-
-fn facet_button(s: &State, label: &str, key: &str, facet: MeetingsFacet, p: Palette) -> El {
-    quiet_button(label, key, p)
-        .fill(if s.meetings_facet == facet {
-            p.sel
-        } else {
-            rune::Color::TRANSPARENT
-        })
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-            s.meetings_facet = if s.meetings_facet == facet {
-                MeetingsFacet::Any
-            } else {
-                facet
-            };
-            s.cursor = 0;
-            s.refresh_list();
-            if !tx.by_keys() {
-                tx.blur();
-            }
-        })
-}
-
-fn view_tab(s: &State, label: &str, key: &str, view: MeetingsView, p: Palette) -> El {
-    super::widgets::quiet_button(label, key, p)
-        .fill(if s.meetings_view == view {
-            p.sel
-        } else {
-            rune::Color::TRANSPARENT
-        })
+        .key(key)
+        .label(label)
         .on_press(move |s: &mut State, tx: &mut rune::Tx| {
             s.set_meetings_view(view);
-            // A clicked tab gives focus back to the page, so the arrows and Enter drive the list.
             if !tx.by_keys() {
                 tx.blur();
             }
+        })
+    });
+    row()
+        .key("meetings-toolbar")
+        .px(Space::X10)
+        .mt(Space::X10)
+        .mb(Space::X6)
+        .child(segmented_track(segments, compact, p))
+}
+
+/// A Filter menu row that shows only the notes with tasks, or only those with decisions.
+fn facet_row(s: &State, label: &str, key: &str, facet: MeetingsFacet, p: Palette) -> El {
+    let on = s.meetings_facet == facet;
+    menu_row(label, p, None, on.then_some(&*super::icons::CHECK), None)
+        .key(key)
+        .on_press(move |s: &mut State| {
+            s.more_menu = None;
+            s.meetings_facet = if on { MeetingsFacet::Any } else { facet };
+            s.cursor = 0;
+            s.refresh_list();
         })
 }
 
 fn filter_button(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
+    use crate::ui::kit::tokens::{Radius, Size, Space};
     let open = s.more_menu.as_deref() == Some(FILTER_MENU);
-    let mut button = row_button(
-        "Filter",
-        "meetings-filter",
-        super::widgets::ButtonRole::Secondary,
-        p,
-    );
-    if s.filter != Filter::All || s.notes_filter.is_active() {
+    let mut button = pressable(
+        row()
+            .h(Size::ICON_BUTTON)
+            .px(Space::X12)
+            .gap(Space::X8)
+            .items_center()
+            .radius(Radius::ICON_BUTTON)
+            .child(rune::icon(&FILTER_ICON, super::icons::INLINE).color(p.ink))
+            .child(
+                text("Filter")
+                    .font(roles::control_style(TextStyle::new(13.0, 400.0).lh(20.0)))
+                    .color(p.ink),
+            ),
+    )
+    .key("meetings-filter")
+    .label("Filter")
+    .hover(p.chip);
+    if s.filter != Filter::All
+        || s.meetings_facet != MeetingsFacet::Any
+        || s.notes_filter.is_active()
+    {
         button = button.fill(p.sel);
     }
     let trigger = menu_trigger(button, open, p, |s| {
         let same = s.more_menu.as_deref() == Some(FILTER_MENU);
         if !same {
             s.rebuild_notes_filter_people();
+            s.notes_filter_projects = s.nav.project_counts.keys().cloned().collect();
+            s.notes_filter_projects.sort();
         }
         s.more_menu = (!same).then(|| FILTER_MENU.to_string());
     });
     if open {
         let on = s.config.features.projects;
-        let mut names: Vec<&String> = s.nav.project_counts.keys().filter(|_| on).collect();
-        names.sort();
+        let names = if on {
+            s.notes_filter_projects.as_slice()
+        } else {
+            &[]
+        };
         let mut menu = col().child(
             menu_row("Clear filters", p, None, None, None)
                 .key("meetings-filter-all")
@@ -1400,7 +1513,22 @@ fn filter_button(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                 s.refresh_list();
             }),
         );
-        menu = menu.child(super::widgets::menu_separator(p));
+        menu = menu
+            .child(facet_row(
+                s,
+                "With tasks",
+                "meetings-view-with-tasks",
+                MeetingsFacet::WithTasks,
+                p,
+            ))
+            .child(facet_row(
+                s,
+                "With decisions",
+                "meetings-view-with-decisions",
+                MeetingsFacet::WithDecisions,
+                p,
+            ))
+            .child(super::widgets::menu_separator(p));
         for (date, label, key) in [
             (
                 NotesDateFilter::AnyTime,
@@ -1540,9 +1668,9 @@ fn short_recordings(s: &State, p: Palette, narrow: bool) -> El {
         .min_h(0.0)
         .w_full()
         .fill(p.bg);
-    if let Some(note) = &s.notice {
-        pane = pane.child(notice_bar(note, p));
-    }
+    pane = pane.children(page_notices(
+        s.notice.as_ref().map(|note| notice_bar(note, p)),
+    ));
     pane.child(scroll(
         col().w_full().items_center().child(doc),
         "list-scroll",
@@ -1552,7 +1680,6 @@ fn short_recordings(s: &State, p: Palette, narrow: bool) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widgets::WIDE_WIDTH;
 
     fn fixture() -> Meeting {
         Meeting::load(
@@ -1563,18 +1690,31 @@ mod tests {
     }
 
     #[test]
-    fn meetings_version_changes_with_the_width_class() {
+    fn meetings_version_changes_with_the_width_class_and_the_day() {
         let state = home_state(solo_meeting());
         let p = super::super::theme::palette(false);
+        let today = chrono::NaiveDate::from_ymd_opt(2025, 11, 26).unwrap();
+        let layout = |narrow, wide, today| RowLayout {
+            narrow,
+            wide,
+            today,
+        };
+        let version = meetings_version(&state, layout(false, true, today), p);
         assert_eq!(
-            meetings_version(&state, false, p),
-            meetings_version(&state, false, p)
+            version,
+            meetings_version(&state, layout(false, true, today), p)
         );
-        assert_ne!(
-            meetings_version(&state, false, p),
-            meetings_version(&state, true, p),
-            "resizing across the breakpoint reused the other width's rows"
-        );
+        for other in [
+            layout(true, true, today),
+            layout(false, false, today),
+            layout(false, true, today.succ_opt().unwrap()),
+        ] {
+            assert_ne!(
+                version,
+                meetings_version(&state, other, p),
+                "a new width or day reused the old rows"
+            );
+        }
     }
 
     #[test]
@@ -1636,6 +1776,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            interrupted: false,
             notes_freshness: Default::default(),
             notes: String::new(),
             lines: Default::default(),
@@ -1643,7 +1784,7 @@ mod tests {
             minutes: None,
             export_path: None,
             tags: Vec::new(),
-            search: title.to_lowercase(),
+            search: title.to_lowercase().into(),
         }
     }
 
@@ -1686,34 +1827,133 @@ mod tests {
     }
 
     #[test]
-    fn day_column_shows_the_day_beside_the_rows() {
+    fn notes_search_keeps_its_quiet_fill_and_accent_focus_border() {
+        use crate::ui::theme;
+
+        crate::test_paths::isolate();
+        for (dark, rgb) in [(false, [0xec, 0xe4, 0xd3]), (true, [0x35, 0x39, 0x30])] {
+            let p = theme::palette(dark);
+            assert_eq!(theme::color_to_rgb(p.chip), rgb);
+            let view: fn(&State, &mut rune::Cx<State>) -> rune::El = if dark {
+                |s, _| search_box(s, &theme::kit(&theme::palette(true)), theme::palette(true))
+            } else {
+                |s, _| {
+                    search_box(
+                        s,
+                        &theme::kit(&theme::palette(false)),
+                        theme::palette(false),
+                    )
+                }
+            };
+            for focused in [false, true] {
+                let mut state = home_state(Vec::new());
+                state.search.focused = focused;
+                let mut rt = rune::Runtime::new(state, view, (320.0, 60.0), rune::Env::default());
+                rt.frame(0.0);
+                let elements = rt.elements();
+                let field = elements
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some("search"))
+                    .unwrap();
+                assert_eq!(field.fill, p.chip);
+                if focused {
+                    assert_eq!(field.border_color, Some(p.accent));
+                    assert!(theme::contrast_ratio(p.accent, field.fill) >= 3.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn day_headings_sit_above_their_rows() {
         crate::test_paths::isolate();
         let today = chrono::Local::now().date_naive();
+        for width in [390.0, 1320.0] {
+            let mut meetings = trio_meetings();
+            for (meeting, offset) in meetings.iter_mut().zip([0, 1, 900]) {
+                meeting.started = (today - chrono::Days::new(offset))
+                    .and_hms_opt(12, 0, 0)
+                    .unwrap()
+                    .and_local_timezone(chrono::Local)
+                    .single();
+            }
+            let keys: Vec<_> = meetings
+                .iter()
+                .map(|m| {
+                    let day = m.started.unwrap().date_naive();
+                    (
+                        format!("notes-group-{}", day_heading(Some(day), today)),
+                        format!("meeting-{}", m.id),
+                    )
+                })
+                .collect();
+            let mut rt = render_home(home_state(meetings), width);
+            settle(&mut rt);
+            let mut left = None;
+            let mut last_bottom = 0.0;
+            for (day, meeting) in keys {
+                let [_, day_y, _, day_h] = rt.presented(&day).unwrap().0;
+                let [x, y, _, h] = rt.presented(&meeting).unwrap().0;
+                assert!(day_y >= last_bottom, "{day} follows the day before it");
+                assert!(y >= day_y + day_h, "{day} is above its row");
+                assert_eq!(*left.get_or_insert(x), x, "the titles line up");
+                last_bottom = y + h;
+            }
+        }
+    }
+
+    #[test]
+    fn days_under_one_heading_show_it_once() {
+        crate::test_paths::isolate();
         let mut meetings = trio_meetings();
-        for (meeting, offset) in meetings.iter_mut().zip([0, 1, 3]) {
-            meeting.started = (today - chrono::Days::new(offset))
+        for (meeting, day) in meetings.iter_mut().zip([20, 10, 5]) {
+            meeting.started = chrono::NaiveDate::from_ymd_opt(2020, 1, day)
+                .unwrap()
                 .and_hms_opt(12, 0, 0)
                 .unwrap()
                 .and_local_timezone(chrono::Local)
                 .single();
         }
-        let keys: Vec<_> = meetings
+        let mut rt = render_home(home_state(meetings), 1320.0);
+        settle(&mut rt);
+        assert_eq!(rt.state.groups.len(), 3);
+        let elements = rt.elements();
+        let headings: Vec<_> = elements
             .iter()
-            .map(|m| {
-                (
-                    format!("day-{}", m.started.unwrap().date_naive()),
-                    format!("meeting-{}", m.id),
-                )
-            })
+            .filter_map(|e| e.key.as_deref())
+            .filter(|key| key.starts_with("notes-group-"))
             .collect();
-        let mut rt = render_home(home_state(meetings), 390.0);
-        rt.settle_all();
-        rt.frame(0.0);
-        for (day, meeting) in keys {
-            let (day_x, _) = rt.find(&day).unwrap();
-            let (meeting_x, _) = rt.find(&meeting).unwrap();
-            assert!(day_x < meeting_x);
+        assert_eq!(headings, ["notes-group-January 2020"]);
+        for when in ["20 Jan", "10 Jan", "5 Jan"] {
+            assert!(elements.iter().any(|e| e.text.as_deref() == Some(when)));
         }
+    }
+
+    #[test]
+    fn day_headings_and_times_split_what_they_say() {
+        let date = |y, m, d| chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let today = date(2025, 11, 26);
+        for (day, heading, when) in [
+            (today, "Today", "09:05"),
+            (date(2025, 11, 25), "Yesterday", "09:05"),
+            (date(2025, 11, 24), "This week", "Mon"),
+            (date(2025, 11, 23), "Last week", "Sun"),
+            (date(2025, 11, 17), "Last week", "Mon"),
+            (date(2025, 11, 16), "November", "16 Nov"),
+            (date(2025, 10, 31), "October", "31 Oct"),
+            (date(2024, 12, 30), "December 2024", "30 Dec"),
+            (date(2025, 11, 27), "Later", "27 Nov"),
+        ] {
+            let at = day
+                .and_hms_opt(9, 5, 0)
+                .unwrap()
+                .and_local_timezone(chrono::Local)
+                .single();
+            assert_eq!(day_heading(Some(day), today), heading, "{day}");
+            assert_eq!(row_when(at, today), when, "{day}");
+        }
+        assert_eq!(day_heading(None, today), "Date unknown");
+        assert_eq!(row_when(None, today), "");
     }
 
     #[test]
@@ -1765,14 +2005,23 @@ mod tests {
     }
 
     #[test]
-    fn writing_summary_rows_read_writing_the_summary_now() {
-        for raw in [r#"{"state":"running"}"#, r#"{"state":"queued"}"#] {
+    fn writing_the_summary_now_shows_only_on_running_rows() {
+        for (raw, expected) in [
+            (r#"{"state":"running"}"#, "Writing the summary now."),
+            (r#"{"state":"queued"}"#, "Summary queued"),
+            (
+                r#"{"state":"queued","message":"waiting for recording recovery"}"#,
+                "Waiting for the transcript",
+            ),
+        ] {
             let rt = summary_job_home(raw);
             let elements = rt.elements();
-            assert!(
+            assert!(elements.iter().any(|e| e.text.as_deref() == Some(expected)));
+            assert_eq!(
                 elements
                     .iter()
-                    .any(|e| e.text.as_deref() == Some("Writing the summary now."))
+                    .any(|e| e.text.as_deref() == Some("Writing the summary now.")),
+                raw.contains("running")
             );
             assert!(
                 !elements
@@ -1948,30 +2197,20 @@ mod tests {
         }
     }
 
+    /// The narrowest a row's title area may get before a title stops being readable.
+    const MIN_TITLE_W: f32 = 160.0;
+
     #[test]
     fn row_metadata_placement_follows_the_list_width() {
         let cases = [
             ("phone", 390.0, false, true, true),
-            ("900 non-wide", 900.0, false, true, false),
-            ("below wide", WIDE_WIDTH - 1.0, false, true, false),
-            ("wide closed", WIDE_WIDTH, false, false, false),
-            ("wide open", WIDE_WIDTH, true, true, false),
-            (
-                "below open threshold",
-                INLINE_META_MIN_LIST_W + crate::ui::widgets::PANE_WIDTH - 1.0,
-                true,
-                true,
-                false,
-            ),
-            (
-                "at open threshold",
-                INLINE_META_MIN_LIST_W + crate::ui::widgets::PANE_WIDTH,
-                true,
-                false,
-                false,
-            ),
+            ("narrow window", 800.0, false, false, true),
+            ("sidebar beside a small page", 900.0, true, true, true),
+            ("small page", 900.0, false, false, false),
+            ("wide", 1320.0, false, false, false),
+            ("wide with the sidebar", 1320.0, true, false, false),
         ];
-        for (name, width, open_inspector, expect_stacked, expect_action_below) in cases {
+        for (name, width, sidebar, expect_stacked, expect_action_below) in cases {
             for with_meta in [true, false] {
                 crate::test_paths::isolate();
                 let mut meeting = fixture();
@@ -1983,7 +2222,7 @@ mod tests {
                 let id = meeting.id.clone();
                 let title = meeting.title.clone();
                 let mut state = home_state(vec![meeting]);
-                state.sidebar_open.set(false);
+                state.sidebar_open.set(sidebar);
                 state.sidebar_sized.set(true);
                 state.ai_notes.found = vec![(core::notes::Helper::Claude, true)];
                 state.ai_notes.jobs.insert(
@@ -2000,11 +2239,11 @@ mod tests {
                         },
                     );
                 }
-                state.notes_inspector = open_inspector.then(|| id.clone());
 
                 let mut rt = render_home(state, width);
-                rt.settle_all();
-                rt.frame(0.0);
+                settle(&mut rt);
+                let shell = rt.presented("page-shell").unwrap().0;
+                assert_eq!(shell[2] < 780.0, expect_stacked, "{name}: {}", shell[2]);
                 let elements = rt.elements();
                 let (title_rect, action_rect) =
                     title_and_action(&elements, &title, "notes-list-action-1793955600000-1");
@@ -2042,7 +2281,7 @@ mod tests {
                         );
                     } else {
                         assert!(
-                            project_rect[0] >= title_rect[0] + title_rect[2],
+                            project_rect[0] >= main_rect[0] + main_rect[2],
                             "{name}: project sits beside title in its column"
                         );
                     }
@@ -2120,6 +2359,75 @@ mod tests {
     }
 
     #[test]
+    fn avatar_rings_and_overflow_fit_the_people_column() {
+        crate::test_paths::isolate();
+        let names = [
+            "Avi", "Bex", "Cy", "Dax", "Ena", "Fay", "Gus", "Hal", "Ivy", "Jo", "Kit", "Lu", "Mo",
+        ];
+        for width in [1320.0, 360.0] {
+            for (n, discs) in [(1, 1), (3, 3), (5, 3), (12, 3), (13, 2)] {
+                let id = "1793955600000-1";
+                let mut meeting = synthetic_meeting(id, "Moonflower");
+                meeting.summary_raw = "Invented summary".into();
+                meeting.summary.people = names[..n].iter().copied().map(str::to_owned).collect();
+                let mut rt = rune::Runtime::with_text(
+                    home_state(vec![meeting]),
+                    super::super::view,
+                    (width, 900.0),
+                    rune::Env::default(),
+                    rune::text::TextSystem::new(
+                        crate::ui::theme::fonts(),
+                        (crate::ui::theme::SANS, "Inter Variable"),
+                    ),
+                );
+                rt.frame(0.0);
+                settle(&mut rt);
+                if width > 1000.0 {
+                    assert_eq!(note_row_shape(&rt, id).0, 36.0);
+                }
+                let elements = rt.elements();
+                let parent = |child: &rune::ElementInfo| {
+                    let path = child.path.rsplit_once('/').unwrap().0;
+                    elements
+                        .iter()
+                        .find(|e| !e.exiting && e.path == path)
+                        .expect("parent")
+                };
+                for (i, name) in names.iter().take(discs).enumerate() {
+                    let disc = elements
+                        .iter()
+                        .find(|e| !e.exiting && e.label.as_deref() == Some(*name))
+                        .expect("disc");
+                    let ring = parent(disc);
+                    let stack = parent(ring);
+                    assert_eq!(
+                        (disc.rect[2], disc.rect[3], disc.radius),
+                        (20.0, 20.0, 10.0)
+                    );
+                    assert_eq!(
+                        (ring.rect[2], ring.rect[3], ring.radius),
+                        (24.0, 24.0, 12.0)
+                    );
+                    assert_eq!(ring.rect[0] - stack.rect[0], i as f32 * 14.0);
+                    assert_eq!(disc.rect[0] - ring.rect[0], 2.0);
+                    assert_eq!(disc.rect[1] - ring.rect[1], 2.0);
+                    assert!(ring.rect[0] + ring.rect[2] <= stack.rect[0] + PEOPLE_COL_W);
+                }
+                if n > discs {
+                    let count = format!("+{}", n - discs);
+                    let more = elements
+                        .iter()
+                        .find(|e| !e.exiting && e.text.as_deref() == Some(count.as_str()))
+                        .expect("extra people");
+                    let stack = parent(more);
+                    assert!(more.rect[0] >= stack.rect[0] + 8.0 + 14.0 * discs as f32);
+                    assert!(more.rect[0] + more.rect[2] <= stack.rect[0] + PEOPLE_COL_W);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn row_avatars_are_initials_with_overflow_count() {
         let mut meeting = synthetic_meeting("1793955600000-1", "Invented blueberry standup");
         meeting.summary.people = ["Ada", "Boris", "Cleo", "Dara", "Elif"]
@@ -2192,6 +2500,30 @@ mod tests {
     }
 
     #[test]
+    fn pasted_lines_find_the_note_with_those_words() {
+        crate::test_paths::isolate();
+        for newline in ["\n", "\r\n"] {
+            let mut meetings = solo_meeting();
+            meetings.push(synthetic_meeting("1793955600000-2", "Design sync"));
+            let mut rt = render_home(home_state(meetings), 1334.0);
+            settle(&mut rt);
+            assert_eq!(rt.state.row_count(), 2);
+            rt.update(|s, _| s.search.focused = true);
+            rt.frame(0.0);
+
+            rt.paste(["Design", "sync"].join(newline));
+            settle(&mut rt);
+
+            assert_eq!(rt.state.search.text, "Design sync");
+            assert_eq!(rt.state.row_count(), 1);
+            assert_eq!(
+                rt.state.row_at(0).unwrap().row_key(&rt.state.meetings),
+                "meeting-1793955600000-2"
+            );
+        }
+    }
+
+    #[test]
     fn row_puts_saved_line_breaks_on_one_line() {
         let mut meeting = synthetic_meeting("1793955600000-1", "Invented blueberry\nstandup");
         meeting.summary_raw = "{}".into();
@@ -2244,246 +2576,48 @@ mod tests {
         );
     }
 
-    /// A meeting on `date` at noon with recorded `minutes`, so the week chip can count it.
-    /// Saved (not "No summary yet"), so its row renders content like a real meeting's.
-    fn week_meeting(id: &str, date: chrono::NaiveDate, minutes: Option<u64>) -> Meeting {
-        week_meeting_at(id, date, (12, 0), minutes)
-    }
-
-    fn week_meeting_at(
-        id: &str,
-        date: chrono::NaiveDate,
-        (hour, min): (u32, u32),
-        minutes: Option<u64>,
-    ) -> Meeting {
-        let mut meeting = synthetic_meeting(id, "Invented standup");
-        meeting.summary_raw = "{}".into();
-        meeting.started = date
-            .and_hms_opt(hour, min, 0)
-            .unwrap()
-            .and_local_timezone(chrono::Local)
-            .single();
-        meeting.minutes = minutes;
-        meeting
-    }
-
-    fn week_task(meeting_id: &str, index: usize, done: bool) -> core::TaskItem {
-        core::TaskItem {
-            meeting_id: meeting_id.into(),
-            meeting_title: "Invented standup".into(),
-            meeting_date: None,
-            meeting_rank: 1,
-            index,
-            task: format!("Invented task {index}"),
-            stable_id: format!("task-{index}"),
-            title: format!("Invented task {index}"),
-            description: String::new(),
-            status: Default::default(),
-            waiting_on: None,
-            waiting_label: None,
-            subtasks: Vec::new(),
-            team: String::new(),
-            owner: None,
-            due: None,
-            due_date: None,
-            due_default: false,
-            stamp: None,
-            project: core::UNSORTED.into(),
-            area_id: None,
-            mine: None,
-            done,
-            edited: false,
-            manual: false,
+    #[test]
+    fn notes_header_uses_the_920_column_and_the_narrow_gutter() {
+        crate::test_paths::isolate();
+        for (width, sidebar, gutter, column) in [
+            (1320.0, true, 32.0, 920.0),
+            (1320.0, false, 32.0, 920.0),
+            (900.0, false, 32.0, 836.0),
+            (360.0, false, 16.0, 328.0),
+        ] {
+            let mut state = home_state(solo_meeting());
+            super::super::scene_sidebar(&mut state, sidebar);
+            let mut rt = render_home(state, width);
+            settle(&mut rt);
+            let rect = |key| rt.presented(key).unwrap().0;
+            let (frame, title, body) =
+                (rect("page-frame"), rect("meetings-title-row"), rect("home"));
+            assert_eq!((title[0] - frame[0], title[2]), (gutter, column));
+            assert_eq!((body[0], body[2]), (title[0] - 10.0, title[2] + 20.0));
+            assert!(rt.find("meetings-week-chip").is_none());
         }
     }
 
-    /// Renders the wide list with fixtures built for today's date. Builds again if midnight
-    /// passed during the render, so the fixtures and the chip agree on the week.
-    fn render_this_week(build: impl Fn(chrono::NaiveDate) -> State) -> rune::Runtime<State> {
-        loop {
-            let today = chrono::Local::now().date_naive();
-            let mut rt = render_home(build(today), 1334.0);
-            rt.settle_all();
-            rt.frame(0.0);
-            if chrono::Local::now().date_naive() == today {
-                return rt;
-            }
-        }
-    }
-
-    /// Check each keyed value so swapped stats fail.
-    fn assert_stat(rt: &rune::Runtime<State>, key: &str, expected: &str) {
-        let elements = rt.elements();
-        let stat = elements
-            .iter()
-            .find(|e| e.key.as_deref() == Some(key))
-            .unwrap();
-        assert_eq!(stat.text.as_deref(), Some(expected), "{key}");
-    }
-
     #[test]
-    fn week_chip_counts_meetings_hours_and_open_tasks() {
+    fn rows_stack_just_below_the_breakpoint_at_scaled_widths() {
         crate::test_paths::isolate();
-        let rt = render_this_week(|today| {
-            let monday = today.week(chrono::Weekday::Mon).first_day();
-            let before = monday - chrono::Days::new(7);
-            let mut state = home_state(vec![
-                week_meeting("1793955600000-1", monday, Some(60)),
-                week_meeting("1793955600000-2", today, Some(30)),
-                week_meeting("1793955600000-3", before, Some(600)),
-            ]);
-            state.tasks.all = vec![
-                week_task("1793955600000-1", 0, false),
-                week_task("1793955600000-1", 1, false),
-                week_task("1793955600000-1", 2, true),
-                week_task("1793955600000-2", 0, false),
-                week_task("1793955600000-3", 0, false),
-                week_task("1793955600000-3", 1, false),
-            ];
-            state
-        });
-        let elements = rt.elements();
-        let chip = elements
-            .iter()
-            .find(|e| e.key.as_deref() == Some("meetings-week-chip"))
-            .expect("weekly stats chip");
-        let prefix = format!("{}/", chip.path);
-        let texts: Vec<_> = elements
-            .iter()
-            .filter(|e| e.path.starts_with(&prefix))
-            .filter_map(|e| e.text.as_deref())
-            .collect();
-        assert_eq!(
-            texts.join(" "),
-            "This week \u{b7} 2 meetings \u{b7} 1.5 h \u{b7} 3 open tasks"
-        );
-        assert_stat(&rt, "week-meetings", "2 meetings");
-        assert_stat(&rt, "week-recorded", "1.5 h");
-        assert_stat(&rt, "week-open-tasks", "3 open tasks");
-    }
-
-    #[test]
-    fn week_chip_excludes_other_weeks_and_done_tasks() {
-        crate::test_paths::isolate();
-        let rt = render_this_week(|today| {
-            let monday = today.week(chrono::Weekday::Mon).first_day();
-            let before = monday - chrono::Days::new(1);
-            let mut state = home_state(vec![
-                week_meeting("1793955600000-1", monday, Some(60)),
-                week_meeting("1793955600000-2", before, Some(120)),
-            ]);
-            state.tasks.all = vec![
-                week_task("1793955600000-1", 0, true),
-                week_task("1793955600000-2", 0, false),
-            ];
-            state
-        });
-        assert_stat(&rt, "week-meetings", "1 meeting");
-        assert_stat(&rt, "week-recorded", "1 h");
-        assert_stat(&rt, "week-open-tasks", "0 open tasks");
-    }
-
-    #[test]
-    fn week_stats_run_monday_to_today_and_count_a_copied_meeting_once() {
-        crate::test_paths::isolate();
-        let day = |d| chrono::NaiveDate::from_ymd_opt(2026, 11, d).unwrap();
-        // Wednesday 25 November 2026; the week starts Monday 23.
-        let today = day(25);
-        let mut state = home_state(vec![
-            week_meeting_at("1793955600000-1", day(22), (23, 30), Some(500)),
-            week_meeting_at("1793955600000-2", day(23), (0, 0), Some(60)),
-            week_meeting_at("1793955600000-2", day(23), (0, 0), Some(60)),
-            week_meeting("1793955600000-3", today, Some(30)),
-            week_meeting("1793955600000-4", day(26), Some(45)),
-            week_meeting("1793955600000-5", today, Some(u64::MAX)),
-        ]);
-        state.tasks.all = vec![
-            week_task("1793955600000-1", 0, false),
-            week_task("1793955600000-2", 0, false),
-            week_task("1793955600000-2", 0, false),
-            week_task("1793955600000-2", 1, true),
-            week_task("1793955600000-3", 0, false),
-            week_task("1793955600000-4", 0, false),
-        ];
-        assert_eq!(this_week_stats(&state, today), (3, u64::MAX, 2));
-        state.meetings.pop();
-        state.refresh_list();
-        assert_eq!(this_week_stats(&state, today), (2, 90, 2));
-    }
-
-    #[test]
-    fn week_chip_hides_below_900px() {
-        crate::test_paths::isolate();
-        let mut narrow_rt = render_home(home_state(solo_meeting()), 800.0);
-        narrow_rt.settle_all();
-        narrow_rt.frame(0.0);
-        assert!(narrow_rt.find("meetings-week-chip").is_none());
-        let wide = home_state(solo_meeting());
-        wide.sidebar_open.set(false);
-        let mut wide_rt = render_home(wide, 1200.0);
-        wide_rt.settle_all();
-        wide_rt.frame(0.0);
-        assert!(wide_rt.find("meetings-week-chip").is_some());
-    }
-
-    #[test]
-    fn week_chip_and_notes_header_use_the_shared_page_shell() {
-        crate::test_paths::isolate();
-        let state = home_state(solo_meeting());
-        state.sidebar_open.set(true);
-        let mut rt = render_home(state, 1320.0);
-        rt.settle_all();
-        rt.frame(0.0);
-        let rect = |rt: &rune::Runtime<State>, key| rt.presented(key).unwrap().0;
-        let frame = rect(&rt, "page-frame");
-        let header = rect(&rt, "screen-header");
-        assert!(rt.find("meetings-week-rail").is_none());
-        let chip = rect(&rt, "meetings-week-chip");
-        assert_eq!((header[0] - frame[0], header[2]), (32.0, 976.0));
-        assert!(chip[0] + chip[2] <= header[0] + header[2]);
-        assert!(chip[1] >= header[1] && chip[1] + chip[3] <= header[1] + header[3]);
-
-        rt.update(|s, _| s.sidebar_open.set(false));
-        rt.set_viewport((1032.0, 900.0), 1.0);
-        rt.settle_all();
-        rt.frame(0.0);
-        let frame = rect(&rt, "page-frame");
-        let body = rect(&rt, "home");
-        assert_eq!((body[0] - frame[0], body[2]), (16.0, 640.0));
-        assert!(rt.find("meetings-week-chip").is_none());
-
-        rt.set_viewport((WIDE_WIDTH, 900.0), 1.0);
-        rt.settle_all();
-        rt.frame(0.0);
-        let body = rect(&rt, "home");
-        assert_eq!(body[2], WIDE_WIDTH - 64.0);
-        assert!(rt.find("meetings-week-chip").is_some());
-
-        rt.set_viewport((360.0, 900.0), 1.0);
-        rt.settle_all();
-        rt.frame(0.0);
-        let shell = rect(&rt, "page-shell");
-        let header = rect(&rt, "screen-header");
-        assert_eq!((header[0] - shell[0], header[2]), (16.0, 328.0));
-        assert!(rt.find("meetings-week-chip").is_none());
-    }
-
-    #[test]
-    fn week_chip_hides_just_below_the_breakpoint_at_scaled_widths() {
-        crate::test_paths::isolate();
-        for (width, scale, docked) in [(1039.5, 2.0, false), (1244.8, 1.25, true)] {
-            let state = home_state(solo_meeting());
-            state.sidebar_open.set(docked);
+        for (scale, docked) in [(2.0, false), (1.25, true)] {
+            let mut state = home_state(solo_meeting());
+            super::super::scene_sidebar(&mut state, docked);
+            let sidebar = if docked {
+                super::super::nav::open_width(&state) + 1.0
+            } else {
+                0.0
+            };
+            let width = 779.2 + sidebar;
             let mut rt = render_home(state, width);
             rt.set_viewport((width, 900.0), scale);
-            rt.settle_all();
-            rt.frame(0.0);
-
-            assert!(
-                rt.find("meetings-week-chip").is_none(),
-                "window {width} at scale {scale}"
-            );
+            settle(&mut rt);
             let rect = |key| rt.presented(key).unwrap().0;
+            let context = format!("window {width} at scale {scale}");
+            assert!(rect("page-shell")[2] < 780.0, "{context}");
+            let gutter = rect("meetings-title-row")[0] - rect("page-frame")[0];
+            assert!((gutter - 16.0).abs() < 0.5, "{context}: {gutter}");
             assert_eq!(rect("page-frame")[3], rect("home")[3]);
         }
     }
@@ -2517,54 +2651,186 @@ mod tests {
     }
 
     #[test]
-    fn wide_note_selection_previews_then_opens() {
+    fn one_click_anywhere_on_a_row_opens_the_note() {
         crate::test_paths::isolate();
-        let mut rt = render_home(home_state(trio_meetings()), 1320.0);
-        settle(&mut rt);
-        let target = "meeting-1793955600000-2";
-        tap(&mut rt, target);
-        assert!(rt.state.selected.is_none());
-        let drawer = rt.presented("notes-inspector").unwrap().0;
-        assert_eq!(drawer[1], rt.presented("meeting-pane").unwrap().0[1]);
-        assert!(drawer[0] + drawer[2] <= 1320.5);
-        let elements = rt.elements();
-        let find = |key: &str| {
-            elements
-                .iter()
-                .find(|e| e.key.as_deref() == Some(key))
-                .unwrap()
-        };
-        assert_eq!(
-            find("notes-inspector-title").text.as_deref(),
-            Some("Invented clover review")
-        );
-        let top = find(target).path.rsplit_once('/').unwrap().0;
-        let card = top.rsplit_once('/').unwrap().0;
-        assert_eq!(
-            elements.iter().find(|e| e.path == card).unwrap().fill,
-            super::super::theme::palette(true).sel
-        );
-        tap(&mut rt, "notes-inspector-open");
-        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-2"));
-        assert!(rt.state.notes_inspector.is_none());
+        for width in [1320.0, 390.0] {
+            let mut rt = render_home(home_state(trio_meetings()), width);
+            settle(&mut rt);
+            let target = "meeting-1793955600000-2";
+            for part in ["title", "time"] {
+                let [left, top, _, height] = rt.presented(target).unwrap().0;
+                let x = if part == "title" {
+                    left + 8.0
+                } else {
+                    left - 30.0
+                };
+                press_at(&mut rt, x, top + height / 2.0);
+                assert_eq!(
+                    rt.state.selected.as_deref(),
+                    Some("1793955600000-2"),
+                    "{part} at {width}"
+                );
+                key(&mut rt, Key::Escape);
+                settle(&mut rt);
+                assert!(rt.state.selected.is_none(), "Escape goes back to the list");
+                assert!(rt.presented(target).is_some());
+            }
+        }
     }
 
     #[test]
-    fn selecting_a_preview_then_going_home_clears_the_inspector() {
+    fn a_rows_own_buttons_do_not_open_the_note() {
+        for width in [1320.0, 390.0] {
+            let id = "1793955600000-1";
+            let mut rt = render_home(turn_on_summary_state(), width);
+            settle(&mut rt);
+            tap(&mut rt, &format!("more-row-{id}-button"));
+            assert_eq!(
+                rt.state.more_menu.as_deref(),
+                Some(format!("more-row-{id}").as_str())
+            );
+            assert!(rt.state.selected.is_none());
+            key(&mut rt, Key::Escape);
+            settle(&mut rt);
+            assert!(rt.state.more_menu.is_none());
+            tap(&mut rt, &format!("notes-list-action-{id}"));
+            assert!(rt.state.selected.is_none());
+            assert!(rt.state.on_hex(), "the action opens the summary setup");
+        }
+    }
+
+    #[test]
+    fn a_plain_row_is_36_high() {
         crate::test_paths::isolate();
-        let mut rt = render_home(home_state(trio_meetings()), 1320.0);
+        let mut meetings = trio_meetings();
+        for meeting in &mut meetings {
+            meeting.summary_raw = "Invented summary".into();
+            assert!(meeting.has_summary());
+        }
+        let mut rt = render_home(home_state(meetings), 1334.0);
         settle(&mut rt);
-        tap(&mut rt, "meeting-1793955600000-2");
-        assert!(rt.presented("notes-inspector").is_some());
-        rt.update(|s, tx| s.select("1793955600000-2", tx));
+        for id in ["1793955600000-1", "1793955600000-3"] {
+            assert_eq!(note_row_shape(&rt, id).0, 36.0);
+        }
+    }
+
+    #[test]
+    fn a_meeting_row_counts_its_pictures() {
+        crate::test_paths::isolate();
+        let root = tempfile::tempdir().unwrap();
+        for width in [1320.0, 390.0] {
+            let mut state = home_state(trio_meetings());
+            state.config.features.annotations = true;
+            let capture = synthetic_capture("cap-1", "Invented sketch", 0, 2);
+            state.note_catalog = core::note_catalog::catalog(
+                &state.meetings,
+                std::slice::from_ref(&capture),
+                Ok(Vec::new()),
+            );
+            state.note_catalog_sources.seed(vec![capture], Vec::new());
+            let links = core::note_pictures::NotePicturesStore::new(root.path().to_path_buf());
+            links
+                .link("cap-1", &core::note_catalog::meeting_id("1793955600000-2"))
+                .unwrap();
+            state.set_note_pictures_for_test(links.load().unwrap());
+            state.refresh_list();
+            let mut rt = render_home(state, width);
+            settle(&mut rt);
+            let elements = rt.elements();
+            let labels = |id: &str| -> Vec<String> {
+                let key = format!("meeting-row-{id}");
+                let row = elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key.as_str()))
+                    .unwrap();
+                let prefix = format!("{}/", row.path);
+                elements
+                    .iter()
+                    .filter(|e| e.path.starts_with(&prefix))
+                    .filter_map(|e| e.label.clone())
+                    .filter(|label| label.contains("picture"))
+                    .collect()
+            };
+            assert_eq!(labels("1793955600000-2"), ["2 pictures"], "{width}");
+            assert!(labels("1793955600000-1").is_empty(), "{width}");
+        }
+    }
+
+    #[test]
+    fn the_setup_card_speaks_for_every_row_and_stays_while_typing() {
+        let mut state = turn_on_summary_state();
+        state.ai_notes.settings = Some(Default::default());
+        let mut rt = render_home(state, 1320.0);
         settle(&mut rt);
-        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-2"));
-        assert!(rt.state.notes_inspector.is_none());
-        rt.update(|s, _| s.go_home());
+        assert!(super::super::ai_notes::setup_visible(&rt.state));
+        assert!(rt.find("notes-list-action-1793955600000-1").is_none());
+        let place = |rt: &rune::Runtime<State>| {
+            ["search", "meetings-toolbar", "meetings-list"].map(|key| {
+                rt.elements()
+                    .iter()
+                    .find(|e| e.key.as_deref().is_some_and(|k| k.starts_with(key)))
+                    .unwrap_or_else(|| panic!("missing {key}"))
+                    .rect[1]
+            })
+        };
+        let before = place(&rt);
+        let title = fixture().title;
+        tap(&mut rt, "search");
+        rt.ime(rune::Ime::Commit(
+            title.split_whitespace().next().unwrap().into(),
+        ));
         settle(&mut rt);
-        assert!(rt.state.page() == super::super::nav::Page::Home);
-        assert!(rt.state.notes_inspector.is_none());
-        assert!(rt.presented("notes-inspector").is_none());
+        assert_eq!(rt.state.row_count(), 1);
+        assert!(super::super::ai_notes::setup_visible(&rt.state));
+        assert_eq!(place(&rt), before, "typing moved the page");
+    }
+
+    #[test]
+    fn many_rows_needing_setup_share_one_prompt_in_every_view() {
+        crate::test_paths::isolate();
+        for (view, filter) in [
+            (MeetingsView::All, Filter::All),
+            (MeetingsView::Mine, Filter::All),
+            (MeetingsView::All, Filter::Project("Atlas".into())),
+            (MeetingsView::Mine, Filter::Project("Atlas".into())),
+        ] {
+            let mut state = home_state(trio_meetings());
+            state.config.features.projects = true;
+            for meeting in trio_meetings() {
+                state.nav.meeting_project.insert(meeting.id, "Atlas".into());
+            }
+            state.set_filter(filter);
+            state.set_meetings_view(view);
+            state.ai_notes.settings = None;
+            let mut rt = render_home(state, 1320.0);
+            settle(&mut rt);
+            assert_eq!(rt.state.row_count(), 3);
+            let count = |rt: &rune::Runtime<State>, prefix: &str| {
+                rt.elements()
+                    .iter()
+                    .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with(prefix)))
+                    .count()
+            };
+            assert_eq!(count(&rt, "notes-list-action-"), 3, "each row needs setup");
+            assert_eq!(count(&rt, "today-ai-notes"), 0);
+
+            rt.update(|s, _| s.ai_notes.settings = Some(Default::default()));
+            settle(&mut rt);
+            assert_eq!(rt.state.row_count(), 3);
+            assert_eq!(count(&rt, "notes-list-action-"), 0);
+            assert_eq!(count(&rt, "today-ai-notes"), 1);
+        }
+    }
+
+    #[test]
+    fn a_match_in_the_title_adds_no_second_line() {
+        let p = super::super::theme::palette(false);
+        let meetings = trio_meetings();
+        let mut hit = core::search(&meetings, "blueberry").remove(0);
+        hit.source = SearchSource::Title;
+        assert!(RowSnippet::new(&hit).map(|line| line.draw(p)).is_none());
+        hit.source = SearchSource::Notes;
+        assert!(RowSnippet::new(&hit).map(|line| line.draw(p)).is_some());
     }
 
     fn focused_notes_list(target: &str) -> rune::Runtime<State> {
@@ -2604,7 +2870,6 @@ mod tests {
         key(&mut rt, Key::Enter);
         settle(&mut rt);
         assert_eq!(rt.state.selected.as_deref(), Some(id));
-        assert!(rt.state.notes_inspector.is_none());
     }
 
     #[test]
@@ -2690,63 +2955,1169 @@ mod tests {
     }
 
     #[test]
+    fn day_meetings_have_one_back_and_keep_the_open_day_until_it_disappears() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::{diary, nav::Page};
+        let mut state = home_state(solo_meeting());
+        state.config.features.daily_check = true;
+        state.config.features.memory = true;
+        let now = chrono::Local::now();
+        let date = now.date_naive();
+        state.meetings[0].started = Some(now);
+        let part = diary::part_key(date, diary::Part::Outcomes);
+        let mut rt = render_home(state, 1320.0);
+        for page in [Page::Home, Page::Check] {
+            rt.update(|s, _| {
+                s.go_home();
+                s.check_open = page == Page::Check;
+                s.check.diary_selected = Some(date);
+                s.check.open_parts.insert(part.clone());
+                s.check.shown = 30;
+            });
+            settle(&mut rt);
+            for removed in [false, true] {
+                rt.update(|s, tx| {
+                    s.open_check_citation("1793955600000-1", format!("diary-{date}"), tx)
+                });
+                settle(&mut rt);
+                assert!(rt.find("back-to-summary").is_none());
+                if removed {
+                    rt.update(|s, _| s.meetings[0].started = None);
+                }
+                tap(&mut rt, "meeting-back");
+                assert!(rt.state.page() == if removed { Page::Meetings } else { page });
+                assert_eq!(rt.state.check.diary_selected, Some(date));
+                assert!(rt.state.check.open_parts.contains(&part));
+                assert_eq!(rt.state.check.shown, 30);
+            }
+            rt.update(|s, _| s.meetings[0].started = Some(now));
+        }
+        rt.update(|s, tx| s.open_notes_row("1793955600000-1", tx));
+        settle(&mut rt);
+        tap(&mut rt, "meeting-back");
+        assert!(rt.state.page() == Page::Meetings);
+        assert!(rt.state.selected.is_none());
+    }
+
+    #[test]
+    fn home_today_meeting_shows_one_back_button_and_reopens_the_same_day() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::nav::Page;
+        let mut state = home_state(solo_meeting());
+        state.config.features.daily_check = true;
+        state.config.features.memory = true;
+        let now = chrono::Local::now();
+        let date = now.date_naive();
+        state.meetings[0].started = Some(now);
+        state.go_home();
+        state.check.diary_selected = Some(date);
+        let mut rt = render_home(state, 1320.0);
+        settle(&mut rt);
+        for (page, row, back_label) in [
+            (Page::Home, "home-today-1793955600000-1", "Back to Home"),
+            (
+                Page::Check,
+                "diary-meeting-1793955600000-1",
+                "Back to Diary",
+            ),
+        ] {
+            rt.update(|s, _| {
+                s.go_home();
+                s.check_open = page == Page::Check;
+                s.check.diary_selected = Some(date);
+            });
+            settle(&mut rt);
+            tap(&mut rt, row);
+            assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-1"));
+            assert!(rt.find("back-to-summary").is_none());
+            let visible: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).collect();
+            let back_buttons: Vec<_> = visible
+                .iter()
+                .filter(|e| {
+                    e.label
+                        .as_deref()
+                        .is_some_and(|label| label.contains("Back to"))
+                        || e.text
+                            .as_deref()
+                            .is_some_and(|text| text.contains("Back to"))
+                })
+                .collect();
+            assert_eq!(back_buttons.len(), 1);
+            assert_eq!(back_buttons[0].key.as_deref(), Some("meeting-back"));
+            assert_eq!(back_buttons[0].label.as_deref(), Some(back_label));
+            tap(&mut rt, "meeting-back");
+            assert!(rt.state.page() == page);
+            assert!(rt.state.selected.is_none());
+            assert!(rt.find(row).is_some());
+            assert_eq!(rt.state.check.diary_selected, Some(date));
+        }
+    }
+
+    #[test]
+    fn ask_settings_keep_where_the_meeting_was_opened_from() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::nav::Page;
+        let mut state = home_state(solo_meeting());
+        state.config.features.daily_check = true;
+        state.config.features.memory = true;
+        let now = chrono::Local::now();
+        state.meetings[0].started = Some(now);
+        state.go_home();
+        state.check.diary_selected = Some(now.date_naive());
+        let mut rt = render_home(state, 1320.0);
+        settle(&mut rt);
+        tap(&mut rt, "home-today-1793955600000-1");
+        rt.update(|s, _| s.open_connection_settings());
+        settle(&mut rt);
+        assert!(rt.state.on_hex());
+        tap(&mut rt, "settings-back");
+        settle(&mut rt);
+        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-1"));
+        tap(&mut rt, "meeting-back");
+        assert!(rt.state.page() == Page::Home);
+        assert!(rt.state.selected.is_none());
+    }
+
+    fn settings_and_back(rt: &mut rune::Runtime<State>) {
+        rt.update(|s, _| s.open_hex());
+        settle(rt);
+        assert!(rt.state.on_hex());
+        tap(rt, "settings-back");
+        assert!(!rt.state.on_hex());
+    }
+
+    fn scroll_y(rt: &rune::Runtime<State>, key: &str) -> f64 {
+        rt.scroll_offset_f64(key).unwrap().1
+    }
+
+    /// Two long meetings that need an AI tool, with the first scrolled to its setup button.
+    fn meeting_scrolled_to_its_setup() -> rune::Runtime<State> {
+        let mut state = turn_on_summary_state();
+        state.meetings[0].summary.topics = (0..20)
+            .map(|topic| core::Topic {
+                title: format!("Northwind topic {topic}"),
+                points: (0..4)
+                    .map(|_| core::Point {
+                        text: "Contoso and Fabrikam agreed the next delivery.".into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+            })
+            .collect();
+        let mut other = state.meetings[0].clone();
+        other.id = "1793955600000-2".into();
+        state.meetings.push(other);
+        state.refresh_list();
+        let mut rt = render_home(state, 1320.0);
+        settle(&mut rt);
+        tap(&mut rt, "meeting-1793955600000-1");
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("meeting-scroll"));
+        settle(&mut rt);
+        assert!(scroll_y(&rt, "meeting-scroll") > 0.0);
+        rt
+    }
+
+    #[test]
+    fn summary_setup_back_returns_to_where_the_meeting_was_scrolled() {
+        let mut rt = meeting_scrolled_to_its_setup();
+        let before = scroll_y(&rt, "meeting-scroll");
+        tap(&mut rt, "notes-state-setup");
+        assert!(rt.state.on_hex());
+        tap(&mut rt, "settings-back");
+        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-1"));
+        let after = scroll_y(&rt, "meeting-scroll");
+        assert!((after - before).abs() <= 1.0, "{after} is not {before}");
+    }
+
+    #[test]
+    fn summary_setup_scroll_is_not_used_for_another_meeting() {
+        let mut rt = meeting_scrolled_to_its_setup();
+        tap(&mut rt, "notes-state-setup");
+        assert!(rt.state.on_hex());
+        rt.update(|s, tx| s.select("1793955600000-2", tx));
+        settle(&mut rt);
+        assert_eq!(scroll_y(&rt, "meeting-scroll"), 0.0);
+        settings_and_back(&mut rt);
+        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-2"));
+        assert_eq!(scroll_y(&rt, "meeting-scroll"), 0.0);
+    }
+
+    #[test]
+    fn summary_setup_back_returns_to_where_the_notes_list_was_scrolled() {
+        crate::test_paths::isolate();
+        for (card, offset) in [(true, 40.0), (false, 120.0)] {
+            let meetings = (0..50)
+                .map(|i| synthetic_meeting(&format!("1793955600000-{i}"), "Northwind standup"))
+                .collect();
+            let mut state = home_state(meetings);
+            state.ai_notes.settings = card.then(Default::default);
+            let mut rt = render_home(state, 1320.0);
+            settle(&mut rt);
+            rt.update(|_, tx| tx.scroll_to_instant("list-scroll", 0.0, offset));
+            settle(&mut rt);
+            let before = scroll_y(&rt, "list-scroll");
+            assert!(before > 0.0);
+            let button = if card {
+                "today-notes-setup".to_owned()
+            } else {
+                rt.elements()
+                    .into_iter()
+                    .filter(|e| !e.exiting && (300.0..600.0).contains(&e.rect[1]))
+                    .filter_map(|e| e.key)
+                    .find(|key| key.starts_with("notes-list-action-"))
+                    .unwrap()
+            };
+            tap(&mut rt, &button);
+            assert!(rt.state.on_hex(), "{button}");
+            tap(&mut rt, "settings-back");
+            assert!(rt.state.page() == crate::ui::nav::Page::Meetings);
+            let after = scroll_y(&rt, "list-scroll");
+            assert!((after - before).abs() <= 1.0, "{after} is not {before}");
+        }
+    }
+
+    #[test]
+    fn settings_back_returns_to_the_open_company_or_the_company_list() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::nav::Page;
+        let mut state = home_state(solo_meeting());
+        state.config.features.people = true;
+        state
+            .tasks
+            .store
+            .update_org("northwind-co", |org| org.name = "Northwind Co".into())
+            .unwrap();
+        state.orgs = state.tasks.store.orgs_snapshot().unwrap();
+        state.open_company(Some("northwind-co".into()));
+        state.companies.tab = 1;
+        let mut rt = render_home(state, 1320.0);
+        settle(&mut rt);
+        rt.update(|s, _| s.question = rune::TextEdit::new("Company question"));
+
+        settings_and_back(&mut rt);
+        assert!(rt.state.page() == Page::Companies);
+        assert_eq!(rt.state.companies.selected.as_deref(), Some("northwind-co"));
+        assert_eq!(rt.state.companies.tab, 1);
+        assert_eq!(rt.state.question.text, "Company question");
+        assert!(rt.find("company-title").is_some());
+
+        rt.update(|s, _| s.open_hex());
+        settle(&mut rt);
+        rt.update(|s, _| {
+            s.tasks
+                .store
+                .update_org("northwind-co", |org| org.archived = true)
+                .unwrap();
+            s.orgs = s.tasks.store.orgs_snapshot().unwrap();
+        });
+        tap(&mut rt, "settings-back");
+        assert!(rt.state.page() == Page::Companies);
+        assert!(rt.state.companies.selected.is_none());
+        assert!(rt.find("companies-title").is_some());
+    }
+
+    const COMPANY: &str = "company-northwind-co";
+
+    /// The company list with Northwind Co and Contoso.
+    fn companies_page() -> rune::Runtime<State> {
+        let mut state = home_state(solo_meeting());
+        state.config.features.people = true;
+        for (id, name) in [("northwind-co", "Northwind Co"), ("contoso", "Contoso")] {
+            state
+                .tasks
+                .store
+                .update_org(id, |org| org.name = name.into())
+                .unwrap();
+        }
+        state.orgs = state.tasks.store.orgs_snapshot().unwrap();
+        state.open_company(None);
+        let mut rt = render_home(state, 1320.0);
+        settle(&mut rt);
+        rt
+    }
+
+    fn company_list_through_home(rt: &mut rune::Runtime<State>) {
+        for key in ["nav-home", "nav-people", "settings-tab-1"] {
+            tap(rt, key);
+        }
+        crate::ui::people::tap_menu_item(rt, "people-companies");
+        assert!(rt.find("companies-title").is_some());
+    }
+
+    fn type_into(rt: &mut rune::Runtime<State>, key: &str, text: &str) {
+        tap(rt, key);
+        rt.ime(rune::Ime::Commit(text.into()));
+        settle(rt);
+    }
+
+    fn finish_company_save(rt: &mut rune::Runtime<State>) {
+        rt.update(|s, _| {
+            while s.edit_busy {
+                let event = s
+                    .events_rx
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                s.apply_event(event);
+            }
+        });
+        settle(rt);
+    }
+
+    fn company_form_open(rt: &rune::Runtime<State>) -> bool {
+        element_shown(rt, "company-editor")
+    }
+
+    #[test]
+    fn company_form_text_is_still_there_after_settings_or_home() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = companies_page();
+        tap(&mut rt, COMPANY);
+        tap(&mut rt, "company-more");
+        type_into(&mut rt, "company-notes", "Call on Monday");
+
+        settings_and_back(&mut rt);
+        assert!(company_form_open(&rt));
+        assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+        assert_eq!(rt.state.companies.name.text, "Northwind Co");
+        tap(&mut rt, "company-more");
+        assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+
+        company_list_through_home(&mut rt);
+        assert!(!company_form_open(&rt));
+        tap(&mut rt, COMPANY);
+        assert!(company_form_open(&rt));
+        assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+        assert!(rt.state.orgs.orgs["northwind-co"].data.notes.is_empty());
+    }
+
+    #[test]
+    fn saving_kept_company_text_leaves_fields_changed_elsewhere_alone() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = companies_page();
+        tap(&mut rt, COMPANY);
+        tap(&mut rt, "company-more");
+        type_into(&mut rt, "company-notes", "Call on Monday");
+        rt.update(|s, _| s.open_hex());
+        settle(&mut rt);
+        rt.update(|s, _| {
+            let store = &s.tasks.store;
+            store
+                .update_org("northwind-co", |org| {
+                    org.name = "Northwind Group".into();
+                    org.instructions = "Use full names".into();
+                })
+                .unwrap();
+            s.orgs = store.orgs_snapshot().unwrap();
+        });
+        tap(&mut rt, "settings-back");
+        assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+        tap(&mut rt, "company-save");
+        finish_company_save(&mut rt);
+        let saved = &rt.state.orgs.orgs["northwind-co"].data;
+        assert_eq!(saved.notes, "Call on Monday");
+        assert_eq!(saved.name, "Northwind Group");
+        assert_eq!(saved.instructions, "Use full names");
+    }
+
+    #[test]
+    fn a_name_another_company_took_meanwhile_blocks_only_a_changed_name() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = companies_page();
+        tap(&mut rt, COMPANY);
+        tap(&mut rt, "company-more");
+        type_into(&mut rt, "company-notes", "Call on Monday");
+        rt.update(|s, _| s.open_hex());
+        settle(&mut rt);
+        rt.update(|s, _| {
+            let store = &s.tasks.store;
+            for (id, name) in [
+                ("northwind-co", "Northwind Group"),
+                ("contoso", "Northwind Co"),
+            ] {
+                store.update_org(id, |org| org.name = name.into()).unwrap();
+            }
+            s.orgs = store.orgs_snapshot().unwrap();
+        });
+        tap(&mut rt, "settings-back");
+        assert_eq!(rt.state.companies.name.text, "Northwind Co");
+        tap(&mut rt, "company-save");
+        assert_eq!(rt.state.companies.notice, None);
+        finish_company_save(&mut rt);
+        let saved = &rt.state.orgs.orgs["northwind-co"].data;
+        assert_eq!(saved.notes, "Call on Monday");
+        assert_eq!(saved.name, "Northwind Group");
+
+        tap(&mut rt, "company-more");
+        rt.update(|s, _| s.companies.name = rune::TextEdit::new("Northwind Co"));
+        tap(&mut rt, "company-save");
+        let notice = rt.state.companies.notice.as_deref().unwrap_or_default();
+        assert!(notice.contains("belongs to"), "{notice}");
+        let name = &rt.state.orgs.orgs["northwind-co"].data.name;
+        assert_eq!(name, "Northwind Group");
+    }
+
+    #[test]
+    fn add_company_text_is_still_there_after_settings_or_home() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = companies_page();
+        tap(&mut rt, "company-add");
+        type_into(&mut rt, "company-name", "Fabrikam");
+
+        settings_and_back(&mut rt);
+        assert!(company_form_open(&rt));
+        assert_eq!(rt.state.companies.name.text, "Fabrikam");
+        tap(&mut rt, "company-add");
+        assert_eq!(rt.state.companies.name.text, "Fabrikam");
+
+        company_list_through_home(&mut rt);
+        assert!(company_form_open(&rt));
+        assert_eq!(rt.state.companies.name.text, "Fabrikam");
+        assert_eq!(rt.state.orgs.orgs.len(), 2);
+    }
+
+    #[test]
+    fn company_form_text_stays_with_its_own_company() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = companies_page();
+        tap(&mut rt, COMPANY);
+        tap(&mut rt, "company-more");
+        type_into(&mut rt, "company-notes", "Northwind only");
+
+        company_list_through_home(&mut rt);
+        tap(&mut rt, "company-add");
+        assert!(rt.state.companies.notes.text.is_empty());
+        type_into(&mut rt, "company-name", "Fabrikam");
+
+        company_list_through_home(&mut rt);
+        tap(&mut rt, "company-contoso");
+        assert!(!company_form_open(&rt));
+        tap(&mut rt, "company-more");
+        assert_eq!(rt.state.companies.name.text, "Contoso");
+        assert!(rt.state.companies.notes.text.is_empty());
+        type_into(&mut rt, "company-notes", "Contoso only");
+        tap(&mut rt, "company-save");
+        finish_company_save(&mut rt);
+        assert!(!company_form_open(&rt));
+
+        company_list_through_home(&mut rt);
+        assert_eq!(rt.state.companies.name.text, "Fabrikam");
+        tap(&mut rt, COMPANY);
+        assert!(company_form_open(&rt));
+        assert_eq!(rt.state.companies.notes.text, "Northwind only");
+        tap(&mut rt, "company-save");
+        finish_company_save(&mut rt);
+        let orgs = &rt.state.orgs.orgs;
+        assert_eq!(orgs["northwind-co"].data.notes, "Northwind only");
+        assert_eq!(orgs["contoso"].data.notes, "Contoso only");
+        assert_eq!(orgs.len(), 2);
+    }
+
+    #[test]
+    fn unchanged_and_cancelled_company_forms_stay_closed() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = companies_page();
+        for (row, open, field) in [
+            (None, "company-add", "company-name"),
+            (Some(COMPANY), "company-more", "company-notes"),
+        ] {
+            for cancel in [false, true] {
+                if let Some(row) = row {
+                    tap(&mut rt, row);
+                }
+                tap(&mut rt, open);
+                assert!(company_form_open(&rt));
+                if cancel {
+                    type_into(&mut rt, field, "Not wanted");
+                    settings_and_back(&mut rt);
+                    assert!(company_form_open(&rt));
+                    tap(&mut rt, "company-cancel");
+                }
+                settings_and_back(&mut rt);
+                assert!(!company_form_open(&rt), "{open} {cancel}");
+                company_list_through_home(&mut rt);
+                assert!(!company_form_open(&rt), "{open} {cancel}");
+                if let Some(row) = row {
+                    tap(&mut rt, row);
+                    assert!(!company_form_open(&rt), "{open} {cancel}");
+                }
+                tap(&mut rt, open);
+                assert!(rt.state.companies.notes.text.is_empty());
+                assert_ne!(rt.state.companies.name.text, "Not wanted");
+                tap(&mut rt, "company-cancel");
+                company_list_through_home(&mut rt);
+            }
+        }
+    }
+
+    #[test]
+    fn a_saved_company_form_stays_closed_even_when_left_while_saving() {
+        let _scoped = crate::test_paths::scoped();
+        for leave_first in [false, true] {
+            let mut rt = companies_page();
+            tap(&mut rt, COMPANY);
+            tap(&mut rt, "company-more");
+            type_into(&mut rt, "company-notes", "Saved ");
+            tap(&mut rt, "company-save");
+            assert!(rt.state.edit_busy);
+            if leave_first {
+                company_list_through_home(&mut rt);
+            }
+            finish_company_save(&mut rt);
+            if !leave_first {
+                settings_and_back(&mut rt);
+                assert!(!company_form_open(&rt));
+                company_list_through_home(&mut rt);
+            }
+            tap(&mut rt, COMPANY);
+            assert!(!company_form_open(&rt), "{leave_first}");
+            let saved = rt.state.orgs.orgs["northwind-co"].data.notes.clone();
+            assert!(saved.contains("Saved"));
+            tap(&mut rt, "company-more");
+            assert_eq!(rt.state.companies.notes.text, saved);
+        }
+    }
+
+    #[test]
+    fn text_for_a_company_deleted_or_merged_while_away_is_not_put_on_another() {
+        let _scoped = crate::test_paths::scoped();
+        for merged in [true, false] {
+            let mut rt = companies_page();
+            let gone = if merged { "northwind-co" } else { "contoso" };
+            tap(&mut rt, &format!("company-{gone}"));
+            tap(&mut rt, "company-more");
+            type_into(&mut rt, "company-notes", "Old company");
+            rt.update(|s, _| s.open_hex());
+            settle(&mut rt);
+            rt.update(|s, _| {
+                let store = &s.tasks.store;
+                if merged {
+                    store.merge_orgs(gone, "contoso").unwrap();
+                } else {
+                    store.update_org(gone, |org| org.archived = true).unwrap();
+                }
+                s.orgs = store.orgs_snapshot().unwrap();
+            });
+            tap(&mut rt, "settings-back");
+            assert_eq!(
+                rt.state.companies.selected.as_deref(),
+                merged.then_some("contoso")
+            );
+            assert!(!company_form_open(&rt));
+            tap(
+                &mut rt,
+                if merged {
+                    "company-more"
+                } else {
+                    "company-add"
+                },
+            );
+            assert!(company_form_open(&rt));
+            assert!(rt.state.companies.notes.text.is_empty());
+            let store = &rt.state.tasks.store;
+            for org in store.orgs_snapshot().unwrap().orgs.values() {
+                assert!(org.data.notes.is_empty());
+            }
+        }
+    }
+
+    /// The company list of an app that can close and has an update ready.
+    fn closable_companies_page() -> rune::Runtime<State> {
+        crate::ui::window::reset_close_accepted();
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(true);
+        let mut rt = companies_page();
+        rt.poll = Some(crate::ui::poll);
+        rt.update(|s, _| s.updates.status.phase = sidenote::updates::Phase::Ready);
+        assert_eq!(rt.state.install_blocker(), None);
+        rt
+    }
+
+    /// Leaves unsaved notes in the form of the company behind `row`.
+    fn type_company_notes(rt: &mut rune::Runtime<State>, row: &str, text: &str) {
+        tap(rt, row);
+        tap(rt, "company-more");
+        type_into(rt, "company-notes", text);
+    }
+
+    fn ask_to_close(rt: &mut rune::Runtime<State>) {
+        rt.update(|s, tx| {
+            crate::ui::window::request_close(s, tx);
+        });
+        rt.frame(0.2);
+        settle(rt);
+    }
+
+    fn app_closed() -> bool {
+        let closed = crate::ui::window::close_accepted();
+        crate::ui::window::reset_close_accepted();
+        closed
+    }
+
+    fn element_shown(rt: &rune::Runtime<State>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn company_prompt(rt: &rune::Runtime<State>) -> bool {
+        element_shown(rt, "company-close-dialog")
+    }
+
+    #[test]
+    fn closing_the_app_asks_about_the_company_form_on_screen() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = closable_companies_page();
+        type_company_notes(&mut rt, COMPANY, "Call on Monday");
+
+        for escape in [false, true] {
+            ask_to_close(&mut rt);
+            assert!(company_prompt(&rt));
+            if escape {
+                rt.key(Key::Escape.into());
+                settle(&mut rt);
+            } else {
+                tap(&mut rt, "company-close-keep");
+            }
+            assert!(!company_prompt(&rt));
+            assert!(!app_closed());
+            assert!(rt.state.tasks.closing.is_none());
+            assert!(company_form_open(&rt));
+            assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+        }
+
+        ask_to_close(&mut rt);
+        tap(&mut rt, "company-close-discard");
+        assert!(app_closed());
+        assert!(!company_form_open(&rt));
+        assert!(rt.state.orgs.orgs["northwind-co"].data.notes.is_empty());
+    }
+
+    #[test]
+    fn closing_the_app_shows_and_asks_about_every_kept_company_form() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = closable_companies_page();
+        type_company_notes(&mut rt, COMPANY, "Northwind only");
+        company_list_through_home(&mut rt);
+        type_company_notes(&mut rt, "company-contoso", "Contoso only");
+        company_list_through_home(&mut rt);
+        tap(&mut rt, "company-add");
+        type_into(&mut rt, "company-name", "Fabrikam");
+        rt.update(|s, _| s.go_home());
+        settle(&mut rt);
+
+        ask_to_close(&mut rt);
+        assert!(company_prompt(&rt) && company_form_open(&rt));
+        assert_eq!(rt.state.companies.selected, None);
+        assert_eq!(rt.state.companies.name.text, "Fabrikam");
+        tap(&mut rt, "company-close-discard");
+        assert!(company_prompt(&rt) && company_form_open(&rt));
+        assert_eq!(rt.state.companies.selected.as_deref(), Some("contoso"));
+        assert_eq!(rt.state.companies.notes.text, "Contoso only");
+        tap(&mut rt, "company-close-keep");
+        assert!(!company_prompt(&rt));
+        assert!(!app_closed());
+        assert_eq!(rt.state.companies.notes.text, "Contoso only");
+
+        ask_to_close(&mut rt);
+        assert_eq!(rt.state.companies.selected.as_deref(), Some("contoso"));
+        tap(&mut rt, "company-close-discard");
+        assert!(company_prompt(&rt) && company_form_open(&rt));
+        assert_eq!(rt.state.companies.selected.as_deref(), Some("northwind-co"));
+        assert_eq!(rt.state.companies.notes.text, "Northwind only");
+        tap(&mut rt, "company-close-discard");
+        assert!(app_closed());
+        assert_eq!(rt.state.orgs.orgs.len(), 2);
+    }
+
+    #[test]
+    fn unchanged_cancelled_and_saved_company_forms_do_not_hold_up_a_close() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = closable_companies_page();
+        tap(&mut rt, "company-add");
+        ask_to_close(&mut rt);
+        assert!(app_closed());
+
+        type_into(&mut rt, "company-name", "Fabrikam");
+        tap(&mut rt, "company-cancel");
+        ask_to_close(&mut rt);
+        assert!(app_closed());
+
+        type_company_notes(&mut rt, COMPANY, "Call on Monday");
+        tap(&mut rt, "company-save");
+        finish_company_save(&mut rt);
+        ask_to_close(&mut rt);
+        assert!(app_closed());
+        assert!(!company_prompt(&rt));
+    }
+
+    #[test]
+    fn closing_waits_for_a_company_save_and_asks_if_it_fails() {
+        use crate::ui::{Event, edit_worker::Completion};
+        for fails in [false, true] {
+            let _scoped = crate::test_paths::scoped();
+            let mut rt = closable_companies_page();
+            type_company_notes(&mut rt, COMPANY, "Call on Monday");
+            rt.poll = None;
+            tap(&mut rt, "company-save");
+            assert!(rt.state.edit_busy);
+            ask_to_close(&mut rt);
+            assert!(!company_prompt(&rt));
+            assert!(!app_closed());
+
+            if fails {
+                rt.update(|s, _| {
+                    while s.edit_busy {
+                        let wait = std::time::Duration::from_secs(5);
+                        let event = match s.events_rx.recv_timeout(wait).unwrap() {
+                            Event::Edited(_) => {
+                                Event::Edited(Completion::Org(Err("Could not save.".into())))
+                            }
+                            other => other,
+                        };
+                        s.apply_event(event);
+                    }
+                });
+            } else {
+                finish_company_save(&mut rt);
+            }
+            rt.poll = Some(crate::ui::poll);
+            rt.frame(0.2);
+            settle(&mut rt);
+            assert_eq!(app_closed(), !fails);
+            assert_eq!(company_prompt(&rt), fails);
+            assert_eq!(company_form_open(&rt), fails);
+            if fails {
+                assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+            }
+        }
+    }
+
+    #[test]
+    fn installing_asks_about_company_text_and_an_automatic_install_waits() {
+        use std::{sync::mpsc, time::Duration};
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = closable_companies_page();
+        type_company_notes(&mut rt, COMPANY, "Call on Monday");
+        rt.update(|s, _| s.go_home());
+        settle(&mut rt);
+
+        let (answer, admitted) = mpsc::channel();
+        rt.update(|s, _| s.apply_event(crate::ui::Event::InstallAsked(answer)));
+        settle(&mut rt);
+        assert_eq!(admitted.try_recv(), Ok(false));
+        assert!(!company_prompt(&rt));
+        assert!(rt.state.page() == crate::ui::nav::Page::Home);
+
+        for discard in [false, true] {
+            let (started, installer) = mpsc::channel();
+            rt.update(|s, _| {
+                let _ = s.install_update_with(move |_| {
+                    let _ = started.send(());
+                    Err("Stand-in installer".into())
+                });
+            });
+            settle(&mut rt);
+            assert!(company_prompt(&rt) && company_form_open(&rt));
+            assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+            assert_eq!(installer.try_recv(), Err(mpsc::TryRecvError::Empty));
+            assert!(!rt.state.updates.applying);
+            let key = if discard {
+                "company-close-discard"
+            } else {
+                "company-close-keep"
+            };
+            tap(&mut rt, key);
+            let ran = installer.recv_timeout(Duration::from_secs(5));
+            if discard {
+                assert_eq!(ran, Ok(()));
+            } else {
+                assert_eq!(ran, Err(mpsc::RecvTimeoutError::Disconnected));
+                assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+            }
+        }
+        assert!(!app_closed());
+    }
+
+    #[test]
+    fn the_company_form_cannot_be_typed_in_while_an_update_installs() {
+        let _scoped = crate::test_paths::scoped();
+        let mut rt = closable_companies_page();
+        type_company_notes(&mut rt, COMPANY, "Call on Monday");
+        rt.update(|s, _| s.updates.applying = true);
+        for key in ["company-name", "company-notes", "company-aliases"] {
+            tap(&mut rt, key);
+            rt.paste("later");
+            settle(&mut rt);
+        }
+        assert_eq!(rt.state.companies.name.text, "Northwind Co");
+        assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+        assert!(rt.state.companies.aliases.text.is_empty());
+    }
+
+    #[test]
+    fn text_for_a_deleted_or_merged_company_does_not_block_closing() {
+        let _scoped = crate::test_paths::scoped();
+        for merged in [true, false] {
+            let mut rt = closable_companies_page();
+            let gone = if merged { "northwind-co" } else { "contoso" };
+            type_company_notes(&mut rt, &format!("company-{gone}"), "Old company");
+            rt.update(|s, _| s.go_home());
+            settle(&mut rt);
+            rt.update(|s, _| {
+                let store = &s.tasks.store;
+                if merged {
+                    store.merge_orgs(gone, "contoso").unwrap();
+                } else {
+                    store.update_org(gone, |org| org.archived = true).unwrap();
+                }
+                s.orgs = store.orgs_snapshot().unwrap();
+            });
+            ask_to_close(&mut rt);
+            assert!(app_closed(), "{merged}");
+            assert!(!company_prompt(&rt));
+        }
+    }
+
+    #[test]
+    fn closing_can_be_answered_after_a_read_error_or_with_people_off() {
+        let _scoped = crate::test_paths::scoped();
+        for people in [true, false] {
+            let mut rt = closable_companies_page();
+            type_company_notes(&mut rt, COMPANY, "Call on Monday");
+            rt.update(|s, _| {
+                s.go_home();
+                s.config.features.people = people;
+                s.companies.org_read_error = true;
+            });
+            settle(&mut rt);
+            for answer in ["company-close-keep", "company-close-discard"] {
+                ask_to_close(&mut rt);
+                assert!(company_prompt(&rt), "{people} {answer}");
+                assert_eq!(company_form_open(&rt), people);
+                tap(&mut rt, answer);
+                assert!(!company_prompt(&rt), "{people} {answer}");
+                assert_eq!(app_closed(), answer == "company-close-discard");
+            }
+        }
+    }
+
+    #[test]
+    fn closing_asks_about_notes_a_company_and_a_new_task_one_at_a_time() {
+        use crate::ui::{meeting::personal::Editor, tasks::Panel};
+        let _scoped = crate::test_paths::scoped();
+        let folder = tempfile::tempdir().unwrap();
+        let mut rt = closable_companies_page();
+        type_company_notes(&mut rt, COMPANY, "Call on Monday");
+        let path = folder.path().to_path_buf();
+        rt.update(|s, _| {
+            s.config.features.tasks = true;
+            s.personal = Editor::unsaved_for_test(path, "Ask Northwind");
+            s.open_add();
+            s.tasks.inputs.title = rune::TextEdit::new("Call Contoso");
+        });
+        settle(&mut rt);
+
+        ask_to_close(&mut rt);
+        assert!(element_shown(&rt, "personal-discard"));
+        assert!(!company_prompt(&rt));
+        tap(&mut rt, "personal-discard");
+        assert!(company_prompt(&rt));
+        assert!(!element_shown(&rt, "add-close-dialog"));
+        tap(&mut rt, "company-close-keep");
+        assert!(!app_closed());
+        assert_eq!(rt.state.companies.notes.text, "Call on Monday");
+        assert_eq!(rt.state.tasks.panel, Some(Panel::Add));
+
+        ask_to_close(&mut rt);
+        tap(&mut rt, "company-close-discard");
+        assert!(!company_prompt(&rt));
+        assert!(element_shown(&rt, "add-close-dialog"));
+        assert!(!app_closed());
+        tap(&mut rt, "add-close-keep");
+        assert!(!app_closed());
+        assert_eq!(rt.state.tasks.inputs.title.text, "Call Contoso");
+        ask_to_close(&mut rt);
+        tap(&mut rt, "add-close-discard");
+        assert!(app_closed());
+    }
+
+    #[test]
+    fn settings_back_returns_to_projects_an_open_project_and_chats() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::{nav::Page, project_workspace::ProjectTab};
+        let mut state = home_state(solo_meeting());
+        state.config.features.projects = true;
+        state.tasks.projects = state.tasks.store.add_project("Northwind").unwrap();
+        state.areas.catalog = state.tasks.projects.area_catalog().unwrap();
+        let id = core::areas::project_id("Northwind");
+        state.open_project_detail(Some(id.clone()));
+        let mut rt = render_home(state, 1320.0);
+        settle(&mut rt);
+        tap(&mut rt, "project-tab-decisions");
+        settings_and_back(&mut rt);
+        assert!(rt.state.page() == Page::ProjectDetail);
+        assert_eq!(rt.state.hub.project_id.as_ref(), Some(&id));
+        assert_eq!(rt.state.project_workspace.tab, ProjectTab::Decisions);
+
+        rt.update(|s, _| s.open_projects());
+        settle(&mut rt);
+        settings_and_back(&mut rt);
+        assert!(rt.state.page() == Page::Projects);
+
+        rt.update(|s, _| s.open_chats(None));
+        settle(&mut rt);
+        settings_and_back(&mut rt);
+        assert!(rt.state.page() == Page::Chats);
+    }
+
+    #[test]
+    fn project_meeting_back_restores_each_tab_and_respects_disabled_projects() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::{nav::Page, project_workspace::ProjectTab};
+        let mut state = home_state(solo_meeting());
+        state.config.features.projects = true;
+        let name = "Invented orchard";
+        state.tasks.projects = state.tasks.store.add_project(name).unwrap();
+        state.areas.catalog = state.tasks.projects.area_catalog().unwrap();
+        let id = core::areas::project_id(name);
+        state
+            .nav
+            .meeting_project
+            .insert(state.meetings[0].id.clone(), name.into());
+        state.meetings[0]
+            .summary
+            .to_settle
+            .push(serde_json::from_value(serde_json::json!({"question":"Pick a date?"})).unwrap());
+        state.open_project_detail(Some(id.clone()));
+        let mut rt = render_home(state, 1320.0);
+        for (tab, row) in [
+            (ProjectTab::Meetings, "project-meeting-1793955600000-1"),
+            (ProjectTab::Decisions, "project-open-0"),
+        ] {
+            rt.update(|s, _| s.project_workspace.tab = tab);
+            settle(&mut rt);
+            tap(&mut rt, row);
+            tap(&mut rt, "meeting-back");
+            assert!(rt.state.page() == Page::ProjectDetail);
+            assert_eq!(rt.state.hub.project_id.as_ref(), Some(&id));
+            assert_eq!(rt.state.project_workspace.tab, tab);
+        }
+        tap(&mut rt, "project-open-0");
+        rt.update(|s, _| s.config.features.projects = false);
+        tap(&mut rt, "meeting-back");
+        assert!(rt.state.page() == Page::Meetings);
+    }
+
+    #[test]
+    fn ask_draft_survives_meetings_companies_and_back_navigation() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::{ask_settings::QuestionOwner, nav::Page, project_workspace::ProjectTab};
+        let assert_valid_caret = |edit: &rune::TextEdit| {
+            assert!(edit.anchor <= edit.text.len());
+            assert!(edit.focus <= edit.text.len());
+            assert!(edit.text.is_char_boundary(edit.anchor));
+            assert!(edit.text.is_char_boundary(edit.focus));
+            let (start, end) = edit.range();
+            assert!(start <= end && end <= edit.text.len());
+            assert!(edit.text.is_char_boundary(start));
+            assert!(edit.text.is_char_boundary(end));
+        };
+
+        let mut state = home_state(trio_meetings());
+        state.config.features.projects = true;
+        state.config.features.people = true;
+        state.config.features.daily_check = true;
+        state.config.features.memory = true;
+        let now = chrono::Local::now();
+        state.meetings[0].started = Some(now);
+        let first_id = state.meetings[0].id.clone();
+        let second_id = state.meetings[1].id.clone();
+
+        state.tasks.projects = state.tasks.store.add_project("Northwind").unwrap();
+        state.tasks.projects = state.tasks.store.add_project("Contoso").unwrap();
+        state.areas.catalog = state.tasks.projects.area_catalog().unwrap();
+        let northwind = core::areas::project_id("Northwind");
+        let contoso = core::areas::project_id("Contoso");
+        state
+            .nav
+            .meeting_project
+            .insert(first_id.clone(), "Northwind".into());
+        state
+            .tasks
+            .store
+            .update_org("northwind-co", |org| org.name = "Northwind Co".into())
+            .unwrap();
+        state.orgs = state.tasks.store.orgs_snapshot().unwrap();
+
+        state.go_home();
+        let mut rt = render_home(state, 1320.0);
+        settle(&mut rt);
+
+        let shared_draft = "Northwind \u{2014} open risks?";
+        rt.update(|s, _| {
+            s.question = rune::TextEdit::new(shared_draft);
+            s.question.set_selection(0, "Northwind".len());
+        });
+        let home_row = format!("home-today-{first_id}");
+        tap(&mut rt, &home_row);
+        assert_eq!(rt.state.selected.as_deref(), Some(first_id.as_str()));
+        assert!(rt.state.question.text.is_empty());
+        assert_valid_caret(&rt.state.question);
+
+        let first_draft = "First meeting question";
+        rt.update(|s, _| s.question = rune::TextEdit::new(first_draft));
+
+        tap(&mut rt, "meeting-back");
+        assert!(rt.state.page() == Page::Home);
+        assert_eq!(rt.state.question.text, shared_draft);
+        assert_valid_caret(&rt.state.question);
+
+        rt.update(|s, tx| s.select(&first_id, tx));
+        assert_eq!(rt.state.question.text, first_draft);
+        assert_valid_caret(&rt.state.question);
+        rt.update(|s, tx| {
+            s.question.set_selection(0, "First".len());
+            s.select(&first_id, tx);
+        });
+        assert_eq!(rt.state.question.text, first_draft);
+        assert_eq!(rt.state.question.range(), (0, "First".len()));
+
+        let second_draft = "Second meeting \u{2014} budget?";
+        rt.update(|s, tx| s.select(&second_id, tx));
+        assert!(rt.state.question.text.is_empty());
+        rt.update(|s, _| {
+            s.question = rune::TextEdit::new(second_draft);
+            s.question.set_selection(0, second_draft.len());
+        });
+        rt.update(|s, tx| s.select(&first_id, tx));
+        assert_eq!(rt.state.question.text, first_draft);
+        assert_valid_caret(&rt.state.question);
+        rt.update(|s, tx| s.select(&second_id, tx));
+        assert_eq!(rt.state.question.text, second_draft);
+        assert_valid_caret(&rt.state.question);
+
+        rt.update(|s, _| {
+            s.open_project_detail(Some(northwind.clone()));
+            s.project_workspace.tab = ProjectTab::Meetings;
+        });
+        settle(&mut rt);
+        assert_eq!(rt.state.question.text, shared_draft);
+        rt.update(|s, _| s.open_project_detail(Some(contoso.clone())));
+        assert_eq!(rt.state.question.text, shared_draft);
+        rt.update(|s, _| {
+            s.open_project_detail(Some(northwind.clone()));
+            s.project_workspace.tab = ProjectTab::Meetings;
+        });
+        settle(&mut rt);
+        let project_row = format!("project-meeting-{first_id}");
+        tap(&mut rt, &project_row);
+        assert_eq!(rt.state.selected.as_deref(), Some(first_id.as_str()));
+        assert_eq!(rt.state.question.text, first_draft);
+        assert_valid_caret(&rt.state.question);
+        tap(&mut rt, "meeting-back");
+        assert!(rt.state.page() == Page::ProjectDetail);
+        assert_eq!(rt.state.hub.project_id.as_ref(), Some(&northwind));
+        assert_eq!(rt.state.question.text, shared_draft);
+        assert_valid_caret(&rt.state.question);
+
+        let company_draft = "Company renewal terms?";
+        rt.update(|s, tx| s.select(&first_id, tx));
+        assert_eq!(rt.state.question.text, first_draft);
+        rt.update(|s, _| s.open_company(Some("northwind-co".into())));
+        assert!(rt.state.companies.open);
+        assert_eq!(rt.state.companies.selected.as_deref(), Some("northwind-co"));
+        assert!(rt.state.question.text.is_empty());
+        rt.update(|s, _| s.question = rune::TextEdit::new(company_draft));
+        rt.update(|s, tx| s.select(&first_id, tx));
+        assert_eq!(rt.state.question.text, first_draft);
+        assert_valid_caret(&rt.state.question);
+        rt.update(|s, _| s.open_company(Some("northwind-co".into())));
+        assert_eq!(rt.state.question.text, company_draft);
+        assert_valid_caret(&rt.state.question);
+
+        rt.update(|s, _| {
+            s.question = rune::TextEdit::new("   ");
+            s.go_home();
+        });
+        assert_eq!(rt.state.question.text, shared_draft);
+        assert!(
+            !rt.state
+                .ask_settings
+                .question_drafts
+                .contains_key(&QuestionOwner::Company("northwind-co".into()))
+        );
+    }
+
+    #[test]
+    fn sending_in_a_meeting_clears_only_that_meetings_ask_draft() {
+        let _scoped = crate::test_paths::scoped();
+        use crate::ui::ask_settings::QuestionOwner;
+
+        let mut state = home_state(trio_meetings());
+        let first_id = state.meetings[0].id.clone();
+        let second_id = state.meetings[1].id.clone();
+        let mut local = core::provider::Settings::local();
+        local.enabled = true;
+        local.base_url = "http://127.0.0.1:1/v1".into();
+        state.ask_settings.connection.settings = local;
+
+        state.go_home();
+        state.question = rune::TextEdit::new("Home follow-up");
+        let mut tx = rune::Tx::default();
+        state.select(&first_id, &mut tx);
+        state.question = rune::TextEdit::new("First meeting send");
+        state.select(&second_id, &mut tx);
+        state.question = rune::TextEdit::new("Second meeting draft");
+
+        state.select(&first_id, &mut tx);
+        assert_eq!(state.question.text, "First meeting send");
+        assert_eq!(state.ask_key(), first_id);
+        state.send("First meeting send");
+        assert!(state.question.text.is_empty());
+        assert!(
+            !state
+                .ask_settings
+                .question_drafts
+                .contains_key(&QuestionOwner::Meeting(first_id.clone()))
+        );
+        if let Some(run) = state.asks.remove(&first_id) {
+            run.cancel.stop();
+        }
+
+        state.go_home();
+        assert_eq!(state.question.text, "Home follow-up");
+        assert_eq!(state.ask_key(), core::ALL_KEY);
+        assert_eq!(
+            state
+                .ask_settings
+                .question_drafts
+                .get(&QuestionOwner::Meeting(second_id))
+                .map(String::as_str),
+            Some("Second meeting draft")
+        );
+    }
+
+    #[test]
     fn back_to_notes_returns_focus_to_the_opening_row() {
         assert_notes_focus_returns(|rt| tap(rt, "meeting-back"));
     }
 
-    #[test]
-    fn wide_row_click_returns_escape_and_enter_to_the_list() {
-        crate::test_paths::isolate();
-        let mut rt = render_home(home_state(trio_meetings()), 1320.0);
-        settle(&mut rt);
-        let target = "meeting-1793955600000-2";
-        tap(&mut rt, target);
-        assert!(rt.presented("notes-inspector").is_some());
-        key(&mut rt, Key::Escape);
-        settle(&mut rt);
-        assert!(rt.presented("notes-inspector").is_none());
-        assert!(rt.state.selected.is_none());
-        tap(&mut rt, target);
-        assert!(rt.presented("notes-inspector").is_some());
-        key(&mut rt, Key::Enter);
-        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-2"));
-        assert!(rt.state.notes_inspector.is_none());
-    }
-
-    #[test]
-    fn note_preview_dismisses_and_tracks_filtered_rows() {
-        crate::test_paths::isolate();
-        let mut rt = render_home(home_state(trio_meetings()), 1320.0);
-        settle(&mut rt);
-        let target = "meeting-1793955600000-1";
-        tap(&mut rt, target);
-        tap(&mut rt, "notes-inspector-close");
-        assert!(rt.presented("notes-inspector").is_none());
-        tap(&mut rt, target);
-        key(&mut rt, Key::Escape);
-        settle(&mut rt);
-        assert!(rt.presented("notes-inspector").is_none());
-        tap(&mut rt, target);
-        tap(&mut rt, "meetings-view-with-tasks");
-        assert!(rt.state.notes_inspector.is_none());
-        assert!(rt.presented("notes-inspector").is_none());
-    }
-
-    #[test]
-    fn phone_note_selection_opens_directly() {
-        crate::test_paths::isolate();
-        let mut rt = render_home(home_state(trio_meetings()), 390.0);
-        tap(&mut rt, "meeting-1793955600000-1");
-        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-1"));
-        assert!(rt.presented("notes-inspector").is_none());
-    }
-
     fn tap(rt: &mut rune::Runtime<State>, key: &str) {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        press_at(rt, x, y);
+    }
+
+    fn press_at(rt: &mut rune::Runtime<State>, x: f32, y: f32) {
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         settle(rt);
+    }
+
+    /// Opens the Filter menu and presses one of its rows.
+    fn pick_filter(rt: &mut rune::Runtime<State>, key: &str) {
+        tap(rt, "meetings-filter");
+        tap(rt, key);
+        assert!(rt.state.more_menu.is_none());
     }
 
     fn settle(rt: &mut rune::Runtime<State>) {
@@ -2771,11 +4142,11 @@ mod tests {
     }
 
     #[test]
-    fn title_row_shows_the_inline_count_and_no_short_tab() {
+    fn title_row_names_the_page_without_a_count_or_short_tab() {
         let elements = title_snapshot(trio_meetings(), "");
         let under = under(&elements);
         assert!(under.iter().any(|e| e.text.as_deref() == Some("Notes")));
-        assert!(under.iter().any(|e| e.text.as_deref() == Some("3")));
+        assert!(under.iter().all(|e| e.text.as_deref() != Some("3")));
         assert!(
             elements
                 .iter()
@@ -2786,13 +4157,6 @@ mod tests {
                 .iter()
                 .all(|e| e.key.as_deref() != Some("filter-short-recordings"))
         );
-    }
-
-    #[test]
-    fn title_count_shows_shown_of_total_when_searched() {
-        let elements = title_snapshot(trio_meetings(), "blueberry");
-        let under = under(&elements);
-        assert!(under.iter().any(|e| e.text.as_deref() == Some("1 of 3")));
     }
 
     #[test]
@@ -2909,51 +4273,57 @@ mod tests {
     }
 
     #[test]
-    fn toolbar_holds_view_tabs_search_and_filter() {
-        let state = home_state(vec![synthetic_meeting(
-            "1793955600000-1",
-            "Invented blueberry standup",
-        )]);
-        let elements = render_home(state, 1334.0).elements();
-        let bar = elements
-            .iter()
-            .find(|e| e.key.as_deref() == Some("meetings-toolbar"))
-            .expect("toolbar row");
-        let prefix = format!("{}/", bar.path);
-        // The search field is persistent (new): it shows while empty and unfocused.
-        for key in [
-            "meetings-view-all",
-            "meetings-view-mine",
-            "meetings-view-with-others",
-            "meetings-view-with-tasks",
-            "meetings-view-with-decisions",
-            "search",
-            "meetings-filter",
-        ] {
-            assert!(
-                elements
+    fn title_row_holds_search_and_filter_above_the_view_control() {
+        for width in [1334.0, 390.0] {
+            let mut rt = render_home(home_state(solo_meeting()), width);
+            settle(&mut rt);
+            let elements = rt.elements();
+            for (bar, keys) in [
+                (
+                    "meetings-title-row",
+                    ["search", "meetings-filter", "meetings-title-more"],
+                ),
+                (
+                    "meetings-toolbar",
+                    [
+                        "meetings-view-all",
+                        "meetings-view-mine",
+                        "meetings-view-with-others",
+                    ],
+                ),
+            ] {
+                let bar = elements
                     .iter()
-                    .filter(|e| e.path.starts_with(&prefix))
-                    .any(|e| e.key.as_deref() == Some(key)),
-                "{key} is in the toolbar"
-            );
+                    .find(|e| e.key.as_deref() == Some(bar))
+                    .unwrap_or_else(|| panic!("missing {bar}"));
+                let prefix = format!("{}/", bar.path);
+                let mut right = bar.rect[0];
+                for key in keys {
+                    let control = elements
+                        .iter()
+                        .find(|e| e.path.starts_with(&prefix) && e.key.as_deref() == Some(key))
+                        .unwrap_or_else(|| panic!("{key} at {width}"));
+                    assert!(control.rect[0] >= right - 0.5, "{key} overlaps at {width}");
+                    right = control.rect[0] + control.rect[2];
+                }
+                assert!(right <= bar.rect[0] + bar.rect[2] + 0.5, "{width}");
+            }
+            for key in ["meetings-view-with-tasks", "meetings-view-with-decisions"] {
+                assert!(rt.find(key).is_none(), "{key} is in the Filter menu");
+            }
+            tap(&mut rt, "meetings-filter");
+            for key in ["meetings-view-with-tasks", "meetings-view-with-decisions"] {
+                assert!(rt.find(key).is_some(), "{key} is in the Filter menu");
+            }
         }
     }
 
     #[test]
     fn toolbar_click_leaves_the_list_keys_live() {
-        let mut state = home_state(vec![
-            synthetic_meeting("1793955600000-1", "Invented blueberry standup"),
-            synthetic_meeting("1793955600000-2", "Invented clover review"),
-        ]);
-        for meeting in &mut state.meetings {
-            meeting.summary.todo.push(core::Todo {
-                task: "Invented follow-up".into(),
-                ..Default::default()
-            });
-        }
-        let mut rt = render_home(state, 1334.0);
-        tap(&mut rt, "meetings-view-with-tasks");
+        crate::test_paths::isolate();
+        let mut rt = render_home(home_state(trio_meetings()), 1334.0);
+        tap(&mut rt, "meetings-view-mine");
+        assert!(rt.state.meetings_view == MeetingsView::Mine);
         key(&mut rt, Key::Down);
         assert_eq!(rt.state.cursor, 1);
         key(&mut rt, Key::Enter);
@@ -2975,22 +4345,34 @@ mod tests {
     }
 
     #[test]
-    fn new_note_fits_and_invokes_ctrl_n_without_a_menu() {
+    fn the_title_bar_holds_the_one_new_note_button() {
+        use super::super::nav::TITLEBAR_NEW_MEETING;
         crate::test_paths::isolate();
         for width in [1320.0, 390.0] {
             let mut rt = render_home(blocked_listener_state(), width);
             settle(&mut rt);
-            let [x, y, w, h] = rt.presented("notes-new").unwrap().0;
-            let [left, top, span, height] = rt.presented("meetings-title-row").unwrap().0;
-            assert!(w > 0.0 && h > 0.0 && x >= left && y >= top);
-            assert!(x + w <= (left + span).min(width) + 0.5 && y + h <= top + height + 0.5);
-            assert!(x + w <= rt.presented("meetings-title-more").unwrap().0[0]);
-            tap(&mut rt, "notes-new");
-            assert!(rt.state.more_menu.is_none());
-            assert!(rt.find("notes-new-actions-menu").is_none());
+            let named = |rt: &rune::Runtime<State>| {
+                rt.elements()
+                    .into_iter()
+                    .filter(|e| e.role == "button")
+                    .filter(|e| {
+                        e.label
+                            .as_deref()
+                            .is_some_and(|label| label.starts_with("New note"))
+                    })
+                    .map(|e| e.key)
+                    .collect::<Vec<_>>()
+            };
             assert_eq!(
-                rt.state.toast.as_ref().map(|(text, _)| text.as_str()),
-                Some("Checking the meeting listener")
+                named(&rt),
+                [Some(TITLEBAR_NEW_MEETING.to_string())],
+                "{width}"
+            );
+            tap(&mut rt, TITLEBAR_NEW_MEETING);
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| { e.text.as_deref() == Some("Checking the meeting listener") })
             );
             assert!(!rt.state.hex_record_busy() && !rt.state.on_live());
         }
@@ -3075,7 +4457,12 @@ mod tests {
         });
         assert!(!rt.state.annotation_record_busy());
         rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
         assert!(rt.find("notice-dismiss").is_some());
+        let [_, strip, _, height] = super::super::widgets::notice_bounds(&rt);
+        let page = rt.presented("list-scroll").unwrap().0[1];
+        assert!((page - strip - height - 12.0).abs() < 0.1);
         assert!(
             rt.elements()
                 .iter()
@@ -3094,20 +4481,10 @@ mod tests {
     }
 
     #[test]
-    fn new_note_reports_the_same_listener_block_as_ctrl_n() {
+    fn ctrl_n_on_notes_reports_the_listener_block() {
         crate::test_paths::isolate();
-        let mut state = home_state(trio_meetings());
-        crate::ui::updates::settings_fixture(&mut state);
-        state.listener_probed(
-            Some(sidenote::updates::ListenerStatus {
-                ready: false,
-                preparing: true,
-                error: None,
-            }),
-            None,
-        );
-        let mut rt = render_home(state, 1320.0);
-        tap(&mut rt, "notes-new");
+        let mut rt = render_home(blocked_listener_state(), 1320.0);
+        chord(&mut rt, 'n', false);
         assert!(rt.state.more_menu.is_none());
         assert_eq!(
             rt.state.toast.as_ref().map(|(text, _)| text.as_str()),
@@ -3117,7 +4494,8 @@ mod tests {
     }
 
     #[test]
-    fn new_note_clears_open_menus_and_reports_block() {
+    fn new_note_closes_an_open_menu_and_reports_the_block() {
+        use super::super::nav::TITLEBAR_NEW_MEETING;
         crate::test_paths::isolate();
         for (trigger, menu) in [
             ("meetings-title-more", TITLE_MENU),
@@ -3127,16 +4505,18 @@ mod tests {
             tap(&mut rt, trigger);
             assert_eq!(rt.state.more_menu.as_deref(), Some(menu));
             assert!(rt.find(&format!("{menu}-menu")).is_some());
-            tap(&mut rt, "notes-new");
-            if rt.state.toast.is_none() {
-                tap(&mut rt, "notes-new");
+            let blocked = |rt: &rune::Runtime<State>| {
+                rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some("Checking the meeting listener"))
+            };
+            tap(&mut rt, TITLEBAR_NEW_MEETING);
+            if !blocked(&rt) {
+                tap(&mut rt, TITLEBAR_NEW_MEETING);
             }
+            assert!(blocked(&rt));
             assert!(rt.state.more_menu.is_none());
             assert!(rt.find(&format!("{menu}-menu")).is_none());
-            assert_eq!(
-                rt.state.toast.as_ref().map(|(text, _)| text.as_str()),
-                Some("Checking the meeting listener")
-            );
             assert!(!rt.state.hex_record_busy() && !rt.state.on_live());
         }
     }
@@ -3278,26 +4658,6 @@ mod tests {
         rt.update(|s, _| s.scan_errors.clear());
         settle(&mut rt);
         assert!(shows(&rt, "No meetings yet"));
-    }
-
-    #[test]
-    fn kept_week_stats_follow_the_list_the_tasks_and_the_day() {
-        let today = chrono::Local::now().date_naive();
-        let mut state = home_state(vec![week_meeting("a", today, Some(30))]);
-        state.tasks.all = vec![week_task("a", 0, false)];
-        state.tasks.items_changed();
-        assert_eq!(this_week_stats(&state, today), (1, 30, 1));
-
-        state.meetings.push(week_meeting("b", today, Some(15)));
-        state.refresh_list();
-        assert_eq!(this_week_stats(&state, today), (2, 45, 1));
-
-        state.tasks.all[0].done = true;
-        state.tasks.items_changed();
-        assert_eq!(this_week_stats(&state, today), (2, 45, 0));
-
-        let later = today + chrono::TimeDelta::days(14);
-        assert_eq!(this_week_stats(&state, later), (0, 0, 0));
     }
 
     fn chord(rt: &mut rune::Runtime<State>, letter: char, shift: bool) {
@@ -3752,7 +5112,7 @@ mod tests {
         tap(&mut rt, "meetings-view-mine");
         assert_eq!(rt.state.row_count(), 2);
         assert!(rt.find("meeting-1793955600000-2").is_none());
-        tap(&mut rt, "meetings-view-with-tasks");
+        pick_filter(&mut rt, "meetings-view-with-tasks");
         assert_eq!(rt.state.row_count(), 1);
         assert!(rt.find("meeting-1793955600000-1").is_some());
         rt.update(|s, _| {
@@ -3761,7 +5121,7 @@ mod tests {
         });
         assert_eq!(rt.state.row_count(), 0);
         settle(&mut rt);
-        tap(&mut rt, "meetings-view-with-tasks");
+        pick_filter(&mut rt, "meetings-view-with-tasks");
         assert!(rt.state.meetings_facet == MeetingsFacet::Any);
         assert_eq!(rt.state.row_count(), 1);
         assert!(rt.find("meeting-1793955600000-3").is_some());
@@ -3770,7 +5130,7 @@ mod tests {
     #[test]
     fn with_empty_view_offers_all_and_go_meetings_resets_the_view() {
         let mut rt = render_home(home_state(solo_meeting()), 1334.0);
-        tap(&mut rt, "meetings-view-with-decisions");
+        pick_filter(&mut rt, "meetings-view-with-decisions");
         let elements = rt.elements();
         assert!(
             elements
@@ -3786,7 +5146,7 @@ mod tests {
         tap(&mut rt, "meetings-view-reset");
         assert!(rt.state.meetings_view == MeetingsView::All);
         assert_eq!(rt.state.row_count(), 1, "the button brings the row back");
-        tap(&mut rt, "meetings-view-with-decisions");
+        pick_filter(&mut rt, "meetings-view-with-decisions");
         tap(&mut rt, "meetings-view-mine");
         rt.update(|s, _| s.go_meetings());
         assert!(rt.state.meetings_facet == MeetingsFacet::Any);
@@ -3887,7 +5247,7 @@ mod tests {
             ..Default::default()
         });
         let mut rt = render_home(state, 1334.0);
-        tap(&mut rt, "meetings-view-with-tasks");
+        pick_filter(&mut rt, "meetings-view-with-tasks");
         let elements = rt.elements();
         assert!(
             elements
@@ -3924,7 +5284,7 @@ mod tests {
             }],
         });
         let mut rt = render_home(state, 1334.0);
-        tap(&mut rt, "meetings-view-with-decisions");
+        pick_filter(&mut rt, "meetings-view-with-decisions");
         let elements = rt.elements();
         assert!(
             elements
@@ -3978,6 +5338,12 @@ mod tests {
     #[test]
     fn home_last_row_scrolls_clear_of_ask() {
         crate::test_paths::isolate();
+        for width in [390.0, 1280.0, 1440.0, 1650.0] {
+            assert_last_row_geometry(width);
+        }
+    }
+
+    fn assert_last_row_geometry(width: f32) {
         let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
         state.go_meetings(); // Startup moved from Meetings to Home; exercise the Meetings list here.
@@ -3993,11 +5359,23 @@ mod tests {
             .collect();
         state.refresh_list();
         let last = state.groups.last().unwrap().items.last().unwrap().index;
-        let last_key = format!("meeting-{}", state.meetings[last].id);
+        let id = &state.meetings[last].id;
+        let last_key = format!("meeting-{id}");
+        let row_key = format!("meeting-row-{id}");
+        let more_key = format!("more-row-{id}-button");
+        let project = "Invented lighthouse research and navigation workshop";
+        state.config.features.projects = true;
+        state.areas.meeting_projects.insert(
+            id.clone(),
+            super::super::project::MeetingProject {
+                name: Some(project.into()),
+                confirmed: true,
+            },
+        );
         let mut rt = rune::Runtime::new(
             state,
             super::super::view,
-            (390.0, 900.0),
+            (width, 900.0),
             rune::Env::default(),
         );
         rt.frame(0.0);
@@ -4016,6 +5394,20 @@ mod tests {
         let [_, list_top, _, list_height] = rect("list-scroll");
         let [_, ask_top, _, _] = rect("ask-overlay");
         let [_, last_top, _, last_height] = rect(&last_key);
+        let [_, row_top, _, row_height] = rect(&row_key);
+        assert!(
+            row_top >= list_top && row_top + row_height <= ask_top + 1.0,
+            "row at {width}"
+        );
+        let name = elements
+            .iter()
+            .find(|e| e.text.as_deref() == Some(project))
+            .expect("project name")
+            .rect;
+        assert!(
+            name[2] > 0.0 && name[0] + name[2] <= rect(&more_key)[0],
+            "project at {width}"
+        );
         assert!(
             (list_top + list_height - (pane_top + pane_height)).abs() <= 1.0,
             "list-scroll extends to the bottom behind the floating Ask bar"
@@ -4324,8 +5716,8 @@ mod tests {
         assert_eq!(picture_count_label(1), "1 picture");
         assert_eq!(picture_count_label(4), "4 pictures");
         let p = super::super::theme::palette(false);
-        assert!(picture_count(0, p).is_none());
-        assert!(picture_count(1, p).is_some());
+        assert!(picture_count(picture_text(0).as_ref(), p).is_none());
+        assert!(picture_count(picture_text(1).as_ref(), p).is_some());
 
         let mut state = mixed_state();
         for row in &mut state.note_catalog.rows {
@@ -4355,6 +5747,45 @@ mod tests {
     }
 
     #[test]
+    fn meeting_and_annotation_rows_share_the_picture_column() {
+        crate::test_paths::isolate();
+        let root = tempfile::tempdir().unwrap();
+        let mut state = mixed_state();
+        for row in &mut state.note_catalog.rows {
+            if row.id.starts_with("notebook:") {
+                row.steps = Some(1);
+            }
+        }
+        let links = core::note_pictures::NotePicturesStore::new(root.path().to_path_buf());
+        links
+            .link("cap-1", &core::note_catalog::meeting_id("m-1"))
+            .unwrap();
+        state.set_note_pictures_for_test(links.load().unwrap());
+        state.refresh_list();
+        let mut rt = render_home(state, 1280.0);
+        settle(&mut rt);
+        let elements = rt.elements();
+        let left = |row: &str| {
+            let row = elements
+                .iter()
+                .find(|e| e.key.as_deref().is_some_and(|key| key.starts_with(row)))
+                .unwrap_or_else(|| panic!("missing {row}"));
+            let prefix = format!("{}/", row.path);
+            elements
+                .iter()
+                .filter(|e| e.path.starts_with(&prefix))
+                .find(|e| {
+                    e.label.as_deref().is_some_and(|label| {
+                        label.ends_with(" picture") || label.ends_with(" pictures")
+                    })
+                })
+                .expect("picture count")
+                .rect[0]
+        };
+        assert_eq!(left("meeting-row-m-1"), left("note-row-notebook:"));
+    }
+
+    #[test]
     fn partial_catalog_failure_keeps_rows_and_shows_notice() {
         crate::test_paths::isolate();
         let mut state = mixed_state();
@@ -4364,6 +5795,58 @@ mod tests {
         settle(&mut rt);
         assert!(rt.find("note-capture:cap-1").is_some());
         assert!(rt.find("refresh-notice").is_some());
+    }
+
+    #[test]
+    fn scrolling_and_hover_keep_the_ask_pill_and_build_only_the_window() {
+        crate::test_paths::isolate();
+        for width in [390.0, 1280.0] {
+            let meetings = (0..600)
+                .map(|i| synthetic_meeting(&format!("mint-{i}"), "Mint workshop"))
+                .collect();
+            let mut rt = render_home(home_state(meetings), width);
+            settle(&mut rt);
+            let ask = rt.presented("ask-pill").unwrap().0;
+            let revision = rt.state.list_rev;
+            let (x, y) = rt.find("meeting-mint-0").unwrap();
+            rt.pointer_move(x, y);
+            rt.frame(0.016);
+            assert_eq!(rt.state.hovered_meeting.as_deref(), Some("mint-0"));
+            assert_eq!(rt.presented("ask-pill").unwrap().0, ask);
+            ROW_BUILDS.with(|count| count.set(0));
+            rt.update(|_, tx| tx.scroll_to_instant("list-scroll", 0.0, 9000.0));
+            rt.frame(0.016);
+            assert!(scroll_y(&rt, "list-scroll") > 0.0);
+            assert_eq!(rt.presented("ask-pill").unwrap().0, ask);
+            assert_eq!(rt.state.list_rev, revision);
+            let built = ROW_BUILDS.with(|count| count.get());
+            assert!((1..300).contains(&built), "{built} builds at {width}");
+        }
+    }
+
+    #[test]
+    fn row_status_changes_only_when_the_session_snapshot_arrives() {
+        let _scoped = crate::test_paths::scoped();
+        let id = "1793955600000-1";
+        let mut state = home_state(vec![synthetic_meeting(id, "Mint workshop")]);
+        state.ai_notes.jobs.insert(
+            id.into(),
+            serde_json::from_str(r#"{"state":"running"}"#).unwrap(),
+        );
+        core::meeting_parts::Meeting::begin(&state.store.root, id, 1_793_955_600_000).unwrap();
+        let mut rt = render_home(state, 1280.0);
+        let running = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.text.as_deref() == Some("Writing the summary now."))
+        };
+        assert!(running(&rt));
+        rt.update(|s, _| {
+            s.pending_sessions =
+                super::super::notes_status::pending_sessions(&s.store.root).unwrap();
+        });
+        settle(&mut rt);
+        assert!(!running(&rt));
     }
 
     #[test]
@@ -4713,5 +6196,312 @@ mod tests {
         assert!(rt.scroll_offset_f64("list-scroll").unwrap().1 > 0.0);
         assert!(line[1] >= view[1] - 0.5 && line[1] + line[3] <= view[1] + view[3] + 0.5);
         set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
+    }
+
+    #[test]
+    fn notes_list_stays_inside_home_and_clears_ask_at_1320_and_360() {
+        for width in [1320.0, 360.0] {
+            for dark in [false, true] {
+                let _scoped = crate::test_paths::scoped();
+                let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+                let mut state = home_state(trio_meetings());
+                crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+                super::super::scene_agents(&mut state, &["codex"]);
+                let mut rt = rune::Runtime::with_text(
+                    state,
+                    super::super::view,
+                    (width, 900.0),
+                    rune::Env::new(dark, 1.0),
+                    rune::text::TextSystem::new(
+                        super::super::theme::fonts(),
+                        (super::super::theme::SANS, "Inter Variable"),
+                    ),
+                );
+                settle(&mut rt);
+                let warnings = rt.overflow_warnings();
+                assert!(
+                    warnings.is_empty(),
+                    "width {width} dark={dark}: {warnings:?}"
+                );
+                let list_key = format!("meetings-list-{}", filter_version(&rt.state));
+                let home = rt.presented("home").expect("home").0;
+                let list = rt.presented(&list_key).expect("meetings-list").0;
+                assert!(
+                    list[0] >= home[0]
+                        && list[1] >= home[1]
+                        && list[0] + list[2] <= home[0] + home[2]
+                        && list[1] + list[3] <= home[1] + home[3] + 0.01,
+                    "width {width} dark={dark}: list {list:?} escapes home {home:?}"
+                );
+                let frame = rt.presented("page-frame").expect("page-frame").0;
+                let title = rt.presented("meetings-title-row").expect("title").0;
+                let gutter = if width > 780.0 {
+                    crate::ui::kit::tokens::Size::PAGE_GUTTER
+                } else {
+                    16.0
+                };
+                let outset = crate::ui::kit::tokens::Space::X10;
+                assert!((title[0] - (frame[0] + gutter)).abs() < 0.01);
+                assert!((list[0] - (frame[0] + gutter - outset)).abs() < 0.01);
+                assert!((list[2] - (title[2] + 2.0 * outset)).abs() < 0.01);
+                let last = rt.state.groups.last().unwrap().items.last().unwrap().index;
+                let row_key = format!("meeting-row-{}", rt.state.meetings[last].id);
+                let target = format!("meeting-{}", rt.state.meetings[last].id);
+                for (height, expect_scroll) in [(900.0, false), (360.0, true)] {
+                    rt.set_viewport((width, height), 1.0);
+                    settle(&mut rt);
+                    rt.update(|_, tx| tx.scroll_to_y("list-scroll", 10_000.0));
+                    rt.frame(0.016);
+                    let (x, y) = rt.find(&target).expect("last meeting");
+                    rt.pointer_move(x, y);
+                    rt.frame(0.2);
+                    settle(&mut rt);
+                    assert_eq!(
+                        rt.state.hovered_meeting.as_ref(),
+                        Some(&rt.state.meetings[last].id)
+                    );
+                    let warnings = rt.overflow_warnings();
+                    assert!(
+                        warnings.is_empty(),
+                        "{width}x{height} dark={dark}: {warnings:?}"
+                    );
+                    let elements = rt.elements();
+                    let rect = |key: &str| {
+                        elements
+                            .iter()
+                            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                            .unwrap_or_else(|| panic!("missing {key}"))
+                            .rect
+                    };
+                    let scroll = rect("list-scroll");
+                    let ask = rect("ask-overlay");
+                    let row = rect(&row_key);
+                    let list = rect(&list_key);
+                    let rows = rect("meetings-rows");
+                    assert_eq!(rows, list);
+                    let hit = elements
+                        .iter()
+                        .find(|e| !e.exiting && e.key.as_deref() == Some(target.as_str()))
+                        .unwrap();
+                    let top = hit.path.rsplit_once('/').unwrap().0;
+                    let path = top.rsplit_once('/').unwrap().0;
+                    let card = elements
+                        .iter()
+                        .find(|e| !e.exiting && e.path == path)
+                        .unwrap();
+                    assert_eq!(card.fill, super::super::theme::palette(dark).card);
+                    assert_eq!(card.rect, row);
+                    assert_eq!((row[0], row[2]), (list[0], list[2]));
+                    assert!(row[1] >= list[1] && row[1] + row[3] <= list[1] + list[3] + 0.01);
+                    assert!(row[0] >= scroll[0] && row[0] + row[2] <= scroll[0] + scroll[2]);
+                    if expect_scroll {
+                        assert!(
+                            rt.scroll_offset_f64("list-scroll").unwrap().1 > 0.0,
+                            "width {width} height {height} dark={dark}: expected scroll"
+                        );
+                    }
+                    assert!(
+                        row[1] >= scroll[1] && row[1] + row[3] <= ask[1] + 1.0,
+                        "width {width} height {height} dark={dark}: row {row:?}, ask {ask:?}, scroll {scroll:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn search_snippet_flattens_line_breaks_and_keeps_match_ranges() {
+        for raw in ["Call\nthe\nsupplier", "Call\r\nthe\r\nsupplier"] {
+            let hit = SearchHit {
+                meeting_id: "synthetic".into(),
+                source: SearchSource::Summary,
+                snippet: core::make_snippet(raw, "supplier"),
+            };
+            let (flat_text, ranges) = flat_ranges(&hit.snippet.text, &hit.snippet.matches);
+            assert_eq!(flat_text, "Call the supplier");
+            assert_eq!(ranges.len(), 1);
+            assert_eq!(&flat_text[ranges[0].clone()], "supplier");
+            let mut rt = rune::Runtime::with_text(
+                hit,
+                |hit, _| snippet(hit, super::super::theme::palette(false)),
+                (520.0, 120.0),
+                rune::Env::default(),
+                rune::text::TextSystem::new(
+                    crate::ui::theme::fonts(),
+                    (crate::ui::theme::SANS, "Inter Variable"),
+                ),
+            );
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let shown = elements
+                .iter()
+                .find(|e| e.text.as_deref() == Some("Call the supplier"))
+                .expect("flattened snippet text");
+            assert!(shown.rect[3] <= roles::SMALL.lh + 1.0, "{:?}", shown.rect);
+            assert_eq!(rt.state.snippet.text, raw);
+        }
+    }
+
+    #[test]
+    fn search_snippet_flattens_phrases_across_whitespace_and_unicode() {
+        for (raw, query, expected_flat, expected_highlight) in [
+            (
+                "Pack\nthe\nred\nbox\ntoday",
+                "  the   red\tbox  ",
+                "Pack the red box today",
+                "the red box",
+            ),
+            (
+                "Pack\r\nthe\r\nred\r\nbox\r\ntoday",
+                "the red box",
+                "Pack the red box today",
+                "the red box",
+            ),
+            (
+                "Northwind\t\u{130}stanbul\r\nworkshop  room",
+                "i\u{307}stanbul  workshop",
+                "Northwind \u{130}stanbul workshop room",
+                "\u{130}stanbul workshop",
+            ),
+        ] {
+            let snippet = core::make_snippet(raw, query);
+            let (flat_text, ranges) = flat_ranges(&snippet.text, &snippet.matches);
+            assert_eq!(flat_text, expected_flat, "{query:?}");
+            assert_eq!(ranges.len(), 1, "{query:?}");
+            assert_eq!(
+                flat_text.get(ranges[0].clone()),
+                Some(expected_highlight),
+                "{query:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ctrl_k_and_notes_page_find_phrases_across_line_breaks() {
+        crate::test_paths::isolate();
+        let mut target = synthetic_meeting("1793955600000-1", "Northwind planning");
+        target.summary.todo.push(core::Todo {
+            task: "Pack\nthe\nred\nbox\ntoday".into(),
+            ..Default::default()
+        });
+        target.notes = "Agreed to move the spring\r\nworkshop to the larger hall.".into();
+        target.rebuild_search();
+
+        let mut split = synthetic_meeting("1793955600000-2", "Contoso spring");
+        split.notes = "workshop kickoff".into();
+        split.rebuild_search();
+        assert!(!split.search.contains("spring workshop"));
+
+        let mut rt = render_home(home_state(vec![split, target]), 1280.0);
+        settle(&mut rt);
+
+        for (query, notes_line, finder_line, highlight, split_fallback) in [
+            (
+                "the red box",
+                "Summary: Pack the red box today",
+                "Pack the red box today",
+                "the red box",
+                false,
+            ),
+            (
+                "  spring   workshop  ",
+                "Your notes: Agreed to move the spring workshop to the larger hall.",
+                "Agreed to move the spring workshop to the larger hall.",
+                "spring workshop",
+                true,
+            ),
+        ] {
+            rt.update(|s, _| {
+                s.close_finder();
+                s.search = TextEdit::new(query);
+                s.on_search_changed();
+            });
+            settle(&mut rt);
+            let expected_rows = if split_fallback { 2 } else { 1 };
+            assert_eq!(rt.state.row_count(), expected_rows, "notes page {query:?}");
+            assert!(rt.find("meeting-1793955600000-1").is_some(), "{query:?}");
+            let hit_for = |id: &str| {
+                (0..rt.state.row_count())
+                    .filter_map(|n| rt.state.row_at(n)?.hit.as_ref())
+                    .find(|hit| hit.meeting_id == id)
+            };
+            let hit = hit_for("1793955600000-1").expect("notes page hit");
+            let (flat_text, ranges) = flat_ranges(&hit.snippet.text, &hit.snippet.matches);
+            assert_eq!(ranges.len(), 1, "{query:?}");
+            assert_eq!(flat_text.get(ranges[0].clone()), Some(highlight));
+            if split_fallback {
+                let second = hit_for("1793955600000-2").expect("forgiving fallback hit");
+                let (second_text, second_ranges) =
+                    flat_ranges(&second.snippet.text, &second.snippet.matches);
+                assert_eq!(second_ranges.len(), 1, "{query:?}");
+                assert_eq!(second_text.get(second_ranges[0].clone()), Some("spring"));
+            } else {
+                assert!(rt.find("meeting-1793955600000-2").is_none(), "{query:?}");
+            }
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| !e.exiting && e.text.as_deref() == Some(notes_line)),
+                "missing notes snippet {notes_line:?}"
+            );
+
+            rt.update(|s, _| {
+                s.search = TextEdit::new("");
+                s.on_search_changed();
+                s.open_finder();
+                s.finder_query = TextEdit::new(query);
+                s.finder_changed();
+                s.wait_for_finder();
+                let order: Vec<_> = s.finder.as_ref().unwrap().meeting_ids().collect();
+                if split_fallback {
+                    assert_eq!(order, ["1793955600000-1", "1793955600000-2"]);
+                } else {
+                    assert_eq!(order, ["1793955600000-1"]);
+                }
+            });
+            settle(&mut rt);
+            let elements = rt.elements();
+            assert!(
+                elements.iter().any(|e| {
+                    !e.exiting
+                        && e.key.as_deref() == Some(r#"finder-row-Meeting("1793955600000-1")"#)
+                        && e.label.as_deref() == Some("Northwind planning")
+                }),
+                "missing Ctrl+K row for {query:?}"
+            );
+            assert!(
+                elements
+                    .iter()
+                    .any(|e| !e.exiting && e.text.as_deref() == Some(finder_line)),
+                "missing Ctrl+K snippet {finder_line:?}"
+            );
+            assert!(
+                !elements
+                    .iter()
+                    .any(|e| !e.exiting && e.text.as_deref() == Some("Nothing matches.")),
+                "unexpected empty Ctrl+K for {query:?}"
+            );
+            if split_fallback {
+                assert!(
+                    elements.iter().any(|e| {
+                        !e.exiting
+                            && e.key.as_deref() == Some(r#"finder-row-Meeting("1793955600000-2")"#)
+                            && e.label.as_deref() == Some("Contoso spring")
+                    }),
+                    "expected forgiving fallback row after exact hit in Ctrl+K for {query:?}"
+                );
+            } else {
+                assert!(
+                    !elements.iter().any(|e| {
+                        !e.exiting
+                            && e.key
+                                .as_deref()
+                                .is_some_and(|k| k.starts_with("finder-row-"))
+                            && e.label.as_deref() == Some("Contoso spring")
+                    }),
+                    "cross-field meeting matched in Ctrl+K for {query:?}"
+                );
+            }
+        }
     }
 }

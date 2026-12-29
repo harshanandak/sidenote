@@ -1,6 +1,7 @@
 use super::{
     State,
     area_editor::{self, Editor},
+    list::flat,
     nav::Filter,
     roles,
     theme::Palette,
@@ -223,13 +224,14 @@ impl State {
                     routed: None,
                     routed_revision: String::new(),
                     summary_language: None,
+                    interrupted: false,
                     notes_freshness: Default::default(),
                     notes: String::new(),
                     lines: Default::default(),
                     minutes: m.minutes,
                     export_path: None,
                     tags: m.tags.clone(),
-                    search: String::new(),
+                    search: Default::default(),
                 })
                 .collect::<Vec<_>>(),
             self.tasks.pipeline.clone(),
@@ -439,6 +441,7 @@ impl State {
         if result.is_err() {
             self.areas.refresh_pending = false;
             self.areas.refresh_failed = true;
+            self.areas.open_task_after_refresh = None;
             self.task_detail_response_time = None;
             super::response_time::failed(std::mem::take(&mut self.tasks_response_time));
             if self.areas.error.is_none() || self.areas.error_is_refresh {
@@ -661,6 +664,7 @@ impl State {
                     snapshot.task_items
                 };
                 self.tasks.items_changed();
+                self.tasks.cancel_hidden_rename();
                 // This snapshot is newer than every save made here. With nothing left to save it
                 // already shows the moves, so the cards stop being drawn over it.
                 if self.edit_queue.is_idle() {
@@ -688,9 +692,14 @@ impl State {
                 self.areas.receipts = snapshot.receipts;
                 self.rebuild_nav();
                 self.refresh_list();
+                self.finder_refresh();
                 if let Some((id, index, expected)) = self.areas.open_task_after_refresh.take() {
                     let timing = self.task_detail_response_time.take().unwrap_or_default();
-                    self.open_task_timed(&id, index, expected, timing);
+                    if self.view == super::tasks::View::Tasks {
+                        self.open_task_timed(&id, index, expected, timing);
+                    } else {
+                        super::response_time::superseded(timing.defer());
+                    }
                 }
                 if self.view == super::tasks::View::Tasks {
                     super::response_time::ready(std::mem::take(&mut self.tasks_response_time));
@@ -752,6 +761,7 @@ impl State {
             }
             Err(error) => {
                 if refresh {
+                    self.areas.open_task_after_refresh = None;
                     self.task_detail_response_time = None;
                     super::response_time::failed(std::mem::take(&mut self.tasks_response_time));
                 }
@@ -1066,10 +1076,10 @@ fn area_tasks(s: &State, area: &str, p: Palette) -> El {
                                 .w_full()
                                 .py(row_height(18.0) / 2.0)
                                 .gap(2.0)
-                                .child(
-                                    roles::SMALL
-                                        .wrap(&task.task, if task.done { p.faint } else { p.ink }),
-                                )
+                                .child(roles::SMALL.wrap(
+                                    flat(&task.task),
+                                    if task.done { p.faint } else { p.ink },
+                                ))
                                 .child(
                                     roles::META.wrap(
                                         if task.done { "Done" } else { "Open task" },
@@ -1131,7 +1141,7 @@ fn area_meetings(s: &State, area: &str, p: Palette) -> El {
                             return col();
                         };
                         let id = m.id.clone();
-                        pressable(roles::SMALL.wrap(&m.title, p.ink))
+                        pressable(roles::SMALL.wrap(flat(&m.title), p.ink))
                             .py(row_height(20.0) / 2.0)
                             .hover(p.chip)
                             .on_press(move |s: &mut State, tx: &mut rune::Tx| s.select(&id, tx))
@@ -1304,12 +1314,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_w(0.0)
         .min_h(0.0)
         .fill(p.bg)
-        .child(super::ask::page_scroll(
-            s,
+        .child(super::widgets::scroll(
             col().w_full().items_center().child(doc),
             "area-scroll",
         ))
-        .child(super::ask::overlay(s, k, p, "area-scroll", layer))
+        .child(super::ask::overlay(s, k, p, layer))
 }
 
 #[cfg(test)]
@@ -1794,6 +1803,7 @@ mod to_close_tests {
         press_key(&mut rt, "project-to-close-accept-other");
         assert!(rt.state.on_memory());
         assert_eq!(rt.state.memory.cursor.as_deref(), Some("other"));
+        settle_workers(&mut rt);
         assert_eq!(
             store.load().unwrap().proposals[0].status,
             ProposalStatus::Pending
@@ -1827,10 +1837,6 @@ mod to_close_tests {
         let _ = std::fs::remove_file(&export);
         std::fs::create_dir_all(&export).unwrap();
         press_key(&mut rt, "project-to-close-accept-p1");
-        assert_eq!(
-            store.load().unwrap().proposals[0].status,
-            ProposalStatus::Accepted
-        );
         assert!(
             rt.state
                 .notice
@@ -1842,20 +1848,26 @@ mod to_close_tests {
         assert_eq!(count_key(&rt, "notice-dismiss"), 1);
 
         settle_workers(&mut rt);
+        assert_eq!(
+            store.load().unwrap().proposals[0].status,
+            ProposalStatus::Accepted
+        );
         rt.update(|s, _| {
             s.memory.notice = None;
             s.memory.comment_for = Some("another-suggestion".into());
         });
         std::fs::remove_dir(&export).unwrap();
         press_key(&mut rt, "project-to-close-accept-p2");
-        assert_eq!(
-            store.load().unwrap().proposals[1].status,
-            ProposalStatus::Accepted
-        );
         assert!(export.is_file());
         assert_eq!(rt.state.notice, None);
         assert_eq!(rt.state.memory.notice, None);
         assert_eq!(count_key(&rt, "notice-dismiss"), 0);
+
+        settle_workers(&mut rt);
+        assert_eq!(
+            store.load().unwrap().proposals[1].status,
+            ProposalStatus::Accepted
+        );
     }
 
     #[test]
@@ -1997,10 +2009,6 @@ mod to_close_tests {
         let _ = std::fs::remove_file(&export);
         std::fs::create_dir_all(&export).unwrap();
         press_key(&mut rt, "project-to-close-accept-p1");
-        assert_eq!(
-            store.load().unwrap().proposals[0].status,
-            ProposalStatus::Accepted
-        );
         assert_eq!(count_key(&rt, "project-notice"), 1);
         let shown = rt
             .elements()
@@ -2010,6 +2018,12 @@ mod to_close_tests {
             .filter(|text| text.contains("export failed"))
             .count();
         assert_eq!(shown, 1, "{:?}", rt.state.notice);
+
+        settle_workers(&mut rt);
+        assert_eq!(
+            store.load().unwrap().proposals[0].status,
+            ProposalStatus::Accepted
+        );
     }
 
     #[test]
@@ -2172,5 +2186,23 @@ mod to_close_tests {
             }
         }
         crate::ui::kit::tokens::set_shape_prefs(DEFAULT_CORNERS, RowHeight::Normal);
+    }
+
+    #[test]
+    fn area_meetings_put_the_title_on_one_line() {
+        use crate::ui::list::{TITLED_MEETING, assert_titles_on_one_line};
+        assert_titles_on_one_line(
+            &["Supplier catch up"],
+            |s| {
+                s.areas.activity.meetings.insert(
+                    TITLED_MEETING.into(),
+                    core::areas::Target {
+                        area_id: "area-a".into(),
+                        project_id: None,
+                    },
+                );
+            },
+            |s, _| area_meetings(s, "area-a", theme::palette(true)),
+        );
     }
 }

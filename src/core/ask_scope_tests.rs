@@ -39,6 +39,7 @@ fn mk_meeting(id: &str, title: &str, summary_canary: &str, transcript_canary: &s
         routed: None,
         routed_revision: String::new(),
         summary_language: None,
+        interrupted: false,
         notes_freshness: Default::default(),
         notes: String::new(),
         lines: Vec::new().into(),
@@ -46,7 +47,7 @@ fn mk_meeting(id: &str, title: &str, summary_canary: &str, transcript_canary: &s
         minutes: Some(15),
         export_path: None,
         tags: Vec::new(),
-        search: String::new(),
+        search: Default::default(),
     }
 }
 
@@ -398,7 +399,86 @@ fn canary_scoped_context_builder_bounds_prompts_and_materialized_views() {
     }
 }
 
+#[test]
+fn summary_versions_follow_the_selected_meeting_in_both_scopes() {
+    let mut meeting = mk_meeting("1700000000022-1", "Planning", "Northwind", "Transcript");
+    let contexts = |m: &Meeting| {
+        let meetings = std::slice::from_ref(m);
+        [
+            all_meetings_context(meetings).text,
+            context_for_scope(meetings, AskScope::Meeting(m.id.clone())).text,
+            crate::core::ask::prompt("", m, &[]),
+            crate::core::companies::CompanyData {
+                people: vec![],
+                meetings: vec![m],
+                open: vec![],
+                ours: vec![],
+                decisions: vec![],
+            }
+            .ask_context(&[], &Pipeline::default(), &Projects::default())
+            .text,
+        ]
+    };
+    let revision = |m: &Meeting| all_meetings_context(std::slice::from_ref(m)).context_revision;
+    let initial = revision(&meeting);
+    let original = contexts(&meeting);
+    let stale = crate::core::notes::freshness::Freshness::Stale {
+        made_from: "old".into(),
+    };
+    meeting.notes_freshness.summary = stale.clone();
+    let changed = revision(&meeting);
+    assert_ne!(changed, initial);
+    assert_eq!(revision(&meeting), changed);
+    let warning = "This summary was made from an earlier transcript.";
+    for (before, after) in original.iter().zip(contexts(&meeting)) {
+        assert!(!before.contains(warning));
+        assert_eq!(after.matches(warning).count(), 1);
+        assert_eq!(after.replace(meeting.freshness_prompt_label(), ""), *before);
+    }
+    meeting.notes_freshness.summary = Default::default();
+    assert_eq!(revision(&meeting), initial);
+    assert_eq!(contexts(&meeting), original);
+    for text in &original {
+        assert!(text.contains("Northwind"));
+        assert!(!text.contains("Summary version:"));
+    }
+    meeting.summary.edited_raw = Some("Contoso".into());
+    meeting.summary.context[0] = "Contoso".into();
+    for text in contexts(&meeting) {
+        assert!(text.contains("Contoso"));
+        assert!(!text.contains("Northwind"));
+        assert!(text.contains("Summary version: user_edited"));
+    }
+    meeting.notes_freshness.summary = stale.clone();
+    for text in contexts(&meeting) {
+        assert_eq!(text.matches(warning).count(), 1);
+        assert_eq!(text.matches("Summary version: user_edited").count(), 1);
+        assert!(text.contains("Contoso"));
+    }
+    meeting.notes_freshness = Default::default();
+    meeting.summary.edited_raw = None;
+    meeting.summary.context[0] = "Northwind".into();
+    assert_eq!(contexts(&meeting), original);
+    meeting.notes_freshness.english_transcript = stale;
+    let scoped = context_for_scope(
+        std::slice::from_ref(&meeting),
+        AskScope::Meeting(meeting.id.clone()),
+    );
+    assert!(scoped.text.contains("authorized-meetings/"));
+    assert!(
+        scoped
+            .text
+            .contains("The English transcript is out of date.")
+    );
+    assert!(matches!(scoped.access, RunnerAccess::Scoped(items) if items.len() == 1));
+    assert_ne!(revision(&meeting), initial);
+}
+
 fn all_meetings_context(meetings: &[Meeting]) -> ScopedContext {
+    context_for_scope(meetings, AskScope::AllMeetings)
+}
+
+fn context_for_scope(meetings: &[Meeting], scope: AskScope) -> ScopedContext {
     let suppressed = BTreeSet::new();
     let pipeline = Pipeline::default();
     let projects = Projects::default();
@@ -407,7 +487,7 @@ fn all_meetings_context(meetings: &[Meeting]) -> ScopedContext {
             &ScopeRequest {
                 workspace_id: PERSONAL_WORKSPACE_ID,
                 thread_id: "thread-endpoint-locality".into(),
-                scope: AskScope::AllMeetings,
+                scope,
             },
             &ScopeInputs {
                 active_workspace_id: PERSONAL_WORKSPACE_ID,
@@ -504,6 +584,37 @@ fn canary_context_revision_invalidates_sessions_and_local_threads_refuse_cloud()
             )
             .unwrap()
     };
+
+    let empty = build_for(std::slice::from_ref(&m1), &BTreeSet::new());
+    assert!(!empty.text.contains("Your notes"));
+    m1.notes = "Northwind blue proof".into();
+    let mut hidden = m2.clone();
+    hidden.notes = "Contoso private proof".into();
+    let saved = build_for(&[m1.clone(), hidden], &BTreeSet::from([m2.id.clone()]));
+    for rendered in [
+        prompt("RULES", &saved, &[]),
+        super::builder::provider_prompt("RULES", &saved, &[]),
+    ] {
+        assert!(rendered.contains("Your notes"));
+        assert!(rendered.contains("Northwind blue proof"));
+        assert!(!rendered.contains("Contoso private proof"));
+    }
+    m1.notes = "Northwind green proof".into();
+    let edited = build_for(std::slice::from_ref(&m1), &BTreeSet::new());
+    assert_ne!(saved.context_revision, edited.context_revision);
+    assert!(!edited.text.contains("blue proof"));
+    assert!(edited.text.contains("green proof"));
+    m1.notes = "界".repeat(20_000);
+    let clipped = all_meetings_context(std::slice::from_ref(&m1));
+    m1.notes.push_str("changed beyond the cut");
+    let changed = all_meetings_context(std::slice::from_ref(&m1));
+    assert_eq!(clipped.text, changed.text);
+    assert_ne!(clipped.context_revision, changed.context_revision);
+    assert!(super::builder::provider_prompt("RULES", &changed, &[]).contains("Your notes"));
+    m1.notes.clear();
+    let cleared = build_for(std::slice::from_ref(&m1), &BTreeSet::new());
+    assert_eq!(empty.context_revision, cleared.context_revision);
+    assert!(!cleared.text.contains("green proof"));
 
     let ctx_both = build_for(&[m1.clone(), m2.clone()], &BTreeSet::new());
     let ctx_one = build_for(&[m1.clone(), m2.clone()], &BTreeSet::from([m2.id.clone()]));
@@ -786,4 +897,199 @@ fn dispatch_refuses_a_stale_visibility_generation() {
             .contains("deleted")
     );
     assert!(visibility_admitted(Some(u64::MAX), 0).is_err());
+}
+
+#[test]
+fn provider_keeps_the_end_and_question_context_for_each_hour_count() {
+    let id = "1700000000144-1";
+    let mut ctx = all_meetings_context(&[mk_meeting(id, "Northwind", "Summary", "Short")]);
+    let question = Message {
+        role: "user".into(),
+        text: "What was the Fabrikam decision?".into(),
+        ..Default::default()
+    };
+    let summary_only = super::builder::provider_prompt("RULES", &ctx, &[]);
+    assert_eq!(summary_only.coverage.answer("Answer".into()), "Answer");
+    assert_eq!(
+        super::builder::prompt("RULES", &ctx, &[])
+            .coverage
+            .answer("Answer".into()),
+        "Answer"
+    );
+    ctx.scope = AskScope::Meeting(id.into());
+    ctx.all_context = None;
+    let short = "[00:00:01] Northwind (English): Café ☕";
+    ctx.access = RunnerAccess::Scoped(vec![AuthorizedTranscript {
+        meeting_id: id.into(),
+        transcript: short.into(),
+    }]);
+    let whole = super::builder::provider_prompt("RULES", &ctx, &[]);
+    assert!(whole.stable.contains(short));
+    assert_eq!(whole.coverage.answer("Answer".into()), "Answer");
+
+    for hours in 1..=3 {
+        let duration = hours * 3600;
+        use std::fmt::Write;
+        let mut transcript = String::new();
+        for t in (0..duration).step_by(2) {
+            let fact = match t {
+                0 => "Opening",
+                t if t == duration / 2 - 2 => "Previous",
+                t if t == duration / 2 => "Fabrikam approved",
+                t if t == duration / 2 + 2 => "Following",
+                t if t == duration - 120 => "Contoso signed",
+                _ => "Café ☕ weekly planning details",
+            };
+            writeln!(
+                transcript,
+                "[{:02}:{:02}:{:02}] Northwind (English): {fact}",
+                t / 3600,
+                t / 60 % 60,
+                t % 60
+            )
+            .unwrap();
+        }
+        ctx.access = RunnerAccess::Scoped(vec![AuthorizedTranscript {
+            meeting_id: id.into(),
+            transcript,
+        }]);
+        for history in [&[][..], std::slice::from_ref(&question)] {
+            let built = super::builder::provider_prompt("RULES", &ctx, history);
+            let inline = built
+                .stable
+                .split_once("<transcripts>")
+                .unwrap()
+                .1
+                .split_once("</transcripts>")
+                .unwrap()
+                .0;
+            assert!(inline.chars().count() <= 60_000);
+            assert!(inline.contains("Opening") && inline.contains("Contoso signed"));
+            assert!(inline.contains("[truncated]"));
+            if !history.is_empty() {
+                let before = inline.find("Previous").unwrap();
+                let hit = inline.find("Fabrikam approved").unwrap();
+                let after = inline.find("Following").unwrap();
+                assert!(before < hit && hit < after);
+            }
+            assert!(
+                built
+                    .coverage
+                    .answer("Answer".into())
+                    .ends_with(TRANSCRIPT_NOTICE)
+            );
+        }
+    }
+}
+
+#[test]
+fn provider_splits_the_remainder_between_long_transcripts() {
+    let short = "[00:00:00] Northwind (English): Short meeting";
+    let mut items: Vec<_> = ["Contoso", "Fabrikam"]
+        .iter()
+        .enumerate()
+        .map(|(i, name)| AuthorizedTranscript {
+            meeting_id: format!("170000000015{i}-1"),
+            transcript: format!(
+                "{name} opening\n{}\n{name} closing",
+                "ข้อมูล ☕\n".repeat(12_000)
+            ),
+        })
+        .collect();
+    items.push(AuthorizedTranscript {
+        meeting_id: "1700000000152-1".into(),
+        transcript: short.into(),
+    });
+    let (inline, coverage) = crate::core::ask_all::inline::render(&items, &[]);
+    assert!(inline.contains(short));
+    assert!(inline.chars().count() <= 60_000);
+    assert!(inline.chars().count() > 59_900);
+    for name in ["Contoso", "Fabrikam"] {
+        let start = inline.find(&format!("{name} opening")).unwrap();
+        let end = inline.find(&format!("{name} closing")).unwrap();
+        assert!(inline[start..end].chars().count() > 29_000);
+    }
+    assert!(
+        coverage
+            .answer("Answer".into())
+            .ends_with(TRANSCRIPT_NOTICE)
+    );
+}
+
+#[test]
+fn provider_keeps_parts_of_a_single_huge_line() {
+    let question = Message {
+        role: "user".into(),
+        text: "What was the Fabrikam decision?".into(),
+        ..Default::default()
+    };
+    for filler in ["planning details ", "ข้อมูล☕"] {
+        let transcript = format!(
+            "Opening {}Fabrikam approved {}Closing",
+            filler.repeat(20_000),
+            filler.repeat(20_000)
+        );
+        let items = [AuthorizedTranscript {
+            meeting_id: "1700000000160-1".into(),
+            transcript,
+        }];
+        let (inline, coverage) =
+            crate::core::ask_all::inline::render(&items, std::slice::from_ref(&question));
+        let count = inline.chars().count();
+        assert!(count > 40_000 && count <= 60_000);
+        for kept in ["Opening", "Fabrikam approved", "Closing", "[truncated]"] {
+            assert!(inline.contains(kept), "{kept}");
+        }
+        assert!(
+            coverage
+                .answer("Answer".into())
+                .ends_with(TRANSCRIPT_NOTICE)
+        );
+    }
+}
+
+const TRANSCRIPT_NOTICE: &str =
+    "Some of the transcript was too long to include, so this answer may miss details.";
+
+#[test]
+fn only_the_finished_answer_adds_a_notice_and_keeps_summary_times() {
+    use crate::core::{AskProgress, ask_options::provider_answer};
+    let id = "1700000000144-1";
+    let mut ctx = all_meetings_context(&[mk_meeting(id, "Northwind", "Summary", "Short")]);
+    ctx.scope = AskScope::Meeting(id.into());
+    ctx.all_context = None;
+    ctx.text = format!(r#"{{"id":"{id}","text":"Contoso approved","at":["25:00"]}}"#);
+    ctx.access = RunnerAccess::Scoped(vec![AuthorizedTranscript {
+        meeting_id: id.into(),
+        transcript: format!(
+            "Opening\n{}[00:25:00] Contoso approved\n{}Closing",
+            "Planning\n".repeat(5000),
+            "Discussion\n".repeat(5000)
+        ),
+    }]);
+    let prompt = super::builder::provider_prompt("RULES", &ctx, &[]);
+    assert!(prompt.stable.contains(&ctx.text));
+    assert!(!prompt.stable.contains("[00:25:00]"));
+    let citation = format!("Contoso approved [[{id}@25:00]]");
+    let streamed = std::cell::RefCell::new(Vec::new());
+    let answer = provider_answer(
+        &prompt,
+        &|event| {
+            if let AskProgress::Text { text } = event {
+                streamed.borrow_mut().push(text);
+            }
+        },
+        |progress| {
+            progress(AskProgress::Text {
+                text: "Contoso".into(),
+            });
+            progress(AskProgress::Text {
+                text: citation.clone(),
+            });
+            Ok(citation.clone())
+        },
+    )
+    .unwrap();
+    assert_eq!(streamed.into_inner(), ["Contoso", citation.as_str()]);
+    assert_eq!(answer, format!("{citation}\n\n{TRANSCRIPT_NOTICE}"));
 }

@@ -7,12 +7,14 @@ mod bundle;
 mod fake;
 mod machine;
 pub mod store;
+mod supervisor;
 #[cfg(test)]
 mod tests;
 
 pub use fake::Fake;
 pub use machine::{Event, Machine, Order, Session, Step};
 use std::path::PathBuf;
+pub use supervisor::{Supervisor, available};
 
 /// Where the finished clip goes. Fixed by [`Press::Choose`].
 #[derive(Clone, Debug, PartialEq, Eq)]

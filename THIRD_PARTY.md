@@ -805,6 +805,34 @@ which is not linked into native binaries.
 - [sha2](https://docs.rs/sha2/), MIT OR Apache-2.0, verifies catalogue SHA-256 before files become installable. [url](https://docs.rs/url/), MIT OR Apache-2.0, parses and resolves redirects before enforcing the HTTPS host allowlist. sha2 was already in the dependency tree; url is added explicitly for redirect validation.
 - Models are downloaded only on request. IndicConformer exports retain AI4Bharat's MIT terms; Oriserve Swift and CIIL Anuvani retain Apache-2.0. Source pages are pinned in the catalogue. Nemotron is a Hex-managed reference under OpenMDW-1.1; Sidenote does not redistribute its weights.
 
+Hex Cleanup Tagger v3.1 is based on [Ettin encoder 32M](https://huggingface.co/jhu-clsp/ettin-encoder-32m).
+[Its release](https://github.com/anomalyco/hex/releases/tag/model-cleanup-tagger-3) says Apache-2.0; Ettin is MIT.
+Sidenote does not ship the weights of either. Ettin's notice:
+
+```text
+MIT License
+
+Copyright (c) 2025 Johns Hopkins University Center for Language and Speech Processing
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 The Mozilla certificate data in webpki-roots uses [CDLA-Permissive-2.0](https://cdla.dev/permissive-2-0/). The full text is retained in [assets/licenses/webpki-roots-CDLA-Permissive-2.0.txt](assets/licenses/webpki-roots-CDLA-Permissive-2.0.txt) and must accompany distributed certificate data. It is separate from the software licences above.
 
 Lucide 1.61.0 icons: ISC, with Feather-derived icons under MIT. Both notices are in `assets/licenses/lucide-LICENSE.txt`, included in the app package.

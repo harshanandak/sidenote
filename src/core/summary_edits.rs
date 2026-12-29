@@ -11,7 +11,24 @@ use std::{
 };
 
 pub(super) const FILE: &str = "summary-edits.json";
-pub(super) const STALE: &str = "This note line changed. Your changes are kept.";
+pub const PARAGRAPH: &str = "\n\n";
+pub const STALE: &str = "This note line changed. Your changes are kept.";
+pub const CONSENT_REQUIRED: &str = "summary_edits_need_consent";
+
+/// Scope of one meeting's keys in the saved edits, for [`key_in_scope`].
+pub(super) fn key_scope(meeting: &str) -> Vec<String> {
+    vec!["edits".into(), format!("{meeting}/")]
+}
+
+pub(super) fn key_in_scope(key: &[String], scope: &[String]) -> bool {
+    matches!((key, scope), ([kind, id, ..], [scope_kind, meeting])
+        if kind == scope_kind && id.starts_with(meeting.as_str()))
+}
+
+pub fn needs_replace_consent(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::PermissionDenied
+        && store_io::message(error) == Some(CONSENT_REQUIRED)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,7 +61,11 @@ impl Field {
         }
     }
 
-    pub(super) fn read(self, summary: &Value) -> Option<String> {
+    pub fn read(self, summary: &Value) -> Option<String> {
+        self.read_with(summary, PARAGRAPH)
+    }
+
+    fn read_with(self, summary: &Value, separator: &str) -> Option<String> {
         let value = summary.pointer(&self.pointer())?;
         if self == Self::Context {
             let parts = value.as_array()?;
@@ -56,7 +77,7 @@ impl Field {
                     .iter()
                     .map(Value::as_str)
                     .collect::<Option<Vec<_>>>()?
-                    .join(" "),
+                    .join(separator),
             );
         }
         value.as_str().map(str::to_owned)
@@ -132,6 +153,27 @@ pub struct Edit {
     pub history: Vec<SnapshotEdit>,
 }
 
+#[derive(PartialEq, Eq)]
+enum BaseMatch {
+    Current,
+    Legacy,
+    Detached,
+}
+
+impl Edit {
+    fn base_match(&self, summary: &Value) -> BaseMatch {
+        if self.field.read(summary).as_ref() == Some(&self.base) {
+            BaseMatch::Current
+        } else if self.field == Field::Context
+            && self.field.read_with(summary, " ").as_ref() == Some(&self.base)
+        {
+            BaseMatch::Legacy
+        } else {
+            BaseMatch::Detached
+        }
+    }
+}
+
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct Records {
     edits: BTreeMap<String, Edit>,
@@ -163,6 +205,51 @@ pub struct Save {
     pub field: Field,
     pub expected: Line,
     pub text: String,
+}
+
+#[cfg(test)]
+thread_local! {
+    static SCAN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[derive(Default)]
+pub(super) struct ScanEdits(BTreeMap<String, Vec<Edit>>);
+
+impl ScanEdits {
+    pub(super) fn read(root: &Path) -> (Self, Option<String>) {
+        #[cfg(test)]
+        SCAN_READS.set(SCAN_READS.get() + 1);
+        let Ok((records, false)) = sync_state::load_report::<Records>(root, FILE) else {
+            return (
+                Self::default(),
+                Some("Could not read saved summary edits".into()),
+            );
+        };
+        let mut index = Self::default();
+        for edit in records.edits.into_values() {
+            index.0.entry(edit.meeting.clone()).or_default().push(edit);
+        }
+        (index, None)
+    }
+
+    pub(super) fn last_change(&self, id: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.0
+            .get(id)?
+            .iter()
+            .filter_map(|edit| edit.history.last().map(|entry| entry.at))
+            .max()
+    }
+
+    pub(super) fn selected(&self, id: &str, raw: &str) -> Option<std::sync::Arc<str>> {
+        let edits = self.0.get(id)?;
+        if edits.iter().all(|edit| edit.base == edit.text) {
+            return None;
+        }
+        let mut value = serde_json::from_str(raw).ok()?;
+        Store::overlay_edits(&mut value, edits)
+            .0
+            .then(|| value.to_string().into())
+    }
 }
 
 pub struct Store<'a> {
@@ -208,22 +295,26 @@ impl<'a> Store<'a> {
             .edits()?
             .into_iter()
             .filter(|edit| {
-                edit.text != edit.base && edit.field.read(summary).as_ref() == Some(&edit.base)
+                edit.text != edit.base && edit.base_match(summary) != BaseMatch::Detached
             })
             .collect())
     }
 
-    fn overlay_edits(summary: &mut Value, edits: Vec<Edit>) -> (bool, Vec<Edit>) {
+    fn overlay_edits<E: std::borrow::Borrow<Edit>>(
+        summary: &mut Value,
+        edits: impl IntoIterator<Item = E>,
+    ) -> (bool, Vec<E>) {
         let mut applied = false;
         let mut aside = Vec::new();
-        for edit in edits {
-            if edit.field.read(summary).as_ref() != Some(&edit.base) {
-                aside.push(edit);
+        for item in edits {
+            let edit = item.borrow();
+            if edit.base_match(summary) == BaseMatch::Detached {
+                aside.push(item);
             } else if edit.text != edit.base
                 && let Some(value) = summary.pointer_mut(&edit.field.pointer())
             {
                 *value = if edit.field == Field::Context {
-                    json!([edit.text])
+                    json!(edit.text.split(PARAGRAPH).collect::<Vec<_>>())
                 } else {
                     json!(edit.text)
                 };
@@ -254,6 +345,34 @@ impl<'a> Store<'a> {
         Ok(Self::overlay_edits(summary, edits).1)
     }
 
+    /// Identifies this meeting's active edits (including detached ones), or `None` when none exist.
+    /// Fails closed when the edit store cannot be read cleanly.
+    pub fn edit_revision(&self) -> io::Result<Option<String>> {
+        let (edits, warning) = self.edits_report()?;
+        if warning {
+            return Err(store_io::invalid("Could not read saved summary edits"));
+        }
+        let active: Vec<Edit> = edits
+            .into_iter()
+            .filter(|edit| edit.text != edit.base)
+            .collect();
+        if active.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(snapshot_id(&serde_json::to_value(&active)?)))
+    }
+
+    pub fn check_replace_consent(&self, consent: Option<&str>) -> io::Result<()> {
+        match self.edit_revision()? {
+            None => Ok(()),
+            Some(current) if consent == Some(current.as_str()) => Ok(()),
+            Some(_) => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                store_io::UserMessage(CONSENT_REQUIRED.into()),
+            )),
+        }
+    }
+
     pub fn current(&self, field: Field) -> io::Result<Line> {
         Self::line(
             &self.generated()?,
@@ -265,7 +384,9 @@ impl<'a> Store<'a> {
     fn line(summary: &Value, field: Field, edit: Option<&Edit>) -> io::Result<Line> {
         let base = field.read(summary).ok_or_else(stale)?;
         let text = edit
-            .filter(|edit| edit.base == base)
+            .filter(|edit| {
+                edit.text != edit.base && edit.base_match(summary) != BaseMatch::Detached
+            })
             .map_or_else(|| base.clone(), |edit| edit.text.clone());
         Ok(Line { base, text })
     }
@@ -312,15 +433,15 @@ impl<'a> Store<'a> {
                     return Err(stale());
                 }
             }
-            for (field, _) in expected {
+            for (field, line) in expected {
                 let key = Self::key(self.meeting, *field);
                 if let Some(edit) = records.edits.get_mut(&key)
                     && edit.text != edit.base
-                    && edit.field.read(summary).as_ref() == Some(&edit.base)
+                    && edit.base_match(summary) != BaseMatch::Detached
                 {
-                    let original = edit.base.clone();
-                    edit.text.clone_from(&original);
-                    edit.history.push(SnapshotEdit::by_you(&original));
+                    edit.base.clone_from(&line.base);
+                    edit.text.clone_from(&line.base);
+                    edit.history.push(SnapshotEdit::by_you(&line.base));
                 }
             }
             Ok(())
@@ -383,7 +504,7 @@ impl<'a> Store<'a> {
                 text: expected.base.clone(),
                 history: vec![SnapshotEdit::original(&expected.base, summary)],
             });
-        if edit.base != expected.base {
+        if edit.base_match(summary) != BaseMatch::Current {
             edit.history
                 .push(SnapshotEdit::original(&expected.base, summary));
             edit.base.clone_from(&expected.base);
@@ -474,6 +595,87 @@ mod tests {
 
     fn edits_json(store: &Store) -> String {
         serde_json::to_string(&store.edits().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn scan_selects_saved_lines_once_and_leaves_detached_lines_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let local = root.join("meetings");
+        let folder = local.join("100-200");
+        let generated = json!({"title":"Original","topics":[{"title":"Budget","points":[{"text":"Zucchini"}]}],"custom":42});
+        for i in 100..112 {
+            let path = local.join(format!("{i}-200"));
+            std::fs::create_dir_all(&path).unwrap();
+            write_summary(&path, generated.clone());
+        }
+        let scan = || {
+            let _scope = crate::core::file_reads::Scope::begin();
+            let before = SCAN_READS.get();
+            let (meetings, errors) = crate::core::scan_catalog(root, &local, &root.join("peers"));
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_eq!(SCAN_READS.get(), before + 1);
+            assert_eq!(meetings.len(), 12);
+            assert!(
+                meetings
+                    .iter()
+                    .filter(|m| m.id != "100-200")
+                    .all(|m| m.summary.edited_raw.is_none())
+            );
+            meetings.into_iter().find(|m| m.id == "100-200").unwrap()
+        };
+        let original = scan();
+        let store = Store::new(root, &folder, "100-200");
+        let saves = [
+            (Field::Title, "Northwind"),
+            (Field::Heading(0), "Planning"),
+            (Field::Point(0, 0), "Orchard"),
+        ]
+        .map(|(field, text)| draft(field, store.current(field).unwrap(), text));
+        store.save_many(&saves).unwrap();
+        let loaded = scan();
+        assert_eq!(loaded.title, "Northwind");
+        assert_eq!(loaded.summary.topics[0].title, "Planning");
+        assert_eq!(loaded.summary.topics[0].points[0].text, "Orchard");
+        assert!(loaded.search_hit("orchard").is_some());
+        assert!(loaded.search_hit("zucchini").is_none());
+        assert_eq!(loaded.summary_raw, original.summary_raw);
+        let selected: Value = serde_json::from_str(loaded.selected_summary_raw()).unwrap();
+        assert_eq!(selected["custom"], 42);
+        assert_eq!(selected["title"], "Northwind");
+        assert_eq!(
+            std::fs::read(folder.join("english-summary.json")).unwrap(),
+            generated.to_string().as_bytes()
+        );
+        std::fs::write(
+            folder.join("manifest.json"),
+            br#"{"title":"Contoso","title_source":"user"}"#,
+        )
+        .unwrap();
+        let mut next = generated;
+        next["topics"][0]["points"][0]["text"] = json!("Revised");
+        write_summary(&folder, next);
+        let refreshed = scan();
+        assert_eq!(refreshed.title, "Contoso");
+        assert_eq!(refreshed.summary.topics[0].title, "Planning");
+        assert_eq!(refreshed.summary.topics[0].points[0].text, "Revised");
+    }
+
+    #[test]
+    fn unreadable_edits_warn_without_losing_meetings() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let local = root.join("meetings");
+        for id in ["100-200", "101-200"] {
+            let folder = local.join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            write_summary(&folder, json!({"title":"Original"}));
+        }
+        std::fs::write(root.join(FILE), b"broken").unwrap();
+        let (meetings, errors) = crate::core::scan_catalog(root, &local, &root.join("peers"));
+        assert_eq!(meetings.len(), 2);
+        assert!(meetings.iter().all(|m| m.title == "Original"));
+        assert!(errors.iter().any(|e| e.contains("saved summary edits")));
     }
 
     #[test]
@@ -676,13 +878,122 @@ mod tests {
     }
 
     #[test]
+    fn context_paragraphs_round_trip() {
+        for (parts, replacement, result) in [
+            (
+                json!(["First", "Second"]),
+                "Edited\n\nSecond",
+                json!(["Edited", "Second"]),
+            ),
+            (json!(["A B", "C"]), "A\n\nB C", json!(["A", "B C"])),
+            (json!(["Alpha.", ""]), "Edited\n\n", json!(["Edited", ""])),
+            (json!(["Only"]), "Changed", json!(["Changed"])),
+            (
+                json!(["A\n\nB", "C"]),
+                "A\n\nB\n\nChanged",
+                json!(["A", "B", "Changed"]),
+            ),
+        ] {
+            let (_dir, root, folder) = fixture();
+            let generated = json!({"context":parts});
+            write_summary(&folder, generated.clone());
+            let store = Store::new(&root, &folder, "100-200");
+            let field = Field::Context;
+            let before = store.current(field).unwrap();
+            store
+                .save_many(&[draft(field, before, replacement)])
+                .unwrap();
+            let selected = store.effective(&generated).unwrap().value;
+            assert_eq!(selected["context"], result);
+            assert_eq!(field.read(&selected).as_deref(), Some(replacement));
+            assert_eq!(store.current(field).unwrap().text, replacement);
+        }
+    }
+
+    #[test]
+    fn legacy_context_can_be_resaved_or_reverted() {
+        for revert in [true, false] {
+            let (_dir, root, folder) = fixture();
+            let generated = json!({"context":["A B","C"]});
+            write_summary(&folder, generated.clone());
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join(FILE),br#"{"edits":{"100-200/context":{"meeting":"100-200","field":"context","base":"A B C","text":"Legacy","history":[{"text":"Legacy","by":"you","request":null,"at":"2026-11-22T00:00:00Z"}]}}}"#).unwrap();
+            let store = Store::new(&root, &folder, "100-200");
+            let field = Field::Context;
+            let before = store.current(field).unwrap();
+            assert_eq!(before.text, "Legacy");
+            assert_eq!(store.corrections(&generated).unwrap().len(), 1);
+            assert_eq!(
+                store.effective(&generated).unwrap().value["context"],
+                json!(["Legacy"])
+            );
+            if revert {
+                store.revert_to_original(&[(field, before)]).unwrap();
+                assert_eq!(store.effective(&generated).unwrap().value, generated);
+            } else {
+                store.save(field, &before, "New\n\nText").unwrap();
+                assert_eq!(
+                    store.effective(&generated).unwrap().value["context"],
+                    json!(["New", "Text"])
+                );
+            }
+            assert_eq!(store.edits().unwrap()[0].base, "A B\n\nC");
+        }
+    }
+
+    fn legacy_context(root: &Path, text: &str) {
+        let edits = json!({"edits":{"100-200/context":{
+            "meeting":"100-200","field":"context","base":"First Second","text":text,
+            "history":[{"text":text,"by":"you","request":null,"at":"2026-11-22T00:00:00Z"}]
+        }}});
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::write(root.join(FILE), edits.to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_reverted_legacy_context_can_be_edited_again() {
+        let (_dir, root, folder) = fixture();
+        let generated = json!({"context":["First","Second"]});
+        write_summary(&folder, generated.clone());
+        legacy_context(&root, "First Second");
+        let store = Store::new(&root, &folder, "100-200");
+        let field = Field::Context;
+        let shown = store.effective(&generated).unwrap().value;
+        assert_eq!(shown, generated);
+        let before = store.current(field).unwrap();
+        assert_eq!(field.read(&shown).as_ref(), Some(&before.text));
+        store
+            .save_many(&[draft(field, before, "First\n\nChanged")])
+            .unwrap();
+        assert_eq!(
+            store.effective(&generated).unwrap().value["context"],
+            json!(["First", "Changed"])
+        );
+    }
+
+    #[test]
+    fn a_legacy_context_with_blank_lines_opens_as_paragraphs() {
+        let (_dir, root, folder) = fixture();
+        let generated = json!({"context":["First","Second"]});
+        write_summary(&folder, generated.clone());
+        legacy_context(&root, "Mine\n\nAlso mine");
+        let store = Store::new(&root, &folder, "100-200");
+        let shown = store.effective(&generated).unwrap().value;
+        assert_eq!(shown["context"], json!(["Mine", "Also mine"]));
+        assert_eq!(
+            store.current(Field::Context).unwrap().text,
+            "Mine\n\nAlso mine"
+        );
+    }
+
+    #[test]
     fn context_edit_joins_generated_parts() {
         let (_dir, root, folder) = fixture();
         let generated = json!({"context": ["First part.", "Second part."], "topics": []});
         write_summary(&folder, generated.clone());
         let store = Store::new(&root, &folder, "100-200");
         let before = store.current(Field::Context).unwrap();
-        assert_eq!(before.base, "First part. Second part.");
+        assert_eq!(before.base, "First part.\n\nSecond part.");
         store
             .save_many(&[draft(Field::Context, before, "Joined context")])
             .unwrap();

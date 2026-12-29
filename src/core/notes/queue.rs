@@ -14,8 +14,7 @@ use crate::platform::CommandExt;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
-    fs,
-    io::{self, Write},
+    fs, io,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex, OnceLock},
@@ -52,9 +51,12 @@ pub(super) struct Job {
     pub active_attempt: Option<attempt::Identity>,
     #[serde(default)]
     pub replace_summary: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_consent: Option<String>,
     #[serde(default)]
     pub translation: Option<translation::Disposition>,
 }
+pub const EDITS_NEED_CONFIRM: &str = "summary edits need confirmation";
 fn is_zero(value: &u32) -> bool {
     *value == 0
 }
@@ -205,6 +207,7 @@ impl Job {
             generation: None,
             active_attempt: None,
             replace_summary: false,
+            edit_consent: None,
             translation: None,
         }
     }
@@ -217,13 +220,20 @@ impl Job {
                 self.state,
                 JobState::Queued | JobState::Running | JobState::InputBlocked
             )
-            && (self.message != WAITING_FOR_TRANSCRIPT
-                || !core::meeting_router::jobs::notes_enabled(root).unwrap_or(false)
+            && (!matches!(
+                self.message.as_str(),
+                WAITING_FOR_TRANSCRIPT | CHECK_RECOVERY
+            ) || (self.message == WAITING_FOR_TRANSCRIPT
+                && !core::meeting_router::jobs::notes_enabled(root).unwrap_or(false))
                 || self.next_try_at.is_none_or(|at| at <= time)))
             || matches!(self.state, JobState::BackendError {next_try_ms: Some(at), ..} if at <= time)
     }
     pub(super) fn waiting_for_transcript(&self) -> bool {
-        self.state == JobState::Queued && self.message == WAITING_FOR_TRANSCRIPT
+        self.state == JobState::Queued
+            && matches!(
+                self.message.as_str(),
+                WAITING_FOR_TRANSCRIPT | CHECK_RECOVERY
+            )
     }
 }
 
@@ -379,13 +389,15 @@ pub(super) fn visible_state(
     state: JobState,
     transcript_wait: bool,
 ) -> JobState {
+    let state = if state == JobState::Running && !job_owned(root, id).unwrap_or(false) {
+        JobState::Queued
+    } else {
+        state
+    };
     // Project the refusal from the admitted files without rewriting the receipt.
     let refused = match current_binding(root, id, revision) {
         Err(error) => error.kind() == io::ErrorKind::InvalidData,
-        Ok(Some((folder, saved)))
-            if state == JobState::Queued
-                || (state == JobState::Running && !job_owned(root, id).unwrap_or(false)) =>
-        {
+        Ok(Some((folder, saved))) if state == JobState::Queued => {
             (transcript_wait && core::recording_guard::receipt_unreadable(root, id))
                 || verify_capture(&folder, &saved, revision).is_err_and(|error| {
                     !core::meeting_delete::busy(&error)
@@ -429,17 +441,133 @@ fn verify_capture(
     Ok(capture)
 }
 
+pub const UNAVAILABLE_TRANSCRIPT: &str = "There is no usable transcript for this meeting. If its audio was kept, transcribe it again, then press Try again.";
+
+pub const INTERRUPTED: &str =
+    "The recording was interrupted, and Sidenote could not use its transcript.";
+pub const SHORT: &str = "Too short for notes. Choose Keep in Short recordings to process it.";
+pub const CHECK_RECOVERY: &str = "waiting for recording recovery";
+pub const ABANDONED: &str = "The recording stopped before transcription finished. Restart Sidenote to finish it, then press Try again.";
+
+fn recorder_busy(folder: &Path) -> bool {
+    let path = folder.join("active.lock");
+    if store_io::reject_reparse(&path).is_err() || !path.is_file() {
+        return false;
+    }
+    fs::File::open(path)
+        .is_ok_and(|file| matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+}
+
+/// Recovery visits folders serially and only claims the folder it is processing.
+/// The manifest is checked first so that probing never touches the lock of a recording that is starting.
+fn recovering_another(meetings: &Path) -> bool {
+    fs::read_dir(meetings).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            let folder = entry.path();
+            entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && manifest(&folder).is_ok_and(|m| m["sidenote_recovery_attempts"].is_u64())
+                && recorder_busy(&folder)
+        })
+    })
+}
+
+const REPREPARED_INPUT: &str = "prepared input refreshed";
+
+enum ClaimInput {
+    Ready(Input),
+    /// Rebuild a missing or mismatched prepared folder from its finished parts.
+    Reprepare,
+    Unavailable(&'static str),
+    /// Checked again later, because a failed read looks the same as a missing transcript.
+    Wait,
+}
+
+fn requested_job(job: &Job) -> bool {
+    matches!(job.state, JobState::Queued | JobState::Running)
+        && job.request.is_some()
+        && !job.sorting_pending
+}
+
+fn manual_summary_job(job: &Job) -> bool {
+    requested_job(job) && matches!(job.request, Some(Request::MakeNotes | Request::TryAgain))
+}
+
+/// Decides whether a multi-part job with a missing or mismatched prepared folder
+/// should wait for active parts, rebuild its prepared input once, or settle.
+fn multipart_missing_or_changed(
+    hex: &Path,
+    m: &core::meeting_parts::Meeting,
+    job: &Job,
+) -> Option<ClaimInput> {
+    if m.phase != core::meeting_parts::Phase::Ended || m.pending_start_ms.is_some() {
+        return None;
+    }
+    let (mut active, mut unreadable, mut usable) = (false, false, false);
+    for part in &m.parts {
+        let dir = hex.join(&part.id);
+        if recorder_busy(&dir) {
+            return Some(ClaimInput::Wait);
+        }
+        match manifest(&dir)
+            .ok()
+            .and_then(|pm| pm["status"].as_str().map(str::to_owned))
+            .as_deref()
+        {
+            Some("complete") => usable = true,
+            Some("interrupted") if m.parts.len() == 1 && !m.ended_in_hex() => usable = true,
+            Some("failed" | "interrupted") => {}
+            Some("starting" | "recording" | "transcribing") => active = true,
+            _ => unreadable = true,
+        }
+    }
+    let checked = matches!(job.message.as_str(), CHECK_RECOVERY | REPREPARED_INPUT);
+    if active {
+        return Some(if !checked || recovering_another(hex) {
+            ClaimInput::Wait
+        } else {
+            ClaimInput::Unavailable(ABANDONED)
+        });
+    }
+    if unreadable && !checked {
+        return Some(ClaimInput::Wait);
+    }
+    let can_reprepare = !unreadable
+        && usable
+        && !m.ended_in_hex()
+        && (m.requested_parts == 0 || m.requested_parts == m.parts.len())
+        && job.message != REPREPARED_INPUT;
+    Some(if can_reprepare {
+        ClaimInput::Reprepare
+    } else {
+        ClaimInput::Unavailable(UNAVAILABLE_TRANSCRIPT)
+    })
+}
+
+/// What a requested job says when its interrupted recording cannot be summarised yet.
+/// A claimed folder may still gain its words. A busy file is checked once more, so the job always settles.
+fn interrupted_without_input(folder: &Path, job: &Job, error: &io::Error) -> ClaimInput {
+    if recorder_busy(folder) || (transient_io(error) && job.message != CHECK_RECOVERY) {
+        ClaimInput::Wait
+    } else {
+        ClaimInput::Unavailable(interruption_error(error).unwrap_or(INTERRUPTED))
+    }
+}
+
 fn job_input(
     root: &Path,
     meetings: &Path,
     id: &str,
     job: &Job,
     publish: bool,
-) -> io::Result<Option<Input>> {
+) -> io::Result<Option<ClaimInput>> {
     let receipt = job.input_revision.as_deref();
+    let hex = meetings;
     let source = core::meeting_parts::source(root, meetings, id);
     let meetings = source.as_path();
+    let manual = manual_summary_job(job);
+    let mut settles = manual;
     if let Some(m) = core::meeting_parts::read(root, id)? {
+        settles = requested_job(job);
         let folder = meetings.join(id);
         // Validate the shared prepared-input parent before classifying the
         // per-meeting child, so a shared-parent failure can never become a
@@ -452,17 +580,19 @@ fn job_input(
         }
         // A missing per-meeting child defers this job; any other child error
         // propagates for the whole drain.
-        match fs::symlink_metadata(&folder) {
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        let folder_exists = match fs::symlink_metadata(&folder) {
+            Ok(_) => true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
             Err(error) => return Err(error),
-        }
+        };
         let automatic_aggregate = automatic_aggregate(&m);
-        if automatic_aggregate {
+        if folder_exists && automatic_aggregate {
             match (retained_capture(&folder, &m, job), receipt) {
                 (Ok(Some(capture)), Some(revision)) => {
                     return match capture.eligible(root, id, revision, publish) {
-                        Ok(true) => Ok(Some(Input::Original(Some(Box::new(capture))))),
+                        Ok(true) => Ok(Some(ClaimInput::Ready(Input::Original(Some(Box::new(
+                            capture,
+                        )))))),
                         Ok(false) => Ok(None),
                         Err(error)
                             if job.state == JobState::InputBlocked
@@ -478,11 +608,16 @@ fn job_input(
                 _ => return Ok(None),
             }
         }
-        let revision = core::recording_source::revision::input(&folder)?;
-        if m.requested_parts == 0
-            || (job.request.is_none() && !automatic_aggregate)
-            || job.input_revision.as_ref() != Some(&revision)
-        {
+        let revision = folder_exists
+            .then(|| core::recording_source::revision::input(&folder))
+            .transpose()?;
+        if revision.is_none() || m.requested_parts == 0 || job.input_revision != revision {
+            if settles && !(automatic_aggregate && binding_refused(root, id, receipt)) {
+                return Ok(multipart_missing_or_changed(hex, &m, job));
+            }
+            return Ok(None);
+        }
+        if job.request.is_none() && !automatic_aggregate {
             return Ok(None);
         }
     }
@@ -491,19 +626,58 @@ fn job_input(
     }
     use core::recording_guard::Eligibility;
     let folder = meetings.join(id);
-    match core::recording_guard::eligibility(root, meetings, id)? {
-        Eligibility::Eligible => Ok(Some(Input::Original(None))),
+    let recording = if job.request.is_some() {
+        manifest(&folder).ok()
+    } else {
+        None
+    };
+    if let Some(m) = recording.as_ref().filter(|m| m["status"] == "interrupted") {
+        return Ok(Some(
+            match requested_input(root, id, &folder, m, job.request) {
+                Err(error) if manual => interrupted_without_input(&folder, job, &error),
+                _ => ClaimInput::Ready(Input::Original(None)),
+            },
+        ));
+    }
+    let eligibility = core::recording_guard::eligibility(root, meetings, id)?;
+    let input = match eligibility {
+        Eligibility::Eligible => Some(Input::Original(None)),
         Eligibility::Unknown if complete(&folder) => {
             if let Some(pin) = job.transcript_revision.as_deref()
                 && core::meeting_router::jobs::notes_enabled(root)?
                 && let Some(selection) = transcript::pinned(root, id, pin)
             {
-                return Ok(Some(Input::Pinned(Box::new(selection))));
+                Some(Input::Pinned(Box::new(selection)))
+            } else {
+                saved_redo(&folder, job)
             }
-            Ok(saved_redo(&folder, job))
         }
-        _ => Ok(None),
-    }
+        _ => None,
+    };
+    Ok(match input {
+        Some(input) => Some(ClaimInput::Ready(input)),
+        None if settles => {
+            let recording = recording.unwrap_or_default();
+            Some(match recording["status"].as_str() {
+                _ if recorder_busy(&folder) => ClaimInput::Wait,
+                Some("complete") if eligibility == Eligibility::Short => {
+                    ClaimInput::Unavailable(SHORT)
+                }
+                _ if !matches!(job.message.as_str(), CHECK_RECOVERY | REPREPARED_INPUT) => {
+                    ClaimInput::Wait
+                }
+                Some("starting" | "recording" | "transcribing") => {
+                    if recovering_another(meetings) {
+                        ClaimInput::Wait
+                    } else {
+                        ClaimInput::Unavailable(ABANDONED)
+                    }
+                }
+                _ => ClaimInput::Unavailable(UNAVAILABLE_TRANSCRIPT),
+            })
+        }
+        None => None,
+    })
 }
 #[cfg(all(test, windows))]
 thread_local! {
@@ -698,9 +872,13 @@ fn write(root: &Path, id: &str, job: &mut Job, state: JobState, message: &str) -
     }
     let sorting_pending = job.sorting_pending;
     let transient_deferrals = job.transient_deferrals;
+    let edit_consent = job.edit_consent.clone();
     if matches!(state, JobState::Done { .. }) {
         job.sorting_pending = false;
         job.transient_deferrals = 0;
+        job.edit_consent = None;
+    } else if message == EDITS_NEED_CONFIRM {
+        job.edit_consent = None;
     }
     job.state = state;
     job.updated_at = now();
@@ -712,6 +890,7 @@ fn write(root: &Path, id: &str, job: &mut Job, state: JobState, message: &str) -
     store_io::write(&job_path(root, id), job).inspect_err(|_| {
         job.sorting_pending = sorting_pending;
         job.transient_deferrals = transient_deferrals;
+        job.edit_consent = edit_consent;
     })?;
     let _ = log(root, id, message);
     Ok(())
@@ -721,12 +900,8 @@ pub(super) fn log(root: &Path, id: &str, message: &str) -> io::Result<()> {
     if crate::service::role() != crate::service::DeviceRole::Full || crate::service::active() {
         return crate::operations::record(root, crate::operations::EventKind::NotesChanged);
     }
-    fs::create_dir_all(root)?;
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(root.join("sidenote.log"))?;
-    writeln!(file, "{} notes: {id} {message}", now())
+    let line = format!("{} notes: {id} {message}\n", now());
+    crate::listener::append_log(root.join("sidenote.log"), line)
 }
 fn stage(root: &Path, id: &str, job: &mut Job, stage: JobStage) -> io::Result<()> {
     job.stage = stage;
@@ -740,6 +915,82 @@ pub(super) fn manifest(folder: &Path) -> io::Result<serde_json::Value> {
     serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes))
         .map_err(io::Error::from)
 }
+pub const MISSING_TEXT: &str =
+    "There is no transcript to summarise yet. Transcribe this meeting again, then generate notes.";
+pub const MISSING_AUDIO: &str = "No audio was saved, so notes can't be made.";
+pub const INPUT_UNREADABLE: &str = "This meeting's saved words can't be read right now.";
+
+pub fn interruption_error(error: &io::Error) -> Option<&'static str> {
+    let message = store_io::message(error)?;
+    [MISSING_TEXT, MISSING_AUDIO]
+        .into_iter()
+        .find(|m| *m == message)
+}
+
+pub fn notes_input(
+    folder: &Path,
+    m: &serde_json::Value,
+    requested: bool,
+) -> io::Result<Option<Vec<u8>>> {
+    match m["status"].as_str() {
+        Some("complete") => return Ok(None),
+        Some("interrupted") if requested => {}
+        _ => return Err(store_io::invalid("Meeting is not complete")),
+    }
+    let bytes = match core::meeting_router::inputs::Snapshot::read_file(
+        &folder.join("transcript.ndjson"),
+        file_reads::STORE_MAX,
+    ) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    let mut found = false;
+    for line in bytes
+        .strip_prefix(b"\xEF\xBB\xBF")
+        .unwrap_or(&bytes)
+        .split(|b| *b == b'\n')
+        .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
+    {
+        let row = serde_json::from_slice::<serde_json::Value>(line).ok();
+        let Some(text) = row.as_ref().and_then(|v| v["text"].as_str()) else {
+            found = false;
+            break;
+        };
+        found |= !text.trim().is_empty();
+    }
+    if found {
+        return Ok(Some(bytes));
+    }
+    let audio = ["system.wav", "microphone.wav"].iter().any(|name| {
+        file_reads::checked_metadata(&folder.join(name))
+            .is_ok_and(|meta| meta.is_file() && meta.len() > 44)
+    });
+    Err(store_io::invalid(if audio {
+        MISSING_TEXT
+    } else {
+        MISSING_AUDIO
+    }))
+}
+
+fn requested_input(
+    root: &Path,
+    id: &str,
+    folder: &Path,
+    m: &serde_json::Value,
+    mode: Option<Request>,
+) -> io::Result<Option<Vec<u8>>> {
+    let requested = mode.is_some()
+        && (m["status"] != "interrupted"
+            || core::meeting_parts::read(root, id)?
+                .is_none_or(|meeting| meeting.parts.len() == 1 && !meeting.ended_in_hex()));
+    notes_input(folder, m, requested)
+}
+
+pub(crate) fn interrupted(folder: &Path) -> bool {
+    manifest(folder).is_ok_and(|m| m["status"] == "interrupted")
+}
+
 fn complete(folder: &Path) -> bool {
     manifest(folder).is_ok_and(|m| m["status"] == "complete")
 }
@@ -793,15 +1044,84 @@ pub(crate) fn enqueue_request(
     settings: &NotesSettings,
     confirmed_regeneration: bool,
 ) -> io::Result<Admission> {
-    enqueue_with_override(
+    enqueue_with_consent(
         root,
         meetings,
         id,
         mode,
         settings,
         confirmed_regeneration,
-        false,
+        None,
     )
+}
+
+struct AdmissionOptions {
+    confirmed_regeneration: bool,
+    short_override: bool,
+    edit_consent: Option<String>,
+}
+
+pub(crate) fn enqueue_with_consent(
+    root: &Path,
+    meetings: &Path,
+    id: &str,
+    mode: Option<Request>,
+    settings: &NotesSettings,
+    confirmed_regeneration: bool,
+    edit_consent: Option<String>,
+) -> io::Result<Admission> {
+    enqueue_with_override(
+        root,
+        meetings,
+        id,
+        mode,
+        settings,
+        AdmissionOptions {
+            confirmed_regeneration,
+            short_override: false,
+            edit_consent,
+        },
+    )
+}
+
+pub(super) fn pending_edit_consent(
+    root: &Path,
+    meetings: &Path,
+    id: &str,
+    mode: Request,
+    settings: &NotesSettings,
+) -> io::Result<Option<String>> {
+    if matches!(mode, Request::SortAgain | Request::RedoTasks)
+        || settings.engine() != Engine::App
+        || !valid_id(id)
+    {
+        return Ok(None);
+    }
+    let source = core::meeting_parts::source(root, meetings, id);
+    let folder = source.join(id);
+    if !folder.join("english-summary.json").is_file() {
+        return Ok(None);
+    }
+    let previous = read(root, id)?;
+    let revision = core::recording_source::revision::input(&folder).ok();
+    let multipart = core::meeting_parts::read(root, id)?.is_some();
+    let changed = multipart
+        && revision.as_ref().is_some_and(|rev| {
+            previous
+                .as_ref()
+                .is_some_and(|job| job.input_revision.as_ref() != Some(rev))
+                || (previous.is_none() && core::recording_source::input_changed(root, id, rev))
+        });
+    let would_replace = summary_is_blank(&folder)
+        || multipart
+        || changed
+        || previous
+            .as_ref()
+            .is_some_and(|job| job.replace_summary && !matches!(job.state, JobState::Done { .. }));
+    if !would_replace {
+        return Ok(None);
+    }
+    core::summary_edits::Store::new(root, &folder, id).edit_revision()
 }
 
 pub(crate) fn enqueue_short(
@@ -815,8 +1135,11 @@ pub(crate) fn enqueue_short(
         id,
         Some(Request::TryAgain),
         settings,
-        false,
-        true,
+        AdmissionOptions {
+            confirmed_regeneration: false,
+            short_override: true,
+            edit_consent: None,
+        },
     )?;
     if matches!(admission, Admission::Existing(_)) {
         core::recording_guard::keep_in(root, id)?;
@@ -830,9 +1153,13 @@ fn enqueue_with_override(
     id: &str,
     mode: Option<Request>,
     settings: &NotesSettings,
-    confirmed_regeneration: bool,
-    short_override: bool,
+    options: AdmissionOptions,
 ) -> io::Result<Admission> {
+    let AdmissionOptions {
+        confirmed_regeneration,
+        short_override,
+        edit_consent,
+    } = options;
     let Some(_recycle) = core::meeting_delete::claim_write(root, id)? else {
         return Ok(Admission::Skipped);
     };
@@ -968,16 +1295,17 @@ fn enqueue_with_override(
     };
     let folder = meetings.join(id);
     store_io::reject_reparse(&folder)?;
-    if !complete(&folder) {
-        return Err(store_io::invalid("Meeting is not complete"));
-    }
+    let m = manifest(&folder)?;
+    requested_input(root, id, &folder, &m, mode)?;
     let sorting = matches!(mode, Some(Request::SortAgain | Request::RedoTasks));
     let changed = (mode.is_none() || core::meeting_parts::read(root, id)?.is_some())
         && (previous
             .as_ref()
             .is_some_and(|job| job.input_revision.as_ref() != Some(&revision))
             || (previous.is_none() && core::recording_source::input_changed(root, id, &revision)));
+    let edit_consent = if sorting { None } else { edit_consent };
     let replace_summary = confirmed_regeneration
+        || edit_consent.is_some()
         || (mode.is_some() && !sorting && summary_is_blank(&folder))
         || (core::meeting_parts::read(root, id)?.is_some() && mode.is_some())
         || changed
@@ -989,12 +1317,34 @@ fn enqueue_with_override(
         store_io::write(&job_path(root, id), &preserved)?;
         return Ok(Admission::Existing(preserved.generation));
     }
+    if !sorting && replace_summary && folder.join("english-summary.json").is_file() {
+        let consent = mode.and(edit_consent.as_deref());
+        if let Err(error) =
+            core::summary_edits::Store::new(root, &folder, id).check_replace_consent(consent)
+        {
+            if core::summary_edits::needs_replace_consent(&error) {
+                let mut waiting = Job::new(None, settings);
+                if !changed {
+                    waiting.translation = previous.as_ref().and_then(|job| job.translation.clone());
+                }
+                waiting.input_revision = Some(revision);
+                waiting.replace_summary = true;
+                waiting.generation = previous.and_then(|job| job.generation);
+                waiting.state = JobState::NeedsClick;
+                waiting.message = EDITS_NEED_CONFIRM.into();
+                store_io::write(&job_path(root, id), &waiting)?;
+                return Ok(Admission::Existing(waiting.generation));
+            }
+            return Err(error);
+        }
+    }
     if sorting && !folder.join("english-summary.json").is_file() {
         return Err(store_io::invalid("Make notes before sorting tasks"));
     }
     let mut next = Job::new(mode, settings);
     next.input_revision = Some(revision);
     next.replace_summary = replace_summary;
+    next.edit_consent = mode.and(edit_consent);
     if !changed {
         next.translation = previous.as_ref().and_then(|job| job.translation.clone());
     }
@@ -1150,6 +1500,106 @@ fn consent(settings: &NotesSettings, manual: bool, end: Option<i64>) -> Option<J
     None
 }
 
+fn unavailable_transcript(root: &Path, id: &str, job: &mut Job, reason: &str) -> io::Result<()> {
+    write(
+        root,
+        id,
+        job,
+        JobState::BackendError {
+            next_try_ms: None,
+            exit: None,
+        },
+        reason,
+    )
+}
+
+fn defer_recovery(root: &Path, id: &str, job: &mut Job) -> io::Result<()> {
+    job.state = JobState::Queued;
+    job.active_attempt = None;
+    job.message = CHECK_RECOVERY.into();
+    job.updated_at = now();
+    job.next_try_at = Some(job.updated_at.saturating_add(30_000));
+    store_io::write(&job_path(root, id), job)
+}
+
+fn reprepare_multipart(
+    root: &Path,
+    hex: &Path,
+    id: &str,
+    expected: Option<&Generation>,
+) -> io::Result<bool> {
+    let Some(mut meeting) = core::meeting_parts::read(root, id)? else {
+        return Ok(false);
+    };
+    let same = |job: &Job| {
+        job.generation.as_ref() == expected && requested_job(job) && job.message != REPREPARED_INPUT
+    };
+    let result = meeting.reprepare_for_queued_job(
+        root,
+        hex,
+        || Ok(read(root, id)?.is_some_and(|job| same(&job))),
+        |folder| {
+            let revision = core::recording_source::revision::input(folder)?;
+            let Some(mut job) = read(root, id)? else {
+                return Ok(());
+            };
+            if !same(&job) {
+                return Ok(());
+            }
+            job.state = JobState::Queued;
+            job.active_attempt = None;
+            job.input_revision = Some(revision);
+            job.message = REPREPARED_INPUT.into();
+            job.updated_at = now();
+            job.next_try_at = None;
+            job.transcript_revision = None;
+            job.routing_fallbacks.clear();
+            job.translation = None;
+            store_io::write(&job_path(root, id), &job)
+        },
+    );
+    let Err(error) = result else {
+        return result;
+    };
+    if error.kind() == io::ErrorKind::WouldBlock || core::meeting_delete::busy(&error) {
+        return Ok(false);
+    }
+    let Some(_recycle) = core::meeting_delete::claim_write(root, id)? else {
+        return Ok(true);
+    };
+    let _job_lock = match try_job_claim(root, id) {
+        Ok(claim) => claim,
+        Err(e) if core::meeting_delete::busy(&e) => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let Some(mut job) = read(root, id)? else {
+        return Ok(true);
+    };
+    if !same(&job) {
+        return Ok(false);
+    }
+    let wait = matches!(
+        core::meeting_parts::NotesBlocked::of(&error),
+        Some(core::meeting_parts::NotesBlocked::Waiting)
+    ) || ((transient_io(&error) || error.kind() == io::ErrorKind::NotFound)
+        && job.message != CHECK_RECOVERY);
+    if wait {
+        defer_recovery(root, id, &mut job)?;
+        return Ok(false);
+    }
+    if let Some(reason) = interruption_error(&error) {
+        unavailable_transcript(root, id, &mut job, reason)?;
+        return Ok(true);
+    }
+    if core::meeting_parts::read(root, id)?.is_some_and(|saved| {
+        saved.phase != core::meeting_parts::Phase::Ended || saved.pending_start_ms.is_some()
+    }) {
+        return Ok(false);
+    }
+    unavailable_transcript(root, id, &mut job, UNAVAILABLE_TRANSCRIPT)?;
+    Ok(true)
+}
+
 fn process(
     root: &Path,
     hex: &Path,
@@ -1212,7 +1662,7 @@ fn process(
         Some(input) => serde_json::from_slice(&input.manifest)?,
         None => manifest(&folder)?,
     };
-    if m["status"] != "complete" {
+    let Ok(interrupted) = requested_input(root, id, &folder, &m, job.request) else {
         return write(
             root,
             id,
@@ -1220,6 +1670,10 @@ fn process(
             JobState::NeedsClick,
             "meeting is not complete",
         );
+    };
+    let use_final = interrupted.is_some();
+    if let (Some(bytes), Some(original)) = (interrupted, &original) {
+        *original.bytes.borrow_mut() = Some(bytes.into());
     }
     let sort_only =
         job.sorting_pending || matches!(job.request, Some(Request::SortAgain | Request::RedoTasks));
@@ -1241,8 +1695,9 @@ fn process(
     let started = m["created_at_ms"]
         .as_i64()
         .or_else(|| id.split('-').next()?.parse().ok());
-    let duration = m["duration_ms"]
-        .as_f64()
+    let duration = core::interrupted_audio_ms(&m)
+        .map(|ms| ms as f64)
+        .or_else(|| m["duration_ms"].as_f64())
         .filter(|d| d.is_finite() && *d >= 0.0);
     let end = m["ended_at_ms"].as_i64().or_else(|| {
         started
@@ -1261,6 +1716,17 @@ fn process(
             state,
             "notes need setup or an explicit click",
         );
+    }
+    if !sort_only
+        && job.replace_summary
+        && folder.join("english-summary.json").is_file()
+        && let Err(error) = core::summary_edits::Store::new(root, &folder, id)
+            .check_replace_consent(job.edit_consent.as_deref())
+    {
+        if core::summary_edits::needs_replace_consent(&error) {
+            return write(root, id, job, JobState::NeedsClick, EDITS_NEED_CONFIRM);
+        }
+        return Err(error);
     }
     // Global changes can revoke consent, but never select a different agent for this job.
     let Some(helper) = job.helper.filter(|h| h.offered()) else {
@@ -1341,6 +1807,7 @@ fn process(
             )?;
             (reading.map(transcript::joined_selection), None)
         }
+        Input::Original(None) if use_final => (None, None),
         Input::Original(None) => {
             let original = original.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
             (
@@ -1444,6 +1911,8 @@ fn process(
             transcript::write_with(&folder, job.replace_summary || captured.is_some(), baseline)?;
         if let (Some(stamp), Some(revision)) = (stamp, source_revision.as_deref()) {
             freshness::record(root, &folder, id, raw.as_bytes(), revision, stamp);
+        } else {
+            source_revision = None;
         }
         raw
     };
@@ -1688,12 +2157,26 @@ fn process(
             return Ok(());
         }
         stage(root, id, job, JobStage::Publish)?;
-        match settle.publish_summary(id, &serde_json::from_slice(&bytes)?, !job.replace_summary) {
-            Ok(()) => {
+        let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let publish = if job.replace_summary {
+            settle.publish_replaced_summary(id, &value, job.edit_consent.as_deref())
+        } else {
+            settle.publish_summary_stamped(id, &value, true)
+        };
+        match publish {
+            Ok(publication) => {
+                if let (Some(publication), Some(revision)) =
+                    (publication, source_revision.as_deref())
+                {
+                    freshness::record_summary(root, id, revision, publication);
+                }
                 job.sorting_pending = job.replace_summary || captured.is_some();
                 if captured.is_some() {
                     stage(root, id, job, JobStage::Tasks)?;
                 }
+            }
+            Err(e) if core::summary_edits::needs_replace_consent(&e) => {
+                return write(root, id, job, JobState::NeedsClick, EDITS_NEED_CONFIRM);
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 return write(
@@ -1842,7 +2325,7 @@ pub(crate) fn drain_fake_summary(
                 helper::NOTES_TIMEOUT => {
                     r#"{"title":"Synthetic summary","context":[],"topics":[],"todo":[],"to_settle":[]}"#
                 }
-                helper::TASKS_TIMEOUT => r#"{"meeting_project":null,"tasks":[]}"#,
+                helper::TASKS_TIMEOUT => r#"{"meeting_project":null,"tasks":[],"todo":[]}"#,
                 _ => panic!("unexpected helper stage"),
             };
             Ok(reply.into())
@@ -2041,7 +2524,25 @@ pub(super) fn drain_locked(
         }
         // Keep the input read under the claims so processing cannot fall back to the capture.
         let mut input = match job_input(root, meetings, &id, &job, true) {
-            Ok(Some(input)) => input,
+            Ok(Some(ClaimInput::Ready(input))) => input,
+            Ok(Some(ClaimInput::Reprepare)) => {
+                let generation = job.generation.clone();
+                drop(_job_lock);
+                drop(_recycle);
+                if !reprepare_multipart(root, meetings, &id, generation.as_ref())? {
+                    deferred.insert(id);
+                }
+                continue;
+            }
+            Ok(Some(ClaimInput::Wait)) => {
+                defer_recovery(root, &id, &mut job)?;
+                deferred.insert(id);
+                continue;
+            }
+            Ok(Some(ClaimInput::Unavailable(reason))) => {
+                unavailable_transcript(root, &id, &mut job, reason)?;
+                continue;
+            }
             Ok(None) => {
                 deferred.insert(id);
                 continue;
@@ -2342,7 +2843,10 @@ pub(crate) fn next_retry_at(root: &Path, time: i64) -> Option<i64> {
                     ..
                 } => Some(at.max(time)),
                 JobState::Queued | JobState::Running | JobState::InputBlocked
-                    if job.message == WAITING_FOR_TRANSCRIPT =>
+                    if matches!(
+                        job.message.as_str(),
+                        WAITING_FOR_TRANSCRIPT | CHECK_RECOVERY
+                    ) =>
                 {
                     job.next_try_at.map(|at| at.max(time))
                 }
@@ -2732,6 +3236,13 @@ pub fn active(root: &Path, id: &str) -> io::Result<bool> {
     }))
 }
 
+pub(crate) fn has_job(root: &Path, id: &str) -> io::Result<bool> {
+    if !valid_id(id) {
+        return Err(store_io::invalid("Invalid meeting id"));
+    }
+    job_path(root, id).try_exists()
+}
+
 #[cfg(test)]
 pub(crate) fn test_active_attempt(root: &Path, id: &str) -> io::Result<attempt::Identity> {
     let settings = NotesSettings::default();
@@ -2802,6 +3313,582 @@ mod damaged_guard_tests {
         }
         (temp, root, meetings, settings)
     }
+    fn make_due(root: &Path, id: &str) {
+        let mut job = read(root, id).unwrap().unwrap();
+        if job.request.is_none() {
+            job.request = Some(Request::MakeNotes);
+        }
+        job.next_try_at = Some(0);
+        store_io::write(&job_path(root, id), &job).unwrap();
+    }
+
+    #[test]
+    fn transcription_and_recovery_resume_once() {
+        for recovery in [false, true] {
+            let (_temp, root, meetings, settings) = fixture();
+            let id = IDS[0];
+            let folder = meetings.join(id);
+            let path = folder.join("manifest.json");
+            let finished = fs::read(&path).unwrap();
+            let mut active = manifest(&folder).unwrap();
+            active["status"] = "transcribing".into();
+            if recovery {
+                active["sidenote_recovery_attempts"] = 1.into();
+            }
+            fs::write(&path, active.to_string()).unwrap();
+            let claimed = if recovery {
+                let earlier = meetings.join(IDS[1]);
+                fs::write(earlier.join("manifest.json"), active.to_string()).unwrap();
+                earlier
+            } else {
+                folder.clone()
+            };
+            let lock = fs::File::create(claimed.join("active.lock")).unwrap();
+            lock.try_lock().unwrap();
+            make_due(&root, id);
+            let drain = || drain_fake_summary(&root, &meetings, &settings).unwrap();
+            drain();
+            make_due(&root, id);
+            drain();
+            let job = read(&root, id).unwrap().unwrap();
+            assert!(job.waiting_for_transcript());
+            assert_eq!(job.attempts, 0);
+            fs::write(path, finished).unwrap();
+            drop(lock);
+            make_due(&root, id);
+            drain();
+            drain();
+            let job = read(&root, id).unwrap().unwrap();
+            assert!(matches!(job.state, JobState::Done { .. }));
+            assert_eq!(job.attempts, 1);
+        }
+    }
+
+    #[test]
+    fn abandoned_recording_resolves_after_recheck() {
+        let (_temp, root, meetings, settings) = fixture();
+        let id = IDS[0];
+        fs::write(
+            meetings.join(id).join("manifest.json"),
+            r#"{"status":"recording"}"#,
+        )
+        .unwrap();
+        make_due(&root, id);
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        assert!(read(&root, id).unwrap().unwrap().waiting_for_transcript());
+        make_due(&root, id);
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        let job = read(&root, id).unwrap().unwrap();
+        assert_eq!(job.message, ABANDONED);
+        assert_eq!(job.attempts, 0);
+    }
+
+    #[test]
+    fn queued_routing_does_not_hold_a_recording_without_a_transcript() {
+        let (_temp, root, meetings, settings) = fixture();
+        let [id, others @ ..] = IDS;
+        for other in others {
+            fs::remove_file(job_path(&root, other)).unwrap();
+        }
+        let config = serde_json::json!({"version":1,"notes":settings,
+            "features":{"indic_engine":true},"labs":{"after_stop_language_routing":true},
+            "pipeline":{"profile":"experimental"}});
+        store_io::write(&root.join("config.json"), &config).unwrap();
+        fs::remove_file(meetings.join(id).join("transcript.ndjson")).unwrap();
+        let request = root.join(format!("local/router-queue/{id}.json"));
+        store_io::write(&request, &serde_json::json!({"id":id,"generation":1})).unwrap();
+        assert!(core::meeting_router::jobs::notes_enabled(&root).unwrap());
+        assert!(core::meeting_router::jobs::waiting(&root, id));
+        make_due(&root, id);
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        assert!(read(&root, id).unwrap().unwrap().waiting_for_transcript());
+        make_due(&root, id);
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        let job = read(&root, id).unwrap().unwrap();
+        assert_eq!(job.message, UNAVAILABLE_TRANSCRIPT);
+        assert_eq!(job.attempts, 0);
+        assert!(core::meeting_router::jobs::waiting(&root, id));
+    }
+
+    #[test]
+    fn transcript_unreadable_once_still_makes_notes() {
+        let (_temp, root, meetings, settings) = fixture();
+        let id = IDS[0];
+        let transcript = meetings.join(id).join("transcript.ndjson");
+        let words = fs::read(&transcript).unwrap();
+        fs::remove_file(&transcript).unwrap();
+        fs::create_dir(&transcript).unwrap();
+        make_due(&root, id);
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        let job = read(&root, id).unwrap().unwrap();
+        assert!(job.waiting_for_transcript());
+        assert_eq!(job.attempts, 0);
+        fs::remove_dir(&transcript).unwrap();
+        fs::write(&transcript, words).unwrap();
+        make_due(&root, id);
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        let job = read(&root, id).unwrap().unwrap();
+        assert!(matches!(job.state, JobState::Done { .. }));
+        assert_eq!(job.attempts, 1);
+    }
+
+    #[test]
+    fn interrupted_text_makes_notes_while_missing_text_and_short_have_specific_reasons() {
+        let (_temp, root, meetings, settings) = fixture();
+        let [saved, empty, short] = IDS;
+        for id in IDS {
+            make_due(&root, id);
+        }
+        for id in [saved, empty] {
+            fs::write(
+                meetings.join(id).join("manifest.json"),
+                r#"{"status":"interrupted"}"#,
+            )
+            .unwrap();
+        }
+        fs::write(meetings.join(empty).join("transcript.ndjson"), b"").unwrap();
+        fs::write(
+            meetings.join(short).join("transcript.ndjson"),
+            r#"{"text":"brief"}"#,
+        )
+        .unwrap();
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        let finished = read(&root, saved).unwrap().unwrap();
+        assert!(matches!(finished.state, JobState::Done { .. }));
+        assert_eq!(finished.attempts, 1);
+        let details = super::super::status_records(&root, IDS);
+        for (id, reason) in [(empty, MISSING_AUDIO), (short, SHORT)] {
+            assert!(details[id].transcript_unavailable());
+            assert_eq!(details[id].recording_reason(), Some(reason));
+            assert_eq!(read(&root, id).unwrap().unwrap().attempts, 0);
+        }
+    }
+
+    #[test]
+    fn interrupted_recording_with_audio_makes_notes_once_it_has_words() {
+        let (_temp, root, meetings, settings) = fixture();
+        let [ready, silent, _] = IDS;
+        let words = fs::read(meetings.join(silent).join("transcript.ndjson")).unwrap();
+        for id in [ready, silent] {
+            let folder = meetings.join(id);
+            fs::write(
+                folder.join("manifest.json"),
+                r#"{"status":"interrupted","duration_ms":300000,"system":{"samples":320000,"sample_rate":16000}}"#,
+            )
+            .unwrap();
+            fs::write(folder.join("system.wav"), [0u8; 64]).unwrap();
+            make_due(&root, id);
+        }
+        let transcript = meetings.join(silent).join("transcript.ndjson");
+        fs::write(&transcript, b"").unwrap();
+        let drain = || drain_fake_summary(&root, &meetings, &settings).unwrap();
+        drain();
+        let finished = read(&root, ready).unwrap().unwrap();
+        assert!(matches!(finished.state, JobState::Done { .. }));
+        assert_eq!(finished.attempts, 1);
+        assert!(meetings.join(ready).join("english-summary.json").is_file());
+        assert!(interrupted(&meetings.join(ready)));
+
+        let settled = fs::read(job_path(&root, silent)).unwrap();
+        let details = super::super::status_records(&root, [silent]);
+        let detail = &details[silent];
+        assert!(detail.transcript_unavailable());
+        assert_eq!(detail.recording_reason(), Some(MISSING_TEXT));
+        drain();
+        assert_eq!(fs::read(job_path(&root, silent)).unwrap(), settled);
+
+        fs::write(&transcript, words).unwrap();
+        assert!(matches!(
+            enqueue_request(
+                &root,
+                &meetings,
+                silent,
+                Some(detail.retry_request()),
+                &settings,
+                false
+            )
+            .unwrap(),
+            Admission::Queued(_)
+        ));
+        drain();
+        let retried = read(&root, silent).unwrap().unwrap();
+        assert!(matches!(retried.state, JobState::Done { .. }));
+        assert_eq!(retried.attempts, 1);
+    }
+
+    #[test]
+    fn interrupted_recording_without_words_waits_while_its_folder_is_claimed() {
+        let (_temp, root, meetings, settings) = fixture();
+        let id = IDS[0];
+        let folder = meetings.join(id);
+        fs::write(folder.join("manifest.json"), r#"{"status":"interrupted"}"#).unwrap();
+        fs::write(folder.join("transcript.ndjson"), b"").unwrap();
+        let lock = fs::File::create(folder.join("active.lock")).unwrap();
+        lock.try_lock().unwrap();
+        for _ in 0..2 {
+            make_due(&root, id);
+            drain_fake_summary(&root, &meetings, &settings).unwrap();
+            assert!(read(&root, id).unwrap().unwrap().waiting_for_transcript());
+        }
+        drop(lock);
+        make_due(&root, id);
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        let job = read(&root, id).unwrap().unwrap();
+        assert_eq!(job.message, MISSING_AUDIO);
+        assert_eq!(job.attempts, 0);
+    }
+
+    #[test]
+    fn restart_rechecks_manual_jobs_once_and_leaves_clicks_alone() {
+        let (_temp, root, meetings, settings) = fixture();
+        let [ready, missing, click] = IDS;
+        for id in IDS {
+            let mut job = read(&root, id).unwrap().unwrap();
+            assert_eq!(job.attempts, 0);
+            job.request = Some(Request::MakeNotes);
+            if id == click {
+                job.state = JobState::NeedsClick;
+            }
+            store_io::write(&job_path(&root, id), &job).unwrap();
+        }
+        let untouched = fs::read(job_path(&root, click)).unwrap();
+        let transcript = meetings.join(missing).join("transcript.ndjson");
+        fs::write(&transcript, b"").unwrap();
+        let start = || {
+            start_worker_in(&root, &meetings, now(), || {
+                drain_fake_summary(&root, &meetings, &settings)
+            })
+        };
+        let worker = store_io::lock(&jobs(&root).join("worker.lock")).unwrap();
+        start().unwrap();
+        assert_eq!(read(&root, ready).unwrap().unwrap().attempts, 0);
+        drop(worker);
+        start().unwrap();
+        start().unwrap();
+        let finished = read(&root, ready).unwrap().unwrap();
+        assert!(matches!(finished.state, JobState::Done { .. }));
+        assert_eq!(finished.attempts, 1);
+        assert_eq!(fs::read(job_path(&root, click)).unwrap(), untouched);
+        let detail = super::super::status_records(&root, [missing]);
+        assert!(detail[missing].transcript_unavailable());
+        assert_eq!(read(&root, missing).unwrap().unwrap().attempts, 0);
+        assert!(matches!(
+            enqueue_request(
+                &root,
+                &meetings,
+                missing,
+                Some(detail[missing].retry_request()),
+                &settings,
+                false
+            )
+            .unwrap(),
+            Admission::Queued(_)
+        ));
+        assert_eq!(
+            read(&root, missing).unwrap().unwrap().state,
+            JobState::Queued
+        );
+        start().unwrap();
+        assert!(super::super::status_records(&root, [missing])[missing].transcript_unavailable());
+    }
+
+    #[test]
+    fn running_receipt_requires_a_live_claim() {
+        let (_temp, root, _, _) = fixture();
+        let id = IDS[0];
+        let mut job = read(&root, id).unwrap().unwrap();
+        write(&root, id, &mut job, JobState::Running, "running").unwrap();
+        let visible = || super::super::status_records(&root, [id])[id].state.clone();
+        assert_eq!(visible(), JobState::Queued);
+        let claim = try_job_claim(&root, id).unwrap();
+        assert_eq!(visible(), JobState::Running);
+        drop(claim);
+        assert_eq!(visible(), JobState::Queued);
+    }
+
+    fn multipart_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, NotesSettings, PathBuf) {
+        multipart_fixture_for(Request::TryAgain, 25)
+    }
+
+    fn multipart_fixture_for(
+        request: Request,
+        words: usize,
+    ) -> (tempfile::TempDir, PathBuf, PathBuf, NotesSettings, PathBuf) {
+        let (temp, root, meetings, settings) = fixture();
+        for id in IDS {
+            let _ = fs::remove_file(job_path(&root, id));
+            let _ = fs::remove_file(guard(&root, id));
+        }
+        let row = serde_json::json!({"start_ms":1000,"end_ms":2000,"source":"microphone",
+            "text":"synthetic ".repeat(words)});
+        fs::write(
+            meetings.join(IDS[0]).join("transcript.ndjson"),
+            row.to_string(),
+        )
+        .unwrap();
+        let mut session =
+            core::meeting_parts::Meeting::begin(&root, IDS[0], 1_793_946_600_000).unwrap();
+        session.pause(&root).unwrap();
+        session.resume(&root, IDS[1], 1_793_947_200_000).unwrap();
+        session.pause(&root).unwrap();
+        let folder = session.prepare_notes(&root, &meetings).unwrap();
+        let inputs = core::meeting_parts::inputs(&root);
+        enqueue_in(&root, &inputs, IDS[0], Some(request), &settings).unwrap();
+        (temp, root, meetings, settings, folder)
+    }
+
+    /// The transcript is over the size limit, so only a first-part request can finish.
+    fn first_part_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, NotesSettings, PathBuf) {
+        multipart_fixture_for(Request::FirstPart, prompt::TRANSCRIPT_CAP / 10 + 1)
+    }
+
+    fn assert_first_part_finished(root: &Path, id: &str) {
+        let finished = read(root, id).unwrap().unwrap();
+        assert!(matches!(finished.state, JobState::Done { .. }));
+        assert_eq!(finished.request, Some(Request::FirstPart));
+        assert_eq!(finished.attempts, 1);
+    }
+
+    #[test]
+    fn multipart_first_part_reprepares_a_missing_folder_and_a_changed_input() {
+        let id = IDS[0];
+        for missing in [true, false] {
+            let (_temp, root, meetings, settings, folder) = first_part_fixture();
+            if missing {
+                fs::remove_dir_all(&folder).unwrap();
+            } else {
+                fs::write(folder.join("transcript.ndjson"), b"{\"text\":\"edited\"}\n").unwrap();
+            }
+            drain_fake_summary(&root, &meetings, &settings).unwrap();
+            assert_first_part_finished(&root, id);
+            assert!(folder.join("english-summary.json").is_file());
+        }
+    }
+
+    #[test]
+    fn multipart_first_part_settles_when_its_parts_cannot_be_used() {
+        let id = IDS[0];
+        let (_temp, root, meetings, settings, folder) = first_part_fixture();
+        fs::remove_dir_all(&folder).unwrap();
+        fs::remove_dir_all(meetings.join(IDS[1])).unwrap();
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        assert!(read(&root, id).unwrap().unwrap().waiting_for_transcript());
+        make_due(&root, id);
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        let detail = super::super::status_records(&root, [id]);
+        assert_eq!(detail[id].recording_reason(), Some(UNAVAILABLE_TRANSCRIPT));
+        assert!(detail[id].transcript_unavailable());
+        assert_eq!(detail[id].retry_request(), Request::FirstPart);
+
+        let (_temp, root, meetings, settings, folder) = first_part_fixture();
+        fs::remove_dir_all(&folder).unwrap();
+        for part in [IDS[0], IDS[1]] {
+            let row = r#"{"start_ms":1000,"end_ms":2000,"source":"microphone","text":"Hi"}"#;
+            fs::write(meetings.join(part).join("transcript.ndjson"), row).unwrap();
+        }
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        let detail = super::super::status_records(&root, [id]);
+        assert_eq!(detail[id].recording_reason(), Some(SHORT));
+        assert!(detail[id].transcript_unavailable());
+        assert_eq!(detail[id].retry_request(), Request::FirstPart);
+        assert_eq!(read(&root, id).unwrap().unwrap().attempts, 0);
+    }
+
+    #[test]
+    fn multipart_first_part_waits_while_a_part_is_transcribing() {
+        let id = IDS[0];
+        let (_temp, root, meetings, settings, folder) = first_part_fixture();
+        let second = meetings.join(IDS[1]);
+        let manifest_path = second.join("manifest.json");
+        let complete_manifest = fs::read(&manifest_path).unwrap();
+        let mut saving = manifest(&second).unwrap();
+        saving["status"] = "transcribing".into();
+        fs::write(&manifest_path, saving.to_string()).unwrap();
+        let lock = fs::File::create(second.join("active.lock")).unwrap();
+        lock.try_lock().unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        for _ in 0..2 {
+            make_due(&root, id);
+            drain_fake_summary(&root, &meetings, &settings).unwrap();
+            let waiting = read(&root, id).unwrap().unwrap();
+            assert!(waiting.waiting_for_transcript());
+            assert_eq!(waiting.attempts, 0);
+            assert!(!folder.exists());
+        }
+        fs::write(&manifest_path, complete_manifest).unwrap();
+        drop(lock);
+        make_due(&root, id);
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        assert_first_part_finished(&root, id);
+    }
+
+    #[test]
+    fn multipart_task_requests_reprepare_and_keep_the_notes() {
+        let id = IDS[0];
+        for request in [Request::SortAgain, Request::RedoTasks] {
+            for missing in [false, true] {
+                let (_temp, root, meetings, settings, folder) = multipart_fixture();
+                drain_fake_summary(&root, &meetings, &settings).unwrap();
+                let inputs = core::meeting_parts::inputs(&root);
+                let summary = folder.join("english-summary.json");
+                let notes = fs::read_to_string(&summary)
+                    .unwrap()
+                    .replace("Synthetic summary", "Northwind plan");
+                fs::write(&summary, notes).unwrap();
+                fs::write(folder.join("notes.md"), "Typed by hand").unwrap();
+                enqueue_in(&root, &inputs, id, Some(request), &settings).unwrap();
+                if missing {
+                    fs::remove_dir_all(&folder).unwrap();
+                } else {
+                    fs::write(folder.join("transcript.ndjson"), b"{\"text\":\"edited\"}\n")
+                        .unwrap();
+                }
+                drain_fake_summary(&root, &meetings, &settings).unwrap();
+                let job = read(&root, id).unwrap().unwrap();
+                assert_eq!(job.request, Some(request));
+                if missing {
+                    assert!(matches!(
+                        job.state,
+                        JobState::BackendError {
+                            next_try_ms: None,
+                            ..
+                        }
+                    ));
+                    let error =
+                        enqueue_in(&root, &inputs, id, Some(request), &settings).unwrap_err();
+                    assert_eq!(
+                        store_io::message(&error),
+                        Some("Make notes before sorting tasks")
+                    );
+                } else {
+                    assert!(matches!(job.state, JobState::Done { .. }), "{request:?}");
+                    let kept = fs::read_to_string(&summary).unwrap();
+                    assert!(kept.contains("Northwind plan"));
+                    assert_eq!(
+                        fs::read_to_string(folder.join("notes.md")).unwrap(),
+                        "Typed by hand"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn multipart_missing_prepared_folder_reprepares_and_runs_or_settles() {
+        let (_temp, root, meetings, settings, folder) = multipart_fixture();
+        let id = IDS[0];
+        fs::remove_dir_all(&folder).unwrap();
+        let mut launched = false;
+        start_worker_in(&root, &meetings, now(), || {
+            launched = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(launched);
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        let finished = read(&root, id).unwrap().unwrap();
+        assert!(matches!(finished.state, JobState::Done { .. }));
+        assert_eq!(finished.attempts, 1);
+        assert!(folder.join("english-summary.json").is_file());
+
+        let (_temp, root, meetings, settings, folder) = multipart_fixture();
+        fs::remove_dir_all(&folder).unwrap();
+        fs::remove_dir_all(meetings.join(IDS[1])).unwrap();
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        assert!(read(&root, id).unwrap().unwrap().waiting_for_transcript());
+        make_due(&root, id);
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        let detail = super::super::status_records(&root, [id]);
+        assert!(detail[id].transcript_unavailable());
+        assert_eq!(detail[id].recording_reason(), Some(UNAVAILABLE_TRANSCRIPT));
+        assert_eq!(detail[id].retry_request(), Request::TryAgain);
+        assert_eq!(read(&root, id).unwrap().unwrap().attempts, 0);
+        assert!(meetings.join(id).join("transcript.ndjson").is_file());
+    }
+
+    #[test]
+    fn multipart_changed_input_reprepares_regenerates_and_bounds_retries() {
+        let (_temp, root, meetings, settings, folder) = multipart_fixture();
+        let id = IDS[0];
+        fs::write(folder.join("transcript.ndjson"), b"{\"text\":\"edited\"}\n").unwrap();
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        let finished = read(&root, id).unwrap().unwrap();
+        assert!(matches!(finished.state, JobState::Done { .. }));
+        assert_eq!(finished.attempts, 1);
+
+        let inputs = core::meeting_parts::inputs(&root);
+        regenerate_in(&root, &inputs, id, &settings).unwrap();
+        fs::write(folder.join("transcript.ndjson"), b"{\"text\":\"stale\"}\n").unwrap();
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        let regenerated = read(&root, id).unwrap().unwrap();
+        assert!(matches!(regenerated.state, JobState::Done { .. }));
+        assert_eq!(
+            regenerated.attempts, 1,
+            "an asked-for replacement still runs"
+        );
+
+        let (_temp, root, meetings, settings, folder) = multipart_fixture();
+        let mut job = read(&root, id).unwrap().unwrap();
+        job.message = REPREPARED_INPUT.into();
+        store_io::write(&job_path(&root, id), &job).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        assert!(!folder.exists());
+        let settled = fs::read(job_path(&root, id)).unwrap();
+        let detail = super::super::status_records(&root, [id]);
+        assert!(detail[id].transcript_unavailable());
+        assert_eq!(detail[id].recording_reason(), Some(UNAVAILABLE_TRANSCRIPT));
+        assert_eq!(read(&root, id).unwrap().unwrap().attempts, 0);
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        assert_eq!(fs::read(job_path(&root, id)).unwrap(), settled);
+    }
+
+    #[test]
+    fn multipart_saving_part_keeps_waiting_then_runs_and_abandoned_part_settles() {
+        let (_temp, root, meetings, settings, folder) = multipart_fixture();
+        let id = IDS[0];
+        let second = meetings.join(IDS[1]);
+        let manifest_path = second.join("manifest.json");
+        let complete_manifest = fs::read(&manifest_path).unwrap();
+        let mut saving = manifest(&second).unwrap();
+        saving["status"] = "transcribing".into();
+        fs::write(&manifest_path, saving.to_string()).unwrap();
+        let lock = fs::File::create(second.join("active.lock")).unwrap();
+        lock.try_lock().unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        for _ in 0..2 {
+            make_due(&root, id);
+            drain_fake_summary(&root, &meetings, &settings).unwrap();
+            let waiting = read(&root, id).unwrap().unwrap();
+            assert!(waiting.waiting_for_transcript());
+            assert_eq!(waiting.attempts, 0);
+            assert!(!folder.exists());
+        }
+        fs::write(&manifest_path, complete_manifest).unwrap();
+        drop(lock);
+        make_due(&root, id);
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        let finished = read(&root, id).unwrap().unwrap();
+        assert!(matches!(finished.state, JobState::Done { .. }));
+        assert_eq!(finished.attempts, 1);
+
+        let (_temp, root, meetings, settings, folder) = multipart_fixture();
+        fs::write(
+            meetings.join(IDS[1]).join("manifest.json"),
+            r#"{"status":"recording"}"#,
+        )
+        .unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        assert!(read(&root, id).unwrap().unwrap().waiting_for_transcript());
+        make_due(&root, id);
+        drain_fake_summary(&root, &meetings, &settings).unwrap();
+        let detail = super::super::status_records(&root, [id]);
+        assert!(detail[id].transcript_unavailable());
+        assert_eq!(detail[id].recording_reason(), Some(ABANDONED));
+        assert_eq!(read(&root, id).unwrap().unwrap().attempts, 0);
+    }
+
     fn guard(root: &Path, id: &str) -> PathBuf {
         root.join(format!("local/recording-guard/{id}.json"))
     }

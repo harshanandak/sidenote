@@ -41,7 +41,10 @@ fn mono_i16(sample: f32) -> i16 {
 }
 
 fn wav_io_error(error: hound::Error) -> io::Error {
-    io::Error::other(error)
+    match error {
+        hound::Error::IoError(inner) => inner,
+        other => io::Error::other(other),
+    }
 }
 
 /// The error for using a writer a failed write has poisoned.
@@ -108,21 +111,54 @@ pub fn write_empty_track(path: &Path, sample_rate: u32) -> io::Result<TrackManif
     })
 }
 
+/// Hound needs unbuffered header reads for new_append and buffered PCM writes.
+struct TrackFile(BufWriter<File>);
+
+impl io::Read for TrackFile {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        io::Write::flush(&mut self.0)?;
+        self.0.get_mut().read(bytes)
+    }
+}
+#[cfg(test)]
+thread_local! {
+    static FAIL_NEXT_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+impl io::Write for TrackFile {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        #[cfg(test)]
+        if FAIL_NEXT_WRITE.with(|fail| fail.replace(false)) {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        self.0.write(bytes)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+impl io::Seek for TrackFile {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.0.seek(pos)
+    }
+}
+
 /// Writes one track as 16-bit PCM mono WAV, padding capture gaps of at
 /// least one second with silence and recording each pad in the manifest.
 pub struct TrackWriter {
     path: PathBuf,
     sample_rate: u32,
-    writer: Option<WavWriter<BufWriter<File>>>,
+    writer: Option<WavWriter<TrackFile>>,
     manifest: TrackManifest,
     failed: bool,
+    restarted: bool,
 }
 
 impl TrackWriter {
     /// Creates the track file; its parent directory must already exist.
     pub fn create(path: &Path, sample_rate: u32) -> io::Result<Self> {
-        let writer = WavWriter::create(
-            path,
+        let writer = WavWriter::new(
+            TrackFile(BufWriter::new(File::create(path)?)),
             WavSpec {
                 channels: 1,
                 sample_rate,
@@ -145,6 +181,7 @@ impl TrackWriter {
                 ..TrackManifest::default()
             },
             failed: false,
+            restarted: false,
         })
     }
 
@@ -211,13 +248,62 @@ impl TrackWriter {
         if let Some(gap) = gap {
             self.manifest.gaps.push(gap);
         }
+        let interval = u64::from(self.sample_rate).max(1) * 3;
+        let previous = self.manifest.samples / interval;
         self.manifest.samples += missing + packet.samples.len() as u64;
+        if self.manifest.samples / interval != previous
+            && let Err(error) = writer.flush().map_err(wav_io_error)
+        {
+            self.failed = true;
+            return Err(error);
+        }
         self.manifest.first_pts_us = first_pts_us;
         if packet.pts_us.is_some() {
             self.manifest.last_pts_us = packet.pts_us;
         }
         self.manifest.first_arrival_us = first_arrival_us;
         Ok(())
+    }
+
+    /// Retry once only at a complete packet boundary. A failed flush may
+    /// already have committed the whole packet, in which case never replay it.
+    pub(crate) fn restart_packet(&mut self, packet: &Packet, before: u64) -> io::Result<()> {
+        if !self.failed || self.restarted {
+            return Err(failed_error(&self.manifest.file));
+        }
+        self.restarted = true;
+        drop(self.writer.take());
+        let mut file = OpenOptions::new().read(true).write(true).open(&self.path)?;
+        let samples = self.manifest.samples;
+        let mut header = [0; 44];
+        io::Read::read_exact(&mut file, &mut header)?;
+        if samples > u64::from((u32::MAX - 36) / 2)
+            || file.metadata()?.len() != 44 + 2 * samples
+            || header != empty_track_header(self.sample_rate, samples)
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        io::Seek::rewind(&mut file)?;
+        self.writer =
+            Some(WavWriter::new_append(TrackFile(BufWriter::new(file))).map_err(wav_io_error)?);
+        self.failed = false;
+        if samples == before {
+            self.push(packet)?;
+        } else {
+            self.manifest.first_pts_us = self.manifest.first_pts_us.or(packet.pts_us);
+            self.manifest.last_pts_us = packet.pts_us.or(self.manifest.last_pts_us);
+            self.manifest
+                .first_arrival_us
+                .get_or_insert(packet.arrival_us);
+        }
+        let flushed = self
+            .writer
+            .as_mut()
+            .expect("reopened writer")
+            .flush()
+            .map_err(wav_io_error);
+        self.failed = flushed.is_err();
+        flushed
     }
 
     /// The track summary so far.
@@ -255,6 +341,51 @@ mod tests {
     }
 
     #[test]
+    fn restart_keeps_the_prefix_and_appends_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("system.wav");
+        let mut writer = TrackWriter::create(&path, 16000).unwrap();
+        writer
+            .push(&packet(Source::System, 16000, 0, &[0.5; 48000]))
+            .unwrap();
+        let prefix = std::fs::read(&path).unwrap();
+        FAIL_NEXT_WRITE.with(|fail| fail.set(true));
+        let next = packet(Source::System, 16000, 3_001_000, &[-0.5; 16]);
+        assert_eq!(
+            writer.push(&next).unwrap_err().kind(),
+            io::ErrorKind::StorageFull
+        );
+        writer.restart_packet(&next, 48000).unwrap();
+        assert_eq!(writer.finish().unwrap().samples, 48016);
+        let bytes = std::fs::read(path).unwrap();
+        assert_eq!(&bytes[44..prefix.len()], &prefix[44..]);
+        assert_eq!(
+            &bytes[prefix.len()..],
+            mono_i16(-0.5).to_le_bytes().repeat(16)
+        );
+    }
+
+    #[test]
+    fn restart_refuses_to_overwrite_a_partial_packet() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("system.wav");
+        let mut writer = TrackWriter::create(&path, 16000).unwrap();
+        let audio = packet(Source::System, 16000, 0, &[0.0; 48000]);
+        writer.push(&audio).unwrap();
+        FAIL_NEXT_WRITE.with(|fail| fail.set(true));
+        assert!(writer.push(&audio).is_err());
+        drop(writer.writer.take());
+        io::Write::write_all(
+            &mut OpenOptions::new().append(true).open(&path).unwrap(),
+            &[123],
+        )
+        .unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        assert!(writer.restart_packet(&audio, 48000).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), saved);
+    }
+
+    #[test]
     fn writer_fills_a_capture_gap_with_silence_and_records_it() {
         let directory = tempfile::tempdir().unwrap();
         let mut writer = TrackWriter::create(&directory.path().join("system.wav"), 16_000).unwrap();
@@ -268,6 +399,9 @@ mod tests {
             writer.push(&packet).unwrap();
         }
         assert_eq!(fixture.recv(Duration::ZERO), SourceEvent::Ended);
+        let checkpoint = hound::WavReader::open(directory.path().join("system.wav")).unwrap();
+        assert_eq!(checkpoint.duration(), 83_200);
+        drop(checkpoint);
         assert_eq!(writer.manifest().samples, 83_200);
         assert_eq!(writer.manifest().gaps.len(), 1);
         assert_eq!(writer.manifest().gaps[0].start_ms, 200);
