@@ -338,7 +338,7 @@ fn row_avatar(name: &str, overlap: bool, ring: rune::Color, p: Palette) -> El {
     let disc = col()
         .size(20.0, 20.0)
         .radius(10.0)
-        .fill(p.chip)
+        .fill(if ring == p.chip { p.bg } else { p.chip })
         .center()
         .label(name)
         .child(
@@ -2356,6 +2356,72 @@ mod tests {
             title_el.rect[3] < 33.0,
             "the title stays on one line, cut off with an ellipsis"
         );
+    }
+
+    #[test]
+    fn avatar_discs_stay_distinct_from_the_row_backing() {
+        crate::test_paths::isolate();
+        for dark in [false, true] {
+            for search in ["", "Moonflower"] {
+                let mut meeting = synthetic_meeting("1793955600000-1", "Moonflower");
+                meeting.summary.people = vec!["Ada".into()];
+                let mut state = home_state(vec![meeting]);
+                state.theme_mode = if dark {
+                    core::ThemeMode::Dark
+                } else {
+                    core::ThemeMode::Light
+                };
+                state.search = rune::TextEdit::new(search);
+                state.refresh_list();
+                let p = super::super::page_palette(&state, dark);
+                let mut rt = render_home(state, 1334.0);
+                let key = "meeting-1793955600000-1";
+                for hovered in [false, true] {
+                    if hovered {
+                        let (x, y) = rt.find(key).expect("meeting row");
+                        rt.pointer_move(x, y);
+                        rt.frame(0.2);
+                    }
+                    rt.settle_all();
+                    rt.frame(0.0);
+                    assert_eq!(rt.state.hovered_meeting.is_some(), hovered);
+                    let selected = !search.is_empty();
+                    assert_eq!(rt.state.shows_cursor_at(0), selected);
+                    let elements = rt.elements();
+                    let parent = |child: &rune::ElementInfo| {
+                        let path = child.path.rsplit_once('/').unwrap().0;
+                        elements
+                            .iter()
+                            .find(|e| !e.exiting && e.path == path)
+                            .unwrap()
+                    };
+                    let disc = elements
+                        .iter()
+                        .find(|e| !e.exiting && e.label.as_deref() == Some("Ada"))
+                        .expect("avatar disc");
+                    let ring = parent(disc);
+                    let backing = if selected {
+                        p.chip
+                    } else if hovered {
+                        p.card
+                    } else {
+                        p.bg
+                    };
+                    if selected || hovered {
+                        let row = elements
+                            .iter()
+                            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                            .unwrap();
+                        assert_eq!(parent(parent(row)).fill, backing);
+                    }
+                    assert_eq!(ring.fill, backing);
+                    assert_ne!(disc.fill, ring.fill);
+                    if !selected {
+                        assert_eq!(disc.fill, p.chip);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
