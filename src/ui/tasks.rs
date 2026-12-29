@@ -2646,6 +2646,7 @@ fn group_control(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             let selected = s.tasks.grouping_loaded && s.tasks.grouping == by;
             menu = menu.child(
                 menu_row(name, p, None, selected.then_some(&icons::CHECK), None)
+                    .h(Space::X32)
                     .key(format!(
                         "task-group-choice-{}",
                         name.replace(' ', "-").to_lowercase()
@@ -2749,7 +2750,7 @@ fn status_filter(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             }),
         )
         .open(s.tasks.status_menu)
-        .placement(Placement::BottomEnd)
+        .placement(Placement::BottomStart)
         .min_width(150.0);
     if s.tasks.status_menu {
         menu = menu.on_close(|s: &mut State| s.tasks.status_menu = false);
@@ -2769,7 +2770,7 @@ fn status_filter(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             );
         }
     }
-    menu.build(k, layer)
+    menu.build(&super::theme::menu_kit(k.clone()), layer)
 }
 
 fn filters_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
@@ -2795,7 +2796,8 @@ fn filters_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         )
         .open(open)
         .placement(Placement::BottomEnd)
-        .min_width(Size::SEARCH_W);
+        .min_width(Size::SEARCH_W)
+        .max_width(300.0);
     if open {
         menu = menu
             .on_close(|s: &mut State| s.tasks.close_menus())
@@ -7887,6 +7889,108 @@ mod tests {
                 assert!(rt.state.tasks.meeting.is_some());
                 assert!(!rt.state.tasks.filters_menu && rt.state.tasks.filter_menu.is_none());
             }
+        }
+    }
+
+    #[test]
+    fn tasks_toolbar_menus_align_and_share_32px_rows() {
+        for (width, height) in [(1280.0, 900.0), (390.0, 844.0)] {
+            let mut rt = tasks_page();
+            rt.set_viewport((width, height), 1.0);
+            rt.update(|s, _| {
+                s.sidebar_sized.set(true);
+                s.sidebar_open.set(width > 820.0);
+                seed_manual_tasks(&mut s.tasks, &[("open", false)]);
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+
+            tap_task_control(&mut rt, "task-status-filter");
+            rt.settle_all();
+            rt.frame(0.0);
+            let trigger = task_element(&rt, "task-status-filter");
+            let status = rt
+                .presented("tasks-status-menu-menu")
+                .expect("status menu")
+                .0;
+            assert!(
+                status[0] >= trigger.rect[0] - 1.0,
+                "status menu hangs left of its trigger: {status:?} vs {:?}",
+                trigger.rect
+            );
+            assert!(
+                status[0] <= trigger.rect[0] + 1.0,
+                "status menu starts right of its trigger at {width}: {status:?} vs {:?}",
+                trigger.rect
+            );
+            assert!(
+                status[0] >= 0.0
+                    && status[1] >= 0.0
+                    && status[0] + status[2] <= width + 0.5
+                    && status[1] + status[3] <= height + 0.5,
+                "status menu outside {width}x{height}: {status:?}"
+            );
+            assert_eq!(task_element(&rt, "tasks-status-menu-item0").rect[3], 32.0);
+
+            rt.update(|s, _| s.tasks.close_menus());
+            rt.frame(0.0);
+            tap_task_control(&mut rt, "task-filters");
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(task_element(&rt, "tasks-filter-person").rect[3], 32.0);
+
+            rt.update(|s, _| s.tasks.close_menus());
+            rt.frame(0.0);
+            tap_task_control(&mut rt, "task-grouping");
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(
+                task_element(&rt, "task-group-choice-due-date").rect[3],
+                32.0
+            );
+        }
+    }
+
+    #[test]
+    fn tasks_filters_menu_stays_bounded_with_a_long_meeting_filter() {
+        let title =
+            "Quarterly Cross-Functional Architecture & Reliability Alignment Review Session";
+        for (width, height) in [(1280.0, 900.0), (390.0, 844.0)] {
+            let root = tempfile::tempdir().unwrap();
+            let mut rt = tasks_page();
+            rt.set_viewport((width, height), 1.0);
+            rt.update(|s, _| {
+                s.sidebar_sized.set(true);
+                s.sidebar_open.set(width > 820.0);
+                seed_meeting_tasks(
+                    s,
+                    root.path(),
+                    &[(
+                        "1800000000001-1",
+                        title,
+                        r#"[{"task":"Prepare the brief"}]"#,
+                    )],
+                );
+                s.tasks.meeting = Some("1800000000001-1".into());
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            tap_task_control(&mut rt, "task-filters");
+            rt.settle_all();
+            rt.frame(0.0);
+            let menu = rt
+                .presented("tasks-filters-menu-menu")
+                .expect("filters menu")
+                .0;
+            assert!(
+                menu[2] <= 320.0,
+                "filters menu too wide at {width}: {menu:?}"
+            );
+            assert!(
+                menu[0] >= 0.0 && menu[0] + menu[2] <= width + 0.5,
+                "filters menu outside viewport at {width}: {menu:?}"
+            );
+            assert_eq!(task_element(&rt, "tasks-filter-meeting").rect[3], 32.0);
         }
     }
 
