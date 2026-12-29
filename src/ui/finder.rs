@@ -718,7 +718,18 @@ impl State {
                     tx.scroll_to_y("meeting-scroll", 0.0);
                 }
             }
-            Target::Task(id, stable) => self.open_task_by_identity(&id, &stable, 0),
+            Target::Task(id, stable) => {
+                if matches!(self.page(), Page::Home | Page::Check) {
+                    self.open_task_by_identity(&id, &stable, 0);
+                } else if let Err(reason) = self.try_open_task_by_identity(&id, &stable, 0) {
+                    self.show_toast_as(
+                        ToastKind::Problem,
+                        reason,
+                        std::time::Duration::from_secs(4),
+                        tx,
+                    );
+                }
+            }
             Target::Transcript(id, line, _) => {
                 self.select(&id, tx);
                 if self
@@ -2041,6 +2052,118 @@ mod tests {
         crate::ui::area_scene::wait(&mut state);
         state.wait_for_finder();
         assert!(has_task(&state));
+    }
+
+    fn task_search(view: View) -> State {
+        let mut s = State::new();
+        s.config.features.tasks = true;
+        s.go_home();
+        s.view = view;
+        let mut meeting = super::super::perf_meeting(
+            "mistvale".into(),
+            "Weekly review".into(),
+            chrono::Local::now(),
+            Default::default(),
+        );
+        for (id, task) in [("first", "Review notes"), ("second", "Ship cobalt")] {
+            meeting.summary.todo.push(core::Todo {
+                id: id.into(),
+                task: task.into(),
+                ..Default::default()
+            });
+        }
+        s.meetings = vec![meeting];
+        s.tasks.all = core::build_tasks(
+            &s.meetings,
+            &Default::default(),
+            &Default::default(),
+            &s.tasks.overrides,
+            &Default::default(),
+        );
+        s.tasks.items = s.tasks.all.clone();
+        if view == View::Tasks {
+            assert!(s.open_task("mistvale", 0));
+            s.tasks.inputs.owner.text = "Rowan".into();
+        }
+        s.check.diary_return = Some("diary-origin".into());
+        s.open_finder();
+        s.finder_query.text = "cobalt".into();
+        s.finder_changed();
+        s.wait_for_finder();
+        let f = s.finder.as_ref().unwrap();
+        assert!(matches!(f.entries[f.cursor].target, Target::Task(..)));
+        s
+    }
+
+    fn enter_task_result(state: State) -> rune::Runtime<State> {
+        let mut rt = rune::Runtime::new(state, |_, _| el(), (1280.0, 900.0), rune::Env::default());
+        rt.update(|s, tx| {
+            assert!(key(s, &Key::Enter.into(), tx));
+            assert!(s.finder.is_none());
+        });
+        rt
+    }
+
+    #[test]
+    fn stale_task_results_report_on_the_originating_page() {
+        crate::test_paths::isolate();
+        for view in [View::People, View::Meetings, View::Home] {
+            let mut s = task_search(view);
+            if view == View::Meetings {
+                s.tasks.all.extend_from_within(..);
+            } else {
+                s.tasks.all.clear();
+            }
+            let mut rt = enter_task_result(s);
+            let s = &mut rt.state;
+            assert_eq!(s.view, view);
+            assert!(s.tasks.panel.is_none());
+            assert_eq!(s.check.diary_return.as_deref(), Some("diary-origin"));
+            let reason = "Source unavailable. Open Tasks to browse current work.";
+            if view == View::Home {
+                assert_eq!(s.check.notice.as_deref(), Some(reason));
+            } else {
+                assert_eq!(s.toast_kind(), ToastKind::Problem);
+                assert_eq!(s.toast.as_ref().unwrap().0, reason);
+                s.go_home();
+                assert!(s.check.notice.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn finder_keeps_a_blocking_owner_draft_and_unrelated_diary_notice() {
+        crate::test_paths::isolate();
+        let mut s = task_search(View::Tasks);
+        s.check.notice = Some("Earlier diary notice".into());
+        let rt = enter_task_result(s);
+        let s = &rt.state;
+        assert_eq!(s.toast_kind(), ToastKind::Problem);
+        assert_eq!(
+            s.toast.as_ref().unwrap().0,
+            "Your task draft is kept. Save or cancel it in Tasks first."
+        );
+        assert_eq!(s.view, View::Tasks);
+        assert_eq!(s.tasks.inputs.owner.text, "Rowan");
+        assert!(
+            matches!(&s.tasks.panel, Some(super::super::tasks::Panel::Task((id, 0))) if id == "mistvale")
+        );
+        assert_eq!(s.check.diary_return.as_deref(), Some("diary-origin"));
+        assert_eq!(s.check.notice.as_deref(), Some("Earlier diary notice"));
+    }
+
+    #[test]
+    fn finder_opens_a_current_task_from_people_without_a_problem_toast() {
+        crate::test_paths::isolate();
+        let rt = enter_task_result(task_search(View::People));
+        let s = &rt.state;
+        assert_eq!(s.view, View::Tasks);
+        assert!(
+            matches!(&s.tasks.panel, Some(super::super::tasks::Panel::Task((id, 1))) if id == "mistvale")
+        );
+        assert!(s.check.diary_return.is_none());
+        assert!(s.toast.is_none());
+        assert!(s.check.notice.is_none());
     }
 
     #[test]
