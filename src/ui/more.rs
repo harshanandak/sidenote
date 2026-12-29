@@ -36,9 +36,24 @@ pub(super) enum Part {
     Todos,
 }
 
+/// The Markdown heading, facts and edit notice can all exist without a summary body.
+fn has_summary_body(m: &Meeting) -> bool {
+    let s = &m.summary;
+    s.context
+        .iter()
+        .chain(&s.verify)
+        .any(|v| !v.trim().is_empty())
+        || s.todo.iter().any(|t| !t.task.trim().is_empty())
+        || s.to_settle.iter().any(|q| !q.question.trim().is_empty())
+        || s.topics.iter().any(|topic| {
+            !topic.title.trim().is_empty() || topic.points.iter().any(|p| !p.text.trim().is_empty())
+        })
+}
+
 impl Part {
     fn text(self, m: &Meeting) -> String {
         match self {
+            Self::Notes if !has_summary_body(m) => String::new(),
             Self::Notes => export::notes_markdown(m),
             Self::Decisions => {
                 let mut decisions = export::decisions_markdown(m);
@@ -271,7 +286,7 @@ pub fn menu(s: &State, k: &Kit, m: &Meeting, scope: &str, p: Palette, layer: &mu
         let summary = col().child(copy(
             "Copy summary",
             Part::Notes,
-            true,
+            has_summary_body(m),
             Some("Ctrl+Shift+C"),
         ));
         let menu = if scope == "meeting" {
