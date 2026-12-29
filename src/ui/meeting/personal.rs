@@ -66,17 +66,15 @@ pub(super) fn action(s: &State, m: &Meeting, p: Palette) -> Option<El> {
 }
 
 fn notes_button(notes: &str, p: Palette) -> El {
-    button(
-        if notes.is_empty() {
-            "Add notes"
-        } else {
-            "Edit notes"
-        },
-        Ghost,
-        p,
-    )
-    .key("personal-open")
-    .self_start()
+    let (label, margin) = if notes.is_empty() {
+        ("Add notes", Space::X0)
+    } else {
+        ("Edit notes", Space::X12)
+    };
+    button(label, Neutral, p)
+        .key("personal-open")
+        .self_start()
+        .mb(margin)
 }
 
 fn run(s: &mut State, work: impl FnOnce(PathBuf) -> ResultMsg + Send + 'static) {
@@ -386,12 +384,17 @@ mod tests {
             col()
                 .w_full()
                 .px(Space::X16)
+                .gap(Space::X0)
                 .child(notes_button(notes, theme::palette(false)))
                 .child(col().key("notes-body").w_full().h(20.0))
         }
 
+        let p = theme::palette(false);
         for width in [640.0, 320.0] {
-            for (notes, label) in [("Existing note", "Edit notes"), ("", "Add notes")] {
+            for (notes, label, gap) in [
+                ("Existing note", "Edit notes", Space::X12),
+                ("", "Add notes", Space::X0),
+            ] {
                 let mut rt = Runtime::with_text(
                     notes,
                     view,
@@ -417,6 +420,13 @@ mod tests {
                 assert_eq!(target.rect[0], body[0]);
                 assert!(target.rect[2] < body[2]);
                 assert!((target.rect[2] - text.rect[2] - 2.0 * Space::X12).abs() <= 1.0);
+                assert_eq!(target.fill, p.card);
+                assert_eq!(target.border_color, Some(p.button_border));
+                let trailing = body[1] - target.rect[1] - target.rect[3];
+                assert!(
+                    (trailing - gap).abs() <= 1.0,
+                    "{label} at width {width} has {trailing} px of trailing margin, expected {gap}"
+                );
             }
         }
     }
