@@ -35,6 +35,7 @@ pub(super) struct Job {
     pub model: String,
     pub instructions: String,
     pub updated_at: i64,
+    #[serde(deserialize_with = "saved_message")]
     pub message: String,
     pub request: Option<Request>,
     #[serde(default)]
@@ -441,7 +442,31 @@ fn verify_capture(
     Ok(capture)
 }
 
-pub const UNAVAILABLE_TRANSCRIPT: &str = "There is no usable transcript for this meeting. If its audio was kept, transcribe it again, then press Try again.";
+pub const UNAVAILABLE_TRANSCRIPT: &str = "There is no usable transcript for this meeting. If its audio was kept, transcribe it, then press Try again.";
+
+/// Reasons that earlier versions saved in job files, each with the sentence that replaced it.
+const REPLACED_REASONS: [(&str, &str); 2] = [
+    (
+        "There is no transcript to summarise yet. Transcribe this meeting again, then generate notes.",
+        MISSING_TEXT,
+    ),
+    (
+        "There is no usable transcript for this meeting. If its audio was kept, transcribe it again, then press Try again.",
+        UNAVAILABLE_TRANSCRIPT,
+    ),
+];
+
+/// Reads a job's saved message, giving the current sentence for one an earlier version saved.
+/// Reasons are compared by their text, so every reader of a job file must use this.
+pub(super) fn saved_message<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let message = String::deserialize(deserializer)?;
+    Ok(REPLACED_REASONS
+        .into_iter()
+        .find(|(old, _)| *old == message)
+        .map_or(message, |(_, new)| new.to_owned()))
+}
 
 pub const INTERRUPTED: &str =
     "The recording was interrupted, and Sidenote could not use its transcript.";
@@ -916,7 +941,7 @@ pub(super) fn manifest(folder: &Path) -> io::Result<serde_json::Value> {
         .map_err(io::Error::from)
 }
 pub const MISSING_TEXT: &str =
-    "There is no transcript to summarise yet. Transcribe this meeting again, then generate notes.";
+    "There is no transcript to summarise yet. Transcribe this meeting, then generate notes.";
 pub const MISSING_AUDIO: &str = "No audio was saved, so notes can't be made.";
 pub const INPUT_UNREADABLE: &str = "This meeting's saved words can't be read right now.";
 
@@ -3536,6 +3561,35 @@ mod damaged_guard_tests {
         let job = read(&root, id).unwrap().unwrap();
         assert_eq!(job.message, MISSING_AUDIO);
         assert_eq!(job.attempts, 0);
+    }
+
+    #[test]
+    fn first_transcription_reasons_replace_the_ones_earlier_versions_saved() {
+        let (_temp, root, _, _) = fixture();
+        let id = IDS[0];
+        assert_eq!(
+            REPLACED_REASONS.map(|(_, new)| new),
+            [MISSING_TEXT, UNAVAILABLE_TRANSCRIPT]
+        );
+        for (old, new) in REPLACED_REASONS {
+            assert!(!new.contains("ranscribe this meeting again"), "{new}");
+            assert!(!new.contains("ranscribe it again"), "{new}");
+            let mut job = read(&root, id).unwrap().unwrap();
+            unavailable_transcript(&root, id, &mut job, old).unwrap();
+            let saved = fs::read_to_string(job_path(&root, id)).unwrap();
+            assert!(saved.contains(old), "{saved}");
+
+            assert_eq!(read(&root, id).unwrap().unwrap().message, new);
+            let listed = super::super::status_records(&root, [id])
+                .remove(id)
+                .unwrap();
+            let single = super::super::status_record(&root, id).unwrap();
+            for detail in [listed, single] {
+                assert_eq!(detail.message, new);
+                assert_eq!(detail.recording_reason(), Some(new));
+                assert!(detail.transcript_unavailable());
+            }
+        }
     }
 
     #[test]
