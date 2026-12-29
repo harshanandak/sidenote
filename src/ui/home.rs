@@ -3293,6 +3293,179 @@ mod tests {
         isolated_process::acknowledge_pass();
     }
 
+    /// Home shows two columns from this pane width up. `home_page_shell` compares the measured
+    /// pane with the same number, written there as a literal.
+    const TWO_COLUMN_PANE: f32 = 780.0;
+
+    #[test]
+    fn home_from_the_drawer_keeps_sections_apart_in_the_pane_and_above_ask() {
+        const SECTIONS: [&str; 5] = [
+            "home-today",
+            "home-needs-you",
+            "home-active-projects",
+            "home-teams",
+            "home-new-memory",
+        ];
+        if in_parent("home_from_the_drawer_keeps_sections_apart_in_the_pane_and_above_ask") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        s.config.features.projects = true;
+        s.config.features.people = true;
+        s.config.features.tasks = true;
+        s.config.features.memory = true;
+        s.ai_notes.settings = Some(profile("Casey"));
+        s.meetings = vec![meeting(
+            root.path(),
+            TODAY,
+            r#"{"title":"Weekly sync","todo":[{"task":"Send the schedule","owner":"Casey"}]}"#,
+        )];
+        let mid = s.meetings[0].id.clone();
+        s.refresh_areas();
+        wait_for_areas(&mut s);
+        for idx in 1..=3 {
+            let project = format!("Project {idx}");
+            let team = format!("Team {idx}");
+            s.tasks.names.push(project.clone());
+            s.areas
+                .activity
+                .projects
+                .insert(sidenote::core::areas::project_id(&project));
+            s.tasks.all.push(open_task(
+                &mid,
+                &format!("Task for {project}"),
+                &project,
+                &team,
+                Some(TODAY + chrono::Duration::days(idx)),
+            ));
+            s.tasks.teams.teams.push(sidenote::core::Team {
+                id: format!("t-{idx}"),
+                name: team,
+                members: vec![],
+                aliases: Default::default(),
+            });
+            s.memory.records.push(memory_record(
+                &format!("m-{idx}"),
+                RecordType::Decision,
+                &format!("Fresh decision {idx}"),
+                None,
+                &format!("{}T10:0{idx}:00+00:00", TODAY.format("%Y-%m-%d")),
+            ));
+        }
+        s.open_people();
+        s.sidebar_open.set(false);
+        let mut rt = rune::Runtime::with_text(
+            s,
+            super::super::view,
+            (390.0, 844.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        settle(&mut rt);
+        let rect = |rt: &rune::Runtime<State>, key: &str| rt.presented(key).expect(key).0;
+        let sections = |rt: &rune::Runtime<State>| SECTIONS.map(|key| rect(rt, key));
+        let assert_apart = |rt: &rune::Runtime<State>, context: &str| {
+            let rects = sections(rt);
+            for (i, a) in rects.iter().enumerate() {
+                assert!(a[2] > 0.0 && a[3] > 0.0, "{context}: {} {a:?}", SECTIONS[i]);
+                for (j, b) in rects.iter().enumerate().skip(i + 1) {
+                    assert!(
+                        a[0] + a[2] <= b[0]
+                            || b[0] + b[2] <= a[0]
+                            || a[1] + a[3] <= b[1]
+                            || b[1] + b[3] <= a[1],
+                        "{context}: {} {a:?} overlaps {} {b:?}",
+                        SECTIONS[i],
+                        SECTIONS[j]
+                    );
+                }
+            }
+        };
+        let assert_in_pane = |rt: &rune::Runtime<State>, context: &str| {
+            let pane = rect(rt, "meeting-pane");
+            assert_eq!((pane[0], pane[2]), (0.0, 390.0), "{context}");
+            for (key, r) in SECTIONS.iter().zip(sections(rt)) {
+                assert!(
+                    r[0] >= pane[0] && r[0] + r[2] <= pane[0] + pane[2],
+                    "{context}: {key} {r:?} leaves {pane:?}"
+                );
+            }
+        };
+        let assert_clears_ask = |rt: &mut rune::Runtime<State>, context: &str| {
+            let [x, y, w, h] = rect(rt, "home-scroll");
+            rt.wheel(x + w / 2.0, y + h / 2.0, -5000.0);
+            settle(rt);
+            let end = rt.scroll_offset_f64("home-scroll").unwrap().1;
+            assert!(end > 0.0, "{context}: Home does not scroll");
+            rt.wheel(x + w / 2.0, y + h / 2.0, -5000.0);
+            settle(rt);
+            assert_eq!(rt.scroll_offset_f64("home-scroll").unwrap().1, end);
+            let last = sections(rt)
+                .iter()
+                .map(|r| r[1] + r[3])
+                .fold(f32::MIN, f32::max);
+            let bar = rect(rt, "ask-overlay")[1].min(rect(rt, "ask-pill")[1]);
+            assert!(
+                last > y && last <= bar,
+                "{context}: the last section ends at {last}, the Ask bar starts at {bar}"
+            );
+        };
+
+        assert!(rt.state.page() == Page::People);
+        assert!(!rt.state.sidebar_is_open());
+        assert!(rt.find("nav-home").is_none());
+        click(&mut rt, "sidebar-toggle");
+        assert!(rt.state.sidebar_is_open());
+        click(&mut rt, "nav-home");
+        assert!(rt.state.page() == Page::Home);
+        assert!(!rt.state.sidebar_is_open());
+        assert!(rt.find("nav-home").is_none() && rt.find("nav-scrim").is_none());
+        assert_apart(&rt, "390, drawer closed");
+        assert_in_pane(&rt, "390, drawer closed");
+
+        let closed = sections(&rt);
+        click(&mut rt, "sidebar-toggle");
+        assert!(rt.state.sidebar_is_open() && rt.state.page() == Page::Home);
+        let (drawer, scrim) = (rect(&rt, "nav"), rect(&rt, "nav-scrim"));
+        assert_eq!((drawer[0], scrim[0], scrim[2]), (0.0, 0.0, 390.0));
+        assert!(drawer[2] > closed[0][0], "the drawer lies over Home");
+        assert_in_pane(&rt, "390, drawer open");
+        assert_eq!(sections(&rt), closed, "the drawer moves nothing");
+        click(&mut rt, "sidebar-toggle");
+        assert!(!rt.state.sidebar_is_open());
+        assert_clears_ask(&mut rt, "390");
+
+        for docked in [false, true] {
+            rt.update(|s, _| s.sidebar_open.set(docked));
+            rt.set_viewport((1500.0, 900.0), 1.0);
+            settle(&mut rt);
+            assert_apart(&rt, "1500");
+            let sidebar = rect(&rt, "meeting-pane")[0];
+            assert_eq!(sidebar > 0.0, docked);
+            for (pane, wide) in [(TWO_COLUMN_PANE, true), (TWO_COLUMN_PANE - 1.0, false)] {
+                let context = format!("pane {pane}, docked {docked}");
+                rt.set_viewport((pane + sidebar, 900.0), 1.0);
+                settle(&mut rt);
+                assert_eq!(rect(&rt, "page-shell")[2], pane, "{context}");
+                let left = rect(&rt, "home-left-col");
+                let right = rect(&rt, "home-right-col");
+                if wide {
+                    assert_eq!(left[1], right[1], "{context}");
+                    assert!(left[0] + left[2] < right[0], "{context}");
+                } else {
+                    assert_eq!(left[0], right[0], "{context}");
+                    assert!(left[1] + left[3] < right[1], "{context}");
+                }
+                assert_apart(&rt, &context);
+            }
+        }
+        rt.set_viewport((1500.0, 480.0), 1.0);
+        settle(&mut rt);
+        assert_clears_ask(&mut rt, "1500");
+        isolated_process::acknowledge_pass();
+    }
+
     fn memory_record(
         id: &str,
         record_type: RecordType,
