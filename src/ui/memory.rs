@@ -3606,7 +3606,11 @@ fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Pa
                 title: "Use original wording",
                 detail: Some(&pr.text),
                 evidence: choice_two_ev,
-                effect: "Saves the original suggestion without your comment",
+                effect: if pr.op == ProposalOp::Supersede {
+                    "Replaces the saved version without your comment"
+                } else {
+                    "Saves the original suggestion without your comment"
+                },
                 selected: selected_choice == 1,
                 target: (pr.id.clone(), 1),
             },
@@ -7934,6 +7938,65 @@ mod refresh_tests {
     }
 
     #[test]
+    fn revised_proposal_choices_describe_the_effect_of_each_wording() {
+        const SAVE: &str = "Saves the original suggestion without your comment";
+        const REPLACE: &str = "Replaces the saved version without your comment";
+        const ORIGINAL: &str = "The pilot ends in March.";
+        const REVISED: &str = "The pilot ends on March 15.";
+        for (op, primary, original, absent) in [
+            (
+                ProposalOp::Supersede,
+                "Replaces the saved version",
+                REPLACE,
+                SAVE,
+            ),
+            (ProposalOp::Add, "Saves this to Memory", SAVE, REPLACE),
+        ] {
+            let mut file = migrated_snapshot().file.file;
+            let mut pp = sample_proposal();
+            if op == ProposalOp::Supersede {
+                let target = synthetic_record("pilot-end", RecordType::Decision, "Pilot");
+                pp.proposal.target_id = Some(target.id.clone());
+                pp.proposal.target_updated_at = Some(target.updated_at.clone());
+                file.records.push(target);
+            }
+            pp.proposal.op = op;
+            pp.proposal.text = ORIGINAL.into();
+            pp.comment = Some("Specify March 15".into());
+            let request = pp.revision_request().unwrap();
+            let temp = tempfile::tempdir().unwrap();
+            file.proposals = vec![pp];
+            let store = seed_memory(temp.path(), &file);
+            assert!(store.save_revision(&request, REVISED).unwrap());
+            let mut state = memory_page_state(true);
+            state.memory.apply_file(MemoryView::read(&store).unwrap());
+            state.memory.tab = Tab::Review;
+            state.memory.panel = true;
+            state.memory.cursor = Some("sample".into());
+
+            let rt = render_memory_page(state, 640.0);
+            for (key, texts) in [
+                ("prop-choice-1", ["Use revised wording", REVISED, primary]),
+                (
+                    "prop-choice-2",
+                    ["Use original wording", ORIGINAL, original],
+                ),
+            ] {
+                for text in texts {
+                    assert!(
+                        rt.elements().iter().any(|el| {
+                            el.path.split('/').any(|part| part == key)
+                                && el.text.as_deref() == Some(text)
+                        }),
+                        "{key} missing {text}"
+                    );
+                }
+            }
+            assert!(!has_text(&rt, absent));
+        }
+    }
+
+    #[test]
     fn proposal_choices_show_quote_speaker_source_and_effect() {
         let m1 = synthetic_meeting_with_line(
             "m-march",
@@ -7984,6 +8047,8 @@ mod refresh_tests {
         assert!(has_text(&rt, "Workshop planning, 25 Nov"));
         assert!(has_text(&rt, "Courier options review, 24 Nov"));
         assert!(has_text(&rt, "Replaces the saved version"));
+        assert!(has_text(&rt, "Keep current version"));
+        assert!(!has_text(&rt, "Use original wording"));
         assert!(has_text(
             &rt,
             "Rejects this update and leaves memory unchanged"
