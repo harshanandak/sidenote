@@ -4827,6 +4827,7 @@ mod tests {
         assert_eq!(cursor_key(&rt), "meeting-1793955600000-2");
 
         let mut meetings = trio_meetings();
+        meetings[1].summary.context = vec!["Approved the clover trial schedule.".into()];
         meetings.insert(0, synthetic_meeting("1793955600000-4", "Invented new call"));
         replace_meetings(&mut rt, meetings);
         assert_eq!(rt.state.cursor, 2);
@@ -4862,6 +4863,7 @@ mod tests {
         let (mut rt, clipboard) = list_with_clipboard(home_state(trio_meetings()));
         key(&mut rt, Key::Down);
         let mut meetings = trio_meetings();
+        meetings[2].summary.context = vec!["Agreed to shorten the next review cycle.".into()];
         meetings.remove(1);
         for _ in 0..2 {
             replace_meetings(&mut rt, meetings.clone());
@@ -4903,6 +4905,7 @@ mod tests {
             assert!(picked.starts_with(prefix), "{picked}");
 
             let mut meetings = rt.state.meetings.clone();
+            meetings[0].summary.context = vec!["Set a date for the first prototype demo.".into()];
             let mut newest = synthetic_meeting("m-2", "Delta meeting");
             newest.started = meetings[0]
                 .started
