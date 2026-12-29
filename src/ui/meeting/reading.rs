@@ -4422,6 +4422,73 @@ mod tests {
     }
 
     #[test]
+    fn shift_return_in_a_summary_box_keeps_the_paragraph_count() {
+        if reading_test_in_parent("shift_return_in_a_summary_box_keeps_the_paragraph_count") {
+            return;
+        }
+        let id = header_fixture(2173, false, true, None);
+        let folder = core::meetings_dir().join(&id);
+        let path = folder.join("english-summary.json");
+        let mut data: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        data["context"] = serde_json::json!(["First paragraph.", "Second paragraph."]);
+        std::fs::write(path, data.to_string()).unwrap();
+        let boxes = |rt: &Runtime<State>| {
+            let shown = rt.elements();
+            (0..4)
+                .map(|n| format!("summary-input-context-{n}"))
+                .filter(|key| {
+                    shown
+                        .iter()
+                        .any(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
+                })
+                .count()
+        };
+        let menu = format!("more-meeting-{id}-button");
+        let mut rt = reading_page_at(Some(&id), (1280., 844.), None);
+        press_visible(&mut rt, &menu);
+        press_visible(&mut rt, "summary-edit");
+        assert_eq!(boxes(&rt), 2);
+        press_visible(&mut rt, "summary-input-context-0");
+        section_key(&mut rt, Key::End);
+        section_key(&mut rt, Key::Text(" Added".into()));
+        for _ in 0..2 {
+            rt.key(KeyEvent {
+                key: Key::Enter,
+                mods: rune::Mods {
+                    shift: true,
+                    ..Default::default()
+                },
+            });
+            settle_reading(&mut rt);
+        }
+        section_key(&mut rt, Key::Text(" here.".into()));
+        let edited = "First paragraph. Added here.";
+        rt.update(|s, _| {
+            assert_eq!(s.personal.summary.as_mut().unwrap().first().text, edited);
+        });
+        press_visible(&mut rt, "personal-save");
+        rt.update(|s, _| {
+            while s.personal.busy {
+                let event = s
+                    .events_rx
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                s.apply_event(event);
+            }
+        });
+        settle_reading(&mut rt);
+        assert_eq!(
+            Meeting::load(&folder).unwrap().summary.context,
+            [edited, "Second paragraph."]
+        );
+        press_visible(&mut rt, &menu);
+        press_visible(&mut rt, "summary-edit");
+        assert_eq!(boxes(&rt), 2);
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
     fn summary_editor_preserves_generated_notes_and_unsaved_text() {
         if reading_test_in_parent("summary_editor_preserves_generated_notes_and_unsaved_text") {
             return;

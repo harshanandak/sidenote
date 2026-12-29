@@ -1,6 +1,6 @@
 //! Paste for one-line fields that hold a name, title, search text or comma-separated list.
 use crate::ui::State;
-use rune::{El, TextEdit};
+use rune::{El, Key, KeyEvent, TextEdit};
 use rune_kit::TextInput;
 
 /// Line-break characters turned into separators in one-line and list fields.
@@ -9,6 +9,17 @@ pub(crate) fn line_break(ch: char) -> bool {
         ch,
         '\n' | '\r' | '\u{000b}' | '\u{000c}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
     )
+}
+
+/// Whether a key press would start a new line in a field that holds one paragraph: Return with
+/// Shift or Alt, or a line-break character typed as text. Plain Return is left to the editor.
+/// Use it from `on_key_preview`, which runs before the editor, so the key never reaches it.
+pub(crate) fn starts_new_line(ev: &KeyEvent) -> bool {
+    match &ev.key {
+        Key::Enter => ev.mods.shift || ev.mods.alt,
+        Key::Text(text) => text.contains(line_break),
+        _ => false,
+    }
 }
 
 /// Pasted text on one line: each run of line breaks, with the spaces around it, becomes `sep`,
@@ -188,6 +199,45 @@ mod tests {
         ] {
             assert_eq!(on_one_line(pasted), line, "{pasted:?}");
         }
+    }
+
+    #[test]
+    fn one_paragraph_field_keeps_out_shift_return_and_typed_breaks_but_not_plain_return() {
+        use rune::Mods;
+        let press = |key: Key, mods: Mods| KeyEvent { key, mods };
+        let shift = Mods {
+            shift: true,
+            ..Mods::default()
+        };
+        let alt = Mods {
+            alt: true,
+            ..Mods::default()
+        };
+        assert!(starts_new_line(&press(Key::Enter, shift)));
+        assert!(starts_new_line(&press(Key::Enter, alt)));
+        assert!(starts_new_line(&press(
+            Key::Text("\n".into()),
+            Mods::default()
+        )));
+        assert!(starts_new_line(&press(
+            Key::Text("\r\n".into()),
+            Mods::default()
+        )));
+        assert!(!starts_new_line(&press(Key::Enter, Mods::default())));
+        assert!(!starts_new_line(&press(
+            Key::Text("a".into()),
+            Mods::default()
+        )));
+        assert!(!starts_new_line(&press(Key::Escape, shift)));
+    }
+
+    #[test]
+    fn pasted_breaks_in_one_paragraph_field_become_one_space() {
+        let mut edit = TextEdit::new("Call");
+        assert!(paste_one_line(&mut edit, " the\n\nsupplier\r\n"));
+        assert_eq!(edit.text, "Call the supplier");
+        assert!(!paste_one_line(&mut edit, " plain text"));
+        assert_eq!(edit.text, "Call the supplier");
     }
 
     #[test]
