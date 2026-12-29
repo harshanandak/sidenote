@@ -2230,11 +2230,6 @@ impl State {
                 self.tasks.set_cursor(&row, 0);
                 self.tasks.keyboard = true;
                 self.rebuild_tasks();
-                self.pending_scroll = Some(PendingScroll {
-                    key: format!("trow-{MANUAL}/{id}-0"),
-                    center: false,
-                    left: 3,
-                });
             }
             Err(e) => {
                 self.tasks.ui.error = Some(super::project::save_notice_for(
@@ -2248,8 +2243,7 @@ impl State {
 
     // ---- the keyboard ----
 
-    /// Once a new task's row shows, lets go of the control its form returned focus to, so Enter
-    /// opens the task. Focus the user moved elsewhere stays.
+    /// Reveal the new row after refresh and release returned focus so Enter opens the task.
     pub(super) fn added_task_tick(&mut self, tx: &mut Tx) -> bool {
         if self.areas.refresh_pending {
             return false;
@@ -2258,14 +2252,21 @@ impl State {
             return false;
         };
         let returned = tx.focused() == Some(returned.as_str()) || tx.focus_within("tasks-panel");
-        if !returned
+        if self.view != View::Tasks
+            || (!returned && tx.focused().is_some())
             || self.tasks.panel.is_some()
             || !self.tasks.keyboard
             || self.cursor_row() != Some(row)
         {
             return false;
         }
-        tx.blur();
+        let Some(key) = self.tasks.cursor_key() else {
+            return false;
+        };
+        if returned {
+            tx.blur();
+        }
+        tx.scroll_into_view(format!("trow-{key}"));
         true
     }
 
@@ -6901,6 +6902,103 @@ mod tests {
         rt.elements()
             .iter()
             .any(|e| !e.exiting && e.key.as_deref() == Some("add-title"))
+    }
+
+    #[test]
+    fn adding_a_visible_task_preserves_the_list_offset_and_header_position() {
+        let _scoped = crate::test_paths::scoped();
+        for offset in [0.0, 12.0] {
+            let root = tempfile::tempdir().unwrap();
+            let (mut rt, guard) = overflowing_add_form(root.path(), 5);
+            rt.update(|_, tx| tx.scroll_to_y("tasks-scroll", offset));
+            rt.settle_all();
+            rt.frame(0.0);
+            let before = rt.scroll_offset_f64("tasks-scroll").unwrap().1;
+            assert_eq!(before, f64::from(offset));
+            let header = task_element(&rt, "tasks-header").rect[1];
+            let (id, _) = save_added_task(&mut rt);
+            show_added_task(&mut rt, guard);
+
+            let line = task_element(&rt, &format!("trow-{id}-0")).rect;
+            let view = task_element(&rt, "tasks-scroll").rect;
+            assert!(line[1] >= view[1] && line[1] + line[3] <= view[1] + view[3]);
+            assert_eq!(rt.scroll_offset_f64("tasks-scroll").unwrap().1, before);
+            assert_eq!(task_element(&rt, "tasks-header").rect[1], header);
+        }
+    }
+
+    #[test]
+    fn pointer_add_without_focus_reveals_a_distant_task_at_the_bottom() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, guard) = overflowing_add_form(root.path(), 40);
+        rt.paste("Book courier");
+        rt.frame(0.0);
+        tap_task_control(&mut rt, "add-save");
+        assert_eq!(rt.state.tasks.panel, None);
+        rt.update(|_, tx| tx.blur());
+        rt.frame(0.0);
+        assert!(focused_keys(&rt).is_empty());
+        assert_eq!(rt.scroll_offset_f64("tasks-scroll").unwrap().1, 0.0);
+        show_added_task(&mut rt, guard);
+
+        let key = rt.state.tasks.cursor_key().unwrap();
+        let line = task_element(&rt, &format!("trow-{key}")).rect;
+        let view = task_element(&rt, "tasks-scroll").rect;
+        let gap = view[1] + view[3] - line[1] - line[3];
+        assert!(rt.scroll_offset_f64("tasks-scroll").unwrap().1 > 0.0);
+        assert!(
+            line[1] >= view[1] && (-0.5..=line[3]).contains(&gap),
+            "{gap}"
+        );
+    }
+
+    #[test]
+    fn adding_a_card_beyond_the_first_page_does_not_scroll_when_shown_later() {
+        let _scoped = crate::test_paths::scoped();
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, guard) = overflowing_add_form(root.path(), 40);
+        rt.update(|s, _| s.tasks.layout = core::TasksLayout::Board);
+        rt.frame(0.0);
+        let (id, _) = save_added_task(&mut rt);
+        show_added_task(&mut rt, guard);
+
+        let key = format!("trow-{id}-0");
+        assert!(rt.find(&key).is_none());
+        assert_eq!(rt.scroll_offset_f64("tasks-scroll").unwrap().1, 0.0);
+        rt.update(|s, _| s.tasks.board_shown[core::BoardColumn::Todo.index()] = 50);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find(&key).is_some());
+        assert_eq!(rt.scroll_offset_f64("tasks-scroll").unwrap().1, 0.0);
+    }
+
+    // Dated tasks precede the undated addition. Completed tasks leave room to scroll past it.
+    fn overflowing_add_form(root: &Path, dated: usize) -> (rune::Runtime<State>, Instant) {
+        let (mut rt, guard) = add_form_from_keyboard(root);
+        rt.update(|s, _| {
+            s.tasks.grouping = TaskGrouping::Project;
+            let manual = (0..dated + 32)
+                .map(|i| ManualTask {
+                    id: format!("sample-{i}"),
+                    task: format!("Sample {i}"),
+                    mine: Some(true),
+                    due: (i < dated).then(|| "2025-01-01".into()),
+                    done: i >= dated,
+                    ..ManualTask::default()
+                })
+                .collect();
+            s.tasks.overrides = s
+                .tasks
+                .store
+                .update_overrides(|o| o.manual = manual)
+                .unwrap();
+            s.rebuild_tasks();
+        });
+        drain_task_updates(&mut rt, guard);
+        rt.settle_all();
+        rt.frame(0.0);
+        (rt, guard)
     }
 
     #[test]
