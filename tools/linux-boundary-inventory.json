@@ -141,7 +141,7 @@
 
   "src/core/companies_tests.rs": "d994933e09fe9ed7f1960f3baca857473476f5b38dbd97fe026e2d7a4fd6ff2c",
 
-  "src/core/config.rs": "0aa7a37e022f5cebd1ba8acb063a468faac93b17e7ea068a6af0cd569c92af7c",
+  "src/core/config.rs": "0cdb837e88faaa7c1f5bb47630fd502b206a48ac3d5f4adfa0810898d27175f0",
 
   "src/core/daily_check.rs": "13e5189caef1b9b9a0f3e9f3e52219baacf9a3317026dbfedd2048ff3813a42f",
 
@@ -688,6 +688,8 @@
   "src/ui/live/parts.rs": "6e2b8d11d66a58cceea836a0db10c5ea55f5342e4fee260989b0c30c20f77490",
 
   "src/ui/live/recording_control/nub.rs": "b1d90ddecd0067b6cf27a9b88d03909a9d5f2f105e0a60d757e197bd5734625a",
+
+  "src/ui/live/recording_control/nub/menu_tests.rs": "e29ec533146981be8a0b0df4215ad1690dee549cce67a1b2c9560e7efd444fdc",
 
   "src/ui/live/recording_control/nub/tests.rs": "80f5c00d6a88c3ef1f9e35895e964e739b880b5397260b0bb16454c83d2feff9",
 
