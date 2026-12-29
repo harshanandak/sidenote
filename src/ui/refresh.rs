@@ -78,6 +78,7 @@ impl TextStamps {
                 x.id == y.id
                     && x.folder == y.folder
                     && x.device == y.device
+                    && x.source_device_id == y.source_device_id
                     && x.started == y.started
                     && x.title == y.title
                     && x.minutes == y.minutes
@@ -975,6 +976,79 @@ fn walk_checked(path: &Path, out: &mut Metadata, depth: usize, watched: Option<&
         walk_checked(&folder, out, depth + 1, None);
     }
 }
+#[test]
+fn peer_source_changes_invalidate_refresh_even_when_text_is_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let local = root.join("meetings");
+    let peers = root.join("peers");
+    for folder in [local.join("101-200"), peers.join("Studio PC/100-200")] {
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("english-summary.json"),
+            br#"{"title":"Northwind"}"#,
+        )
+        .unwrap();
+    }
+    let read = || {
+        let _scope = core::file_reads::Scope::begin();
+        let (mut meetings, errors) = core::scan_catalog(root, &local, &peers);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(meetings.len(), 2);
+        meetings.sort_by_key(|m| m.device.is_some());
+        assert_eq!(meetings[0].device, None);
+        assert_eq!(meetings[1].device.as_deref(), Some("Studio PC"));
+        let stamps = TextStamps::read(&meetings);
+        (
+            meetings,
+            stamps,
+            background_metadata_in(root, &local, &peers, &[]),
+        )
+    };
+    let a = "1".repeat(32);
+    let b = "2".repeat(32);
+    let marker = |id: &str| root.join("state").join(id).join("graph-format.json");
+    let (mut before, mut stamps, mut metadata) = read();
+    assert_eq!(before[1].source_device_id, None);
+    for (id, expected) in [(&a, Some(a.as_str())), (&b, Some(b.as_str())), (&a, None)] {
+        if id == &b {
+            std::fs::remove_file(marker(&a)).unwrap();
+        }
+        let path = marker(id);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let data = serde_json::json!({"device": id, "name": "Studio PC"});
+        std::fs::write(&path, data.to_string()).unwrap();
+        let (after, mut incoming, updated) = read();
+        assert_eq!(after[1].source_device_id.as_deref(), expected);
+        assert!(metadata != updated);
+        assert!(!metadata.files.iter().any(|f| f.0 == path));
+        assert!(updated.files.iter().any(|f| f.0 == path));
+        let old = &before[1];
+        let new = &after[1];
+        assert_eq!(old.id, new.id);
+        assert_eq!(old.folder, new.folder);
+        assert_eq!(old.started, new.started);
+        assert_eq!(old.minutes, new.minutes);
+        assert_eq!(old.title, new.title);
+        assert_eq!(old.routed_revision, new.routed_revision);
+        assert_eq!(old.summary_raw, new.summary_raw);
+        assert_eq!(old.summary.edited_raw, new.summary.edited_raw);
+        assert_eq!(old.draft_raw, new.draft_raw);
+        assert_eq!(old.transcript_raw, new.transcript_raw);
+        assert_eq!(old.notes, new.notes);
+        assert!(stamps.get(old).is_some());
+        assert_eq!(stamps.get(old), incoming.get(new));
+        assert!(!stamps.same(&before[1..], &mut incoming, &after[1..]));
+        assert!(!TextStamps::default().same(&before[1..], &mut incoming, &after[1..]));
+        let (repeat, mut repeated, _) = read();
+        assert!(incoming.same(&after, &mut repeated, &repeat));
+        assert!(TextStamps::default().same(&after, &mut repeated, &repeat));
+        assert!(stamps.same(&before[..1], &mut repeated, &repeat[..1]));
+        assert!(TextStamps::default().same(&before[..1], &mut repeated, &repeat[..1]));
+        (before, stamps, metadata) = (after, incoming, updated);
+    }
+}
+
 #[test]
 fn point_edit_changes_background_metadata_and_only_its_meeting_stamp() {
     use core::summary_edits::{Field, Store};
