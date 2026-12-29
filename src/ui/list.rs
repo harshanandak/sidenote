@@ -4687,10 +4687,16 @@ mod tests {
             let (mut rt, clipboard) = list_with_clipboard(home_state(vec![meeting]));
             rt.update(|_, tx| tx.copy("Keep this".to_string()));
             settle(&mut rt);
-            assert_eq!(clipboard.text().as_deref(), Some("Keep this"));
+            assert_eq!(
+                clipboard.text().as_deref().map(String::as_str),
+                Some("Keep this")
+            );
             key(&mut rt, Key::Down);
             chord(&mut rt, 'c', true);
-            assert_eq!(clipboard.text().as_deref(), Some("Keep this"));
+            assert_eq!(
+                clipboard.text().as_deref().map(String::as_str),
+                Some("Keep this")
+            );
             assert_eq!(
                 rt.state.toast.as_ref().map(|(text, _)| text.as_str()),
                 Some("No summary to copy")
