@@ -29,7 +29,7 @@ use sidenote::core::{
     memory::{
         AcceptChoice, Basis, HistoryRow, MemoryEvent, MemoryFile, MemoryRecord, MemorySource,
         MemoryStore, MigrationCandidate, MigrationPreview, PendingProposal, ProposalOp,
-        RecordStatus, RecordType, RevisionRequest,
+        ProposalStatus, RecordStatus, RecordType, RevisionRequest,
     },
     normalize_search_text,
 };
@@ -152,6 +152,7 @@ pub struct MemState {
     projects: sidenote::core::Projects,
     pub records: Vec<MemoryRecord>,
     pub proposals: Vec<PendingProposal>,
+    set_aside: usize,
     filter_count_cache: RefCell<Option<layout::CachedFilterCounts>>,
     layout_choice: layout::LayoutChoice,
     matrix_cursor: (usize, usize),
@@ -248,6 +249,7 @@ impl Default for MemState {
             projects: sidenote::core::Projects::default(),
             records: Vec::new(),
             proposals: Vec::new(),
+            set_aside: 0,
             filter_count_cache: RefCell::new(None),
             layout_choice: layout::LayoutChoice::Auto,
             matrix_cursor: (0, 0),
@@ -459,6 +461,14 @@ pub(super) struct MemoryView {
 }
 
 impl MemoryView {
+    fn set_aside(&self) -> usize {
+        self.file
+            .proposals
+            .iter()
+            .filter(|p| p.status == ProposalStatus::Rejected)
+            .count()
+    }
+
     pub(super) fn read(store: &MemoryStore) -> io::Result<Self> {
         let file = store.load()?;
         Ok(Self {
@@ -591,11 +601,12 @@ impl MemState {
                     .map(|migration| migration.accepted_at.as_str())
             && self.records == view.file.records
             && self.events == view.file.events
+            && self.set_aside == view.set_aside()
             && self.proposals.iter().eq(view
                 .file
                 .proposals
                 .iter()
-                .filter(|p| p.status == sidenote::core::memory::ProposalStatus::Pending))
+                .filter(|p| p.status == ProposalStatus::Pending))
     }
 
     #[cfg(test)]
@@ -604,6 +615,7 @@ impl MemState {
     }
 
     pub(super) fn apply_file(&mut self, view: MemoryView) -> bool {
+        let set_aside = view.set_aside();
         let changed = !self.snapshot_loaded
             || self.history != view.history
             || self.comments_not_used != view.comments_not_used;
@@ -613,7 +625,7 @@ impl MemState {
         let file = view.file;
         self.migrated = file.migration.is_some();
         self.accepted_at = file.migration.as_ref().map(|m| m.accepted_at.clone());
-        let changed = self.replace_entries(file) || changed;
+        let changed = self.replace_entries_with_count(file, set_aside) || changed;
         if let Some(id) = &self.comment_for
             && !self.proposals.iter().any(|p| p.proposal.id == *id)
         {
@@ -624,15 +636,22 @@ impl MemState {
     }
 
     pub(super) fn replace_entries(&mut self, file: MemoryFile) -> bool {
+        // Project merge supplies an unfiltered file. Hide the total until the next visible read.
+        self.replace_entries_with_count(file, 0)
+    }
+
+    fn replace_entries_with_count(&mut self, file: MemoryFile, set_aside: usize) -> bool {
         let proposals: Vec<_> = file
             .proposals
             .into_iter()
-            .filter(|p| p.status == sidenote::core::memory::ProposalStatus::Pending)
+            .filter(|p| p.status == ProposalStatus::Pending)
             .collect();
         let changed = self.records != file.records || self.proposals != proposals;
         if changed {
             self.invalidate_filter_counts();
         }
+        let changed = changed || self.set_aside != set_aside;
+        self.set_aside = set_aside;
         self.records = file.records;
         self.proposals = proposals;
         self.events = file.events;
@@ -2241,6 +2260,24 @@ fn proposal_list(s: &State, p: Palette) -> El {
     }
     for pp in proposals {
         g = g.child(super::ask::keep_caret(s, proposal_row(s, pp, p)));
+    }
+    if m.set_aside > 0
+        && m.migrated
+        && m.tab == Tab::Review
+        && m.layout() == layout::EffectiveLayout::List
+        && m.kind.is_none()
+        && m.project.is_none()
+        && m.person.is_none()
+        && m.meeting.is_none()
+        && m.refresh_error.is_none()
+        && m.search_query().is_empty()
+    {
+        g = g.child(
+            roles::META
+                .wrap(format!("{} set aside", m.set_aside), p.faint)
+                .key("memory-set-aside")
+                .mt(Space::X12),
+        );
     }
     g
 }
@@ -6984,6 +7021,10 @@ mod refresh_tests {
                 .iter()
                 .any(|p| p.proposal.id == "inbox-3")
         );
+        assert_eq!(rt.state.memory.set_aside, 1);
+        memory_key(&mut rt, Key::Text("z".into()));
+        wait_for_workers(&mut rt);
+        assert_eq!(rt.state.memory.set_aside, 0);
     }
 
     #[test]
@@ -8115,6 +8156,105 @@ mod refresh_tests {
             "Who owns it?",
         ] {
             assert_eq!(inbox_copy(claim, day), (None, claim));
+        }
+    }
+
+    #[test]
+    fn set_aside_refresh_preserves_pending_rows_and_cursor() {
+        let view = |status| {
+            let mut view = migrated_snapshot().file;
+            let mut decided = sample_proposal();
+            decided.proposal.id = "decided".into();
+            decided.status = status;
+            view.file.proposals = vec![sample_proposal(), decided];
+            view
+        };
+        let mut state = memory_page_state(true);
+        let m = &mut state.memory;
+        m.tab = Tab::Review;
+        m.apply_file(view(ProposalStatus::Accepted));
+        m.cursor = Some("sample".into());
+        let ids = m.shown_ids();
+        assert_eq!(ids, ["sample"]);
+        assert_eq!(m.set_aside, 0);
+        assert!(!m.matches_view(&view(ProposalStatus::Rejected)));
+        assert!(m.apply_file(view(ProposalStatus::Rejected)));
+        assert!(m.matches_view(&view(ProposalStatus::Rejected)));
+        assert_eq!(m.set_aside, 1);
+        assert_eq!(m.shown_ids(), ids);
+        assert_eq!(m.cursor.as_deref(), Some("sample"));
+        assert!(m.replace_entries(view(ProposalStatus::Rejected).file));
+        assert_eq!(m.set_aside, 0);
+        assert!(m.apply_file(view(ProposalStatus::Rejected)));
+        assert_eq!(m.set_aside, 1);
+    }
+
+    #[test]
+    fn set_aside_excludes_guarded_sources() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        let mut visible = sample_proposal();
+        visible.status = ProposalStatus::Rejected;
+        let mut hidden = visible.clone();
+        hidden.proposal.id = "hidden".into();
+        hidden.proposal.sources.push(MemorySource::Meeting {
+            reference: "[[1800000000001-1@00:05]]".into(),
+        });
+        file.proposals = vec![visible, hidden];
+        let store = seed_memory(root.path(), &file);
+        fixture_file(
+            &root
+                .path()
+                .join("local/recording-guard/1800000000001-1.json"),
+            "unreadable receipt",
+        );
+        assert_eq!(store.load().unwrap().proposals.len(), 2);
+        assert_eq!(MemoryView::read(&store).unwrap().set_aside(), 1);
+    }
+
+    #[test]
+    fn set_aside_footer_only_on_populated_unfiltered_to_close_list() {
+        let render = |edit: fn(&mut MemState)| {
+            let mut state = memory_page_state(true);
+            let m = &mut state.memory;
+            m.tab = Tab::Review;
+            let mut view = migrated_snapshot().file;
+            view.file.proposals.push(sample_proposal());
+            for id in ["first", "second"] {
+                let mut rejected = sample_proposal();
+                rejected.proposal.id = id.into();
+                rejected.status = ProposalStatus::Rejected;
+                view.file.proposals.push(rejected);
+            }
+            m.apply_file(view);
+            edit(m);
+            render_memory_page(state, 1280.0)
+        };
+        let rt = render(|m| m.search = TextEdit::new("  "));
+        assert!(has_text(&rt, "2 set aside"));
+        let row = page_rect(&rt, "mprop-sample");
+        assert_eq!(row[3], Size::MEMORY_ROW);
+        assert!(page_rect(&rt, "memory-set-aside")[1] >= row[1] + row[3] + Space::X12);
+        let suppressed: &[fn(&mut MemState)] = &[
+            |m| m.set_aside = 0,
+            |m| m.kind = Some(RecordType::Decision),
+            |m| m.project = Some("Workshop".into()),
+            |m| m.person = Some("Ada".into()),
+            |m| m.meeting = Some("meeting".into()),
+            |m| m.search = TextEdit::new("library"),
+            |m| m.refresh_error = Some("Unavailable".into()),
+            |m| m.proposals.clear(),
+            |m| m.migrated = false,
+            |m| m.tab = Tab::All,
+            |m| m.tab = Tab::Accepted,
+            |m| m.tab = Tab::Conflicts,
+            |m| m.layout_choice = layout::LayoutChoice::Deck,
+        ];
+        for (i, &edit) in suppressed.iter().enumerate() {
+            assert!(
+                render(edit).presented("memory-set-aside").is_none(),
+                "case {i}"
+            );
         }
     }
 
