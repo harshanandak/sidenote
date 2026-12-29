@@ -636,7 +636,6 @@ impl MemState {
     }
 
     pub(super) fn replace_entries(&mut self, file: MemoryFile) -> bool {
-        // Project merge supplies an unfiltered file. Hide the total until the next visible read.
         self.replace_entries_with_count(file, 0)
     }
 
