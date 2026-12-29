@@ -164,6 +164,7 @@ fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
             };
             (label, p.danger, p.ink)
         }
+        (_, Some(job)) if notes_status::edits_need_confirm(job) => ("Edits kept", p.warn, p.ink),
         _ => return None,
     };
     let status = roles::Role {
@@ -755,8 +756,8 @@ fn narrative(
             .map(|section| section.mb(Space::X16)),
     );
     let banner = notes_status::meeting_banner(s, m, p);
-    let error_first = banner.as_ref().is_some_and(|banner| banner.error);
-    let (top_banner, bottom_banner) = if error_first {
+    let above_summary = banner.as_ref().is_some_and(|banner| banner.above_summary);
+    let (top_banner, bottom_banner) = if above_summary {
         (banner.map(|banner| banner.element), None)
     } else {
         (None, banner.map(|banner| banner.element))
@@ -832,7 +833,7 @@ fn narrative(
                 ))
             || s.notes_blocked_by_parts(&m.id)
             || notes_status::job_in_progress(s, m)
-            || error_first
+            || above_summary
         {
             return body;
         }
@@ -2355,6 +2356,58 @@ mod tests {
             assert_eq!((last[0], last[2]), (16.0, 358.0));
             assert!(last[1] >= scroll[1] && last[1] + last[3] <= scroll[1] + scroll[3]);
         }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn edited_summary_confirmation_sits_above_the_long_summary() {
+        if reading_test_in_parent("edited_summary_confirmation_sits_above_the_long_summary") {
+            return;
+        }
+        let edited = header_fixture(9877, true, true, None);
+        let plain = header_fixture(9878, true, true, None);
+        let jobs = core::state_dir().join("local/notes-jobs");
+        std::fs::create_dir_all(&jobs).unwrap();
+        let record = |message: &str| {
+            serde_json::json!({"state": "needs_click", "message": message}).to_string()
+        };
+        std::fs::write(
+            jobs.join(format!("{edited}.json")),
+            record(core::notes::queue::EDITS_NEED_CONFIRM),
+        )
+        .unwrap();
+        std::fs::write(jobs.join(format!("{plain}.json")), record("")).unwrap();
+        let open_at = |id: &str| {
+            let mut rt = reading_page_at(Some(id), (1280.0, 900.0), None);
+            rt.update(|s, _| {
+                await_next_steps(s);
+                s.ai_notes.jobs = notes_status::read(&core::state_dir(), &s.meetings);
+            });
+            settle_reading(&mut rt);
+            rt
+        };
+
+        let rt = open_at(&edited);
+        let rect = |key: &str| element(&rt, key).rect;
+        let scroll = rect("meeting-scroll");
+        let banner = rect("notes-state-banner");
+        let retry = rect("notes-state-retry");
+        let first_point = rect("meeting-point-pt-0-0");
+        assert_eq!(
+            element(&rt, "meeting-notes-state-text").text.as_deref(),
+            Some("Edits kept")
+        );
+        assert!(banner[1] < first_point[1]);
+        assert!(banner[1] >= scroll[1] && banner[1] + banner[3] <= scroll[1] + scroll[3]);
+        assert!(retry[1] >= scroll[1] && retry[1] + retry[3] <= scroll[1] + scroll[3]);
+        assert!(retry[1] > banner[1] && retry[1] < first_point[1]);
+
+        let rt = open_at(&plain);
+        assert!(
+            element(&rt, "notes-state-banner").rect[1]
+                > element(&rt, "meeting-point-pt-0-0").rect[1]
+        );
+        section_absent(&rt, "meeting-notes-state-text");
         isolated_process::acknowledge_pass();
     }
 
