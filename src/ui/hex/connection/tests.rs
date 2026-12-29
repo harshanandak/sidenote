@@ -71,7 +71,7 @@ fn setup(
 }
 
 #[test]
-fn startup_verifier_does_not_block_construction_and_publishes_to_ui() {
+fn boot_dispatches_one_nonblocking_installation_check_and_applies_completion() {
     use crate::ui::Event::Hex;
     use Installation::Missing;
     use std::sync::mpsc::{self, TryRecvError::Empty};
@@ -84,17 +84,23 @@ fn startup_verifier_does_not_block_construction_and_publishes_to_ui() {
     let (release, wait_for_release) = mpsc::channel();
     assert_eq!(state.hex.installation, Installation::Checking);
 
-    state.hex_check_installation(|| panic!("synthetic verifier failure"));
+    state.hex.install_verifier = Some(Arc::new(|| panic!("synthetic verifier failure")));
+    state.hex_boot();
     state.apply_event(state.events_rx.recv_timeout(wait).unwrap());
     assert!(!state.hex.install_busy() && state.hex.installation_blocker().is_some());
     state.hex.install = InstallState::Idle;
 
-    state.hex_check_installation(move || {
+    let wait_for_release = Mutex::new(wait_for_release);
+    state.hex.install_verifier = Some(Arc::new(move || {
         entered.send(()).unwrap();
-        wait_for_release.recv_timeout(wait).unwrap();
-        (Installation::Missing, None)
-    });
+        wait_for_release.lock().unwrap().recv_timeout(wait).unwrap();
+        Missing
+    }));
+    state.hex_boot();
+    assert!(state.hex.install_check_pending);
     wait_for_entry.recv_timeout(wait).unwrap();
+    state.hex_boot();
+    state.hex.install_verifier = None;
     assert_eq!(HexState::default().installation, Installation::Checking);
     assert_eq!(state.hex.installation, Installation::Checking);
     assert!(state.hex.install_busy());
@@ -104,7 +110,13 @@ fn startup_verifier_does_not_block_construction_and_publishes_to_ui() {
     release.send(()).unwrap();
     let event = state.events_rx.recv_timeout(wait).unwrap();
     assert!(matches!(event, Hex(Msg::Installation(Missing, None))));
+    assert_eq!(
+        wait_for_entry.recv_timeout(wait),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert!(state.hex.install_check_pending);
     state.apply_event(event);
+    assert!(!state.hex.install_check_pending);
     assert_eq!(state.hex.installation, Installation::Missing);
     assert!(!state.hex.install_busy());
     assert!(state.on_hex() && state.hex.section == hex::Section::Dictation);

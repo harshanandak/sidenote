@@ -24,9 +24,15 @@ impl State {
     }
 
     pub(super) fn hex_refresh_installation(&mut self) {
-        if !cfg!(test) && !install_scene() && self.hex.install != InstallState::Failed(CHECK_FAILED)
-        {
-            self.hex_check_installation(|| (sidenote::desktop::detect_hex_installation(), None));
+        #[cfg(test)]
+        let Some(verify) = self.hex.install_verifier.clone() else {
+            return;
+        };
+        #[cfg(not(test))]
+        let verify = sidenote::desktop::detect_hex_installation;
+
+        if !install_scene() && self.hex.install != InstallState::Failed(CHECK_FAILED) {
+            self.hex_check_installation(move || (verify(), None));
         }
     }
 
