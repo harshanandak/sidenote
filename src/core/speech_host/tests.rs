@@ -415,4 +415,119 @@ mod put {
         assert_eq!(status, Some(201));
         assert!(elapsed > Duration::from_millis(1500));
     }
+
+    fn put(url: &url::Url, body: &[u8], stall_ms: i64) -> (Option<u32>, Duration, UploadTiming) {
+        let mut timing = UploadTiming::default();
+        let start = Instant::now();
+        let call = Request {
+            method: "PUT",
+            path: "/",
+            headers: "",
+            body,
+            deadline: Some(Deadline::new(15_000, 0, start)),
+        };
+        let status = request_with_upload_limit(
+            url,
+            TOKEN,
+            call,
+            &|| start.elapsed().as_millis() as i64,
+            stall_ms,
+            Some(&mut timing),
+            |_, _| true,
+        );
+        (status, start.elapsed(), timing)
+    }
+
+    /// The peer keeps its socket open, since closing it would end the upload for another reason.
+    #[test]
+    fn late_stall_stops_at_the_limit_after_the_last_progress() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        thread::scope(|scope| {
+            let (done, stop) = mpsc::channel::<()>();
+            scope.spawn(move || {
+                let mut socket = accept(listener);
+                let accepted = Instant::now();
+                let mut buffer = [0; 64 * 1024];
+                while accepted.elapsed() < Duration::from_secs(2) {
+                    assert!(socket.read(&mut buffer).unwrap() > 0);
+                    thread::sleep(Duration::from_millis(25));
+                }
+                let _ = stop.recv_timeout(Duration::from_secs(20));
+            });
+            let (status, elapsed, timing) = put(&url, &vec![0; 32 * 1024 * 1024], 1500);
+            drop(done);
+            assert_eq!(status, None, "returned at {elapsed:?}, {timing:?}");
+            let last = Duration::from_millis(timing.last_progress_ms.unwrap() as u64);
+            assert!(
+                last >= Duration::from_millis(1500),
+                "returned at {elapsed:?}, {timing:?}"
+            );
+            assert!(
+                (Duration::from_millis(1200)..Duration::from_secs(5)).contains(&(elapsed - last)),
+                "returned at {elapsed:?}, {timing:?}"
+            );
+            assert_eq!(timing.closings.load(Ordering::SeqCst), 1);
+        });
+    }
+
+    /// No send ever starts, so only the context option can bring HANDLE_CLOSING back.
+    #[test]
+    fn request_that_fails_at_once_still_reaches_handle_closing() {
+        let (done, finished) = mpsc::channel();
+        thread::spawn(move || {
+            let closings = Arc::new(AtomicUsize::new(0));
+            // SAFETY: the handles drop in reverse order and no buffer is given to WinHTTP.
+            unsafe {
+                let session = Handle::new(WinHttpOpen(
+                    w!("Sidenote"),
+                    WINHTTP_ACCESS_TYPE_NO_PROXY,
+                    ptr::null(),
+                    ptr::null(),
+                    WINHTTP_FLAG_ASYNC,
+                ))
+                .unwrap();
+                let connection =
+                    Handle::new(WinHttpConnect(session.0.as_ptr(), w!("127.0.0.1"), 9, 0)).unwrap();
+                let handle = Handle::new(WinHttpOpenRequest(
+                    connection.0.as_ptr(),
+                    w!("PUT"),
+                    w!("/"),
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
+                    0,
+                ))
+                .unwrap();
+                let exchange = Exchange {
+                    closings: closings.clone(),
+                    ..Exchange::default()
+                };
+                let request = AsyncRequest::new(handle, exchange).unwrap();
+                let sent = request.run(WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, 100, |_| 0);
+                assert_eq!(sent, None);
+                drop(request);
+            }
+            done.send(closings.load(Ordering::SeqCst)).unwrap();
+        });
+        assert_eq!(finished.recv_timeout(Duration::from_secs(10)), Ok(1));
+    }
+
+    /// Nothing accepts: Windows connects from the backlog, then its buffers fill and writes stall.
+    #[test]
+    fn repeated_cancels_each_reach_handle_closing() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let body = vec![0u8; 32 * 1024 * 1024];
+        for sample in 1..=20 {
+            let (status, elapsed, timing) = put(&url, &body, 100);
+            let context = format!("sample={sample} returned at {elapsed:?}, {timing:?}");
+            assert_eq!(status, None, "{context}");
+            let waited = timing.last_write_end_ms.unwrap() - timing.last_write_start_ms.unwrap();
+            assert!(waited >= 80, "write did not stall: {context}");
+            assert!(elapsed < Duration::from_secs(5), "{context}");
+            assert_eq!(timing.closings.load(Ordering::SeqCst), 1, "{context}");
+        }
+    }
 }
