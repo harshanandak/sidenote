@@ -113,13 +113,9 @@ impl MicrophoneCapture {
         })?;
         let (sender, receiver) = mpsc::channel();
         let mut wasapi_failure = None;
-        let running = match start_cpal(
-            &device,
-            &supported,
-            BufferSize::Default,
-            clock,
-            sender.clone(),
-        ) {
+        let running = match open_with_short_buffer_first(supported.sample_rate(), |buffer_size| {
+            start_cpal(&device, &supported, buffer_size, clock, sender.clone())
+        }) {
             Ok(running) => running,
             Err(default_error) => {
                 let mut opened = None;
@@ -369,6 +365,19 @@ fn is_supported_sample_format(format: SampleFormat) -> bool {
         format,
         SampleFormat::F32 | SampleFormat::I16 | SampleFormat::U16 | SampleFormat::I32
     )
+}
+
+/// Tries `attempt` with a 200 ms fixed buffer at `rate` (`rate / 5` frames,
+/// at least one), then with the default buffer. Returns the first success,
+/// or the default buffer's error when both are refused.
+fn open_with_short_buffer_first<T>(
+    rate: u32,
+    mut attempt: impl FnMut(BufferSize) -> Result<T, String>,
+) -> Result<T, String> {
+    match attempt(BufferSize::Fixed((rate / 5).max(1))) {
+        Ok(value) => Ok(value),
+        Err(_) => attempt(BufferSize::Default),
+    }
 }
 
 /// Explicit buffers to try at `rate`: about 20 ms within the range the
@@ -1073,6 +1082,45 @@ mod tests {
             endpoint_interface_path("{0.0.1.00000000}.{784DE0B4-F887-4314-83B9-4CCA2BC6AC3B}"),
             r"\\?\swd#mmdevapi#{0.0.1.00000000}.{784de0b4-f887-4314-83b9-4cca2bc6ac3b}#{2eef81be-33fa-4800-9670-1cd474972c3f}"
         );
+    }
+
+    #[test]
+    fn the_first_cpal_buffer_is_two_hundred_milliseconds_at_the_actual_rate() {
+        for (rate, frames) in [(44_100, 8_820), (48_000, 9_600), (4, 1)] {
+            let mut tried = Vec::new();
+            let opened = open_with_short_buffer_first(rate, |buffer_size| {
+                tried.push(buffer_size);
+                Ok::<(), String>(())
+            });
+            assert_eq!(opened, Ok(()));
+            assert_eq!(tried, vec![BufferSize::Fixed(frames)], "rate {rate}");
+        }
+    }
+
+    #[test]
+    fn a_refused_short_buffer_falls_back_to_the_default_buffer() {
+        let mut tried = Vec::new();
+        let opened = open_with_short_buffer_first(44_100, |buffer_size| {
+            tried.push(buffer_size);
+            match buffer_size {
+                BufferSize::Fixed(_) => Err("fixed refused".to_owned()),
+                BufferSize::Default => Ok("default"),
+            }
+        });
+        assert_eq!(opened, Ok("default"));
+        assert_eq!(tried, vec![BufferSize::Fixed(8_820), BufferSize::Default]);
+    }
+
+    #[test]
+    fn when_both_buffers_fail_the_default_error_is_returned() {
+        let mut tried = Vec::new();
+        let error = open_with_short_buffer_first::<()>(48_000, |buffer_size| {
+            tried.push(buffer_size);
+            Err(format!("refused {buffer_size:?}"))
+        })
+        .expect_err("both refused");
+        assert_eq!(error, "refused Default");
+        assert_eq!(tried, vec![BufferSize::Fixed(9_600), BufferSize::Default]);
     }
 
     #[test]
